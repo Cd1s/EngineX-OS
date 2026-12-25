@@ -74,6 +74,8 @@ type Mod struct {
 	Quarantined bool              `json:"quarantined,omitempty"`
 	// HiddenBy names the Mods whose files stand where some of this one's should be: Engine shows theirs.
 	HiddenBy []string `json:"hiddenBy,omitempty"`
+	// Carried: its screens are made of an older version and have the changes of this one (carry.go).
+	Carried *Carried `json:"carried,omitempty"`
 }
 
 // ModState tracks whether an individual mod is enabled or quarantined.
@@ -100,6 +102,11 @@ type OverlayManifest struct {
 	Files     []string          `json:"files"`
 	Sources   map[string]string `json:"sources,omitempty"` // target file -> mod ID
 	Tiles     []Tile            `json:"tiles,omitempty"`   // for the Control Center, in its order
+
+	PackID  string               `json:"packId,omitempty"`  // the interface pack the pages were made for
+	Made    map[string][2]string `json:"made,omitempty"`    // target file -> digest of what it was made of, digest of the file
+	Carried map[string]*Carried  `json:"carried,omitempty"` // mod ID -> what became of its screens in this version
+	Shared  []string             `json:"shared,omitempty"`  // screens with the changes of more than one Mod
 }
 
 // Manager coordinates discovery, validation, state, and overlay generation.
@@ -732,13 +739,20 @@ func (m *Manager) Discover() ([]Mod, error) {
 	defer m.mu.Unlock()
 
 	list, err := m.discoverLocked()
-	markHidden(list)
+	have, _ := readOverlayManifest(filepath.Join(m.uiDir, "mods-overlay"))
+	markHidden(list, have.Shared)
+	for i := range list {
+		if list[i].Enabled && slices.Contains(have.Mods, list[i].ID) {
+			list[i].Carried = have.Carried[list[i].ID]
+		}
+	}
 	return list, err
 }
 
 // markHidden tells each Mod that runs which others have put a file in the place of one of its own (the last by ID wins,
-// applyActiveOverlayLocked). Without it the DJ switches a Mod on and never learns why there is nothing to see.
-func markHidden(list []Mod) {
+// applyActiveOverlayLocked). Without it the DJ switches a Mod on and never learns why there is nothing to see. A screen that has the
+// changes of all of them hides none.
+func markHidden(list []Mod, shared []string) {
 	var on []int
 	for i, mod := range list {
 		if mod.Enabled && mod.Valid && !mod.Quarantined {
@@ -759,7 +773,7 @@ func markHidden(list []Mod) {
 	}
 	for _, i := range on {
 		files(i, func(dst string) {
-			if by := owner[dst]; by != i && !slices.Contains(list[i].HiddenBy, list[by].Name) {
+			if by := owner[dst]; by != i && !slices.Contains(shared, dst) && !slices.Contains(list[i].HiddenBy, list[by].Name) {
 				list[i].HiddenBy = append(list[i].HiddenBy, list[by].Name)
 			}
 		})
@@ -1544,7 +1558,13 @@ func (m *Manager) ApplyActiveOverlay(activePackDir string) error {
 	return m.applyActiveOverlayLocked(activePackDir)
 }
 
-func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
+func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
+	defer m.lockOverlay()()
+	defer func() {
+		if err == nil {
+			m.markPack()
+		}
+	}()
 	overlayDir := filepath.Join(m.uiDir, "mods-overlay")
 	// A power cut while a theme was being copied leaves the unfinished copy behind; nothing else ever removed it (#499).
 	if stale, err := filepath.Glob(filepath.Join(m.uiDir, overlayStagePrefix+"*")); err == nil {
@@ -1598,7 +1618,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	// Engine reads the overlay once, while it starts, and on a deck this service starts at the same
 	// moment (and pinned to the background CPU). An overlay that is already right stays untouched, so
 	// Engine never meets it half removed and an ordinary boot writes nothing (#514).
-	if activePackDir == "" && overlayCurrent(overlayDir, filepath.Join(m.uiDir, "mods-keyboard-overlay"), activeMods) {
+	set := &pages{ui: m.uiDir}
+	if activePackDir == "" && m.overlayCurrent(set, overlayDir, filepath.Join(m.uiDir, "mods-keyboard-overlay"), activeMods) {
 		return nil
 	}
 	stagingDir, err := os.MkdirTemp(m.uiDir, overlayStagePrefix+"*")
@@ -1611,6 +1632,10 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	var appliedMods []string
 	var applied []Mod
 	sources := make(map[string]string)
+	carried := map[string]*Carried{}
+	screens := map[string]string{}  // a screen as the Mods so far have made it
+	madeOf := map[string][]string{} // the Mods' files in it
+	shared := map[string]bool{}
 
 	stateDirty := false
 	for _, mod := range activeMods {
@@ -1623,9 +1648,21 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		sort.Strings(srcs)
 		var staged []string // destination names
 		var copyErr error
+		became, mine := Carried{}, map[string]string{}
+		together := map[string]bool{}
 		for _, src := range srcs {
 			dst := mod.QMLFiles[src]
-			if copyErr = copyFile(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp")); copyErr != nil {
+			if ownPage(dst) {
+				copyErr = copyFile(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp"))
+			} else {
+				var data []byte
+				if data, copyErr = os.ReadFile(filepath.Join(mod.Dir, src)); copyErr == nil {
+					page := filepath.ToSlash(filepath.Clean(dst))
+					mine[page], together[page] = set.carry(mod, page, string(data), screens[page], &became)
+					copyErr = writeStaged(filepath.Join(stagingDir, dst+".modtmp"), mine[page])
+				}
+			}
+			if copyErr != nil {
 				copyErr = fmt.Errorf("failed to copy %s to overlay: %w", src, copyErr)
 				break
 			}
@@ -1665,6 +1702,24 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			}
 			sources[dst] = mod.ID
 		}
+		for page, text := range mine {
+			if shared[page] = screens[page] != "" && together[page]; !shared[page] {
+				madeOf[page] = nil
+			}
+			screens[page] = text
+		}
+		for _, files := range []map[string]string{mod.QMLFiles, mod.Assets} {
+			for src, dst := range files {
+				page := filepath.ToSlash(filepath.Clean(dst))
+				if mine[page] == "" {
+					madeOf[page] = nil
+				}
+				madeOf[page] = append(madeOf[page], filepath.Join(mod.Dir, src))
+			}
+		}
+		if became.Pages > 0 || became.Left > 0 || len(became.AsIs) > 0 {
+			carried[mod.ID] = &became
+		}
 		appliedMods = append(appliedMods, mod.ID)
 		applied = append(applied, mod)
 	}
@@ -1688,7 +1743,21 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		Files:     appliedFiles,
 		Sources:   sources,
 		Tiles:     overlayTiles(applied, sources),
+		PackID:    m.packID(),
+		Made:      map[string][2]string{},
+		Carried:   carried,
 	}
+	for page, files := range madeOf {
+		in, err := set.input(page, files)
+		if err != nil {
+			return err
+		}
+		manifest.Made[page] = [2]string{in, sumOf(filepath.Join(stagingDir, filepath.FromSlash(page)))}
+		if shared[page] {
+			manifest.Shared = append(manifest.Shared, filepath.Clean(filepath.FromSlash(page)))
+		}
+	}
+	slices.Sort(manifest.Shared)
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
@@ -1729,30 +1798,41 @@ func swapOverlay(staged, live string) error {
 	return nil
 }
 
-// overlayCurrent reports whether the overlays on disk already hold exactly the files of these mods
-// (sorted by ID, a later mod wins), byte for byte, and nothing else. Any doubt counts as no.
-func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
-	want := map[string]string{} // overlay file -> the mod's file
+func readOverlayManifest(overlayDir string) (have OverlayManifest, ok bool) {
+	data, err := os.ReadFile(filepath.Join(overlayDir, "manifest.json"))
+	return have, err == nil && json.Unmarshal(data, &have) == nil
+}
+
+// overlayCurrent reports whether the overlays on disk are what these mods (sorted by ID) give with this interface pack, byte for byte,
+// and nothing else. Any doubt counts as no.
+func (m *Manager) overlayCurrent(set *pages, overlayDir, keyboardDir string, active []Mod) bool {
+	files := map[string][]string{} // overlay file -> the mods' files for it
 	owner := map[string]string{}
 	var ids, keyboard []string
 	for _, mod := range active {
 		ids = append(ids, mod.ID)
-		for _, files := range []map[string]string{mod.QMLFiles, mod.Assets} {
-			for src, dst := range files {
-				want[filepath.Clean(dst)] = filepath.Join(mod.Dir, src)
+		for _, of := range []map[string]string{mod.QMLFiles, mod.Assets} {
+			for src, dst := range of {
+				page := filepath.ToSlash(filepath.Clean(dst))
+				files[page] = append(files[page], filepath.Join(mod.Dir, src))
 				owner[dst] = mod.ID
 			}
 		}
 	}
-	var have OverlayManifest
-	data, err := os.ReadFile(filepath.Join(overlayDir, "manifest.json"))
-	if err != nil || json.Unmarshal(data, &have) != nil || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) ||
+	have, ok := readOverlayManifest(overlayDir)
+	if !ok || !slices.Equal(have.Mods, ids) || !maps.Equal(have.Sources, owner) || have.PackID != m.packID() || len(have.Made) != len(files) ||
 		!slices.Equal(have.Tiles, overlayTiles(active, owner)) {
 		return false
 	}
-	for dst := range want {
-		if f := filepath.ToSlash(dst); strings.HasPrefix(f, "keyboard_layouts/") {
-			keyboard = append(keyboard, f)
+	for page, of := range files {
+		if !slices.Contains(have.Shared, filepath.Clean(filepath.FromSlash(page))) {
+			of = of[len(of)-1:] // the last one took the place of the others
+		}
+		if in, err := set.input(page, of); err != nil || in != have.Made[page][0] {
+			return false
+		}
+		if strings.HasPrefix(page, "keyboard_layouts/") {
+			keyboard = append(keyboard, page)
 		}
 	}
 	slices.Sort(keyboard)
@@ -1765,7 +1845,7 @@ func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
 		return false
 	}
 	for _, f := range keyboard {
-		if !sameContent(want[filepath.FromSlash(f)], filepath.Join(keyboardDir, strings.TrimPrefix(f, "keyboard_layouts/"))) {
+		if sumOf(filepath.Join(keyboardDir, strings.TrimPrefix(f, "keyboard_layouts/"))) != have.Made[f][1] {
 			return false
 		}
 	}
@@ -1781,25 +1861,31 @@ func overlayCurrent(overlayDir, keyboardDir string, active []Mod) bool {
 		if rel == "manifest.json" {
 			return nil
 		}
-		src, ok := want[rel]
-		if !ok || !entry.Type().IsRegular() || !sameContent(src, path) {
+		made, ok := have.Made[filepath.ToSlash(rel)]
+		if !ok || !entry.Type().IsRegular() || sumOf(path) != made[1] {
 			return errOverlayStale
 		}
 		found++
 		return nil
 	})
-	return err == nil && found == len(want)
+	return err == nil && found == len(files)
 }
 
 var errOverlayStale = errors.New("overlay differs from the enabled mods")
 
-func sameContent(a, b string) bool {
-	x, err := os.ReadFile(a)
-	if err != nil {
-		return false
+func writeStaged(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
 	}
-	y, err := os.ReadFile(b)
-	return err == nil && bytes.Equal(x, y)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // syncKeyboardOverlay keeps only validated Mod keyboard files in a small data

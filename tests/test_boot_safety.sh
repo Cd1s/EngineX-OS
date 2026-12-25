@@ -204,6 +204,47 @@ BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine" > /dev/null 2>&1
 [ -e "$ENGINEX_UI_DIR/safe-mode" ] && [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail '#514: crashes without Mods no longer reach the stock Engine'
 echo 'PASS #514 three crashes switch the Mods off, three more end in stock'
 
+# After an update the screens of the DJ's Mods are still those made for the interface before it. The guard has them made again before
+# Engine reads them, and only then: an ordinary start runs nothing for it. What cannot be made ready stays out of this start.
+fixture mods-fit
+cat > "$W/bin/mods-overlay" <<'EOF'
+#!/bin/sh
+echo "$@" >> "$MODS_FIT_LOG"
+[ "${MODS_FIT:-ok}" = ok ] || exit 1
+mkdir -p "$ENGINEX_UI_DIR/mods-overlay/Skins"
+echo "Item { objectName: \"$(cat "$ENGINEX_UI_DIR/.pack-id")\" }" > "$ENGINEX_UI_DIR/mods-overlay/Skins/Theme.qml"
+cat "$ENGINEX_UI_DIR/.pack-id" > "$ENGINEX_UI_DIR/.mods-pack-id"
+EOF
+chmod +x "$W/bin/mods-overlay"
+export ENGINEX_MODS_OVERLAY=$W/bin/mods-overlay MODS_FIT_LOG=$W/mods-fit.log
+fit_theme=$ENGINEX_UI_DIR/mods-overlay/Skins/Theme.qml
+fit_runs() { : > "$MODS_FIT_LOG"; sh "$GUARD" pre > "$W/mods-fit.out" 2>&1; [ "$(wc -l < "$MODS_FIT_LOG")" -eq "$1" ] || fail "Mods' screens made $(wc -l < "$MODS_FIT_LOG") times, not $1: $2"; }
+echo pack-1 > "$ENGINEX_UI_DIR/.pack-id"
+fit_runs 0 'a unit that never had a Mod'
+printf '{\n  "mods": {\n    "theme": {\n      "enabled": false\n    }\n  }\n}\n' > "$ENGINEX_UI_DIR/mods-state.json"
+fit_runs 0 'a Mod that is switched off'
+printf '{\n  "mods": {\n    "theme": {\n      "enabled": true\n    }\n  }\n}\n' > "$ENGINEX_UI_DIR/mods-state.json"
+fit_runs 1 'the first start with a new interface'
+grep -q 'pack-1' "$fit_theme" || fail 'the theme is not the one for this interface'
+grep -q -- "--ui-dir $ENGINEX_UI_DIR" "$MODS_FIT_LOG" || fail 'the interface folder is not named'
+want_1=$(cat "$ENGINEX_UI_DIR/.qml-cache-id" 2>/dev/null)
+fit_runs 0 'an ordinary start'
+echo pack-2 > "$ENGINEX_UI_DIR/.pack-id"
+fit_runs 1 'after an update'
+grep -q 'pack-2' "$fit_theme" || fail 'the theme is still the one for the interface before'
+[ "$want_1" != "$(cat "$ENGINEX_UI_DIR/.qml-cache-id" 2>/dev/null)" ] || fail "Qt's cache does not know that the screens are others"
+echo pack-3 > "$ENGINEX_UI_DIR/.pack-id"
+MODS_FIT=fails fit_runs 1 'a Mod that cannot be made ready'
+[ ! -e "$ENGINEX_UI_DIR/mods-overlay" ] || fail 'Engine would start with the screens of the interface before'
+grep -q "the Mods' screens could not be made" "$W/mods-fit.out" || fail 'the log does not say why the Mods are missing'
+[ ! -e "$ENGINEX_UI_DIR/mods-quarantined" ] || fail 'a failed update of the screens must not switch the Mods off for good'
+fit_runs 1 'the start after that'
+echo pack-4 > "$ENGINEX_UI_DIR/.pack-id"
+: > "$ENGINEX_UI_DIR/mods-quarantined"; fit_runs 0 'Mods in quarantine'; rm "$ENGINEX_UI_DIR/mods-quarantined"
+: > "$ENGINEX_UI_DIR/safe-mode"; fit_runs 0 'the stock interface'
+unset ENGINEX_MODS_OVERLAY MODS_FIT_LOG
+echo "PASS the Mods' screens are made for the installed interface before Engine starts"
+
 for kind in script-only performance no-marker explicit; do
     fixture "mods-$kind"
     mod_theme

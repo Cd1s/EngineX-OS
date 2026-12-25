@@ -137,8 +137,8 @@ def run(ask):
         ask.at(HANDS[what] - 0.8); was = active(); ask.at(HANDS[what] + (0.3 if what == "push" else 0.7)); shown = active(); log.append((words, True, HANDS[what], hands[what], kept, place, [shown, 0, 0], was))
     ask.at(HANDS["plain"] - 1.0); state("Track/SlipMode", False)
     ask.at(HANDS["plain"] + 0.9); log.append(("SLIP off, a scratch", True, HANDS["plain"], hands["plain"], True, lay(speed), [active(), 0, 0], False))
-    ask.at(END); state("Track/SlipMode", True); ask.at(END + 0.95); time.sleep(3.2)
-    a = ask.state(d); time.sleep(1.0); b = ask.state(d)
+    ask.at(END); state("Track/SlipMode", True); ask.at(END + 0.95); time.sleep(2.2)
+    a = ask.state(d); time.sleep(1.0); b = ask.state(d)  # the needle is up for 5 s: read before it comes down again
     ask.check(not b["held"] and abs(b["pos"] - a["pos"]) < 1 and not active(), "the record is gone, SLIP is on: the deck stands (%.0f and %.0f ms), nothing goes on underneath" % (a["pos"], b["pos"]))
     ask.at(t - 0.5)
     for _ in range(300):  # the recording is written when the whole record has been heard

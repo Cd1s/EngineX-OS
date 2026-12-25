@@ -64,7 +64,17 @@ extract_stock_splash "$FW/SC5000-$BASE-Update.img" "$WORK/stock-splash.bin"
 python3 -I tools/splash/splash_tool.py render --preset enginex-logo --stock "$WORK/stock-splash.bin" --version "$VERSION" \
     --png "$WORK/splash.png" --portrait-png "$WORK/splash-portrait.png" --version-png "$WORK/splash-version.png" \
     --prologue-version-png "$WORK/splash-prologue-version.png" >/dev/null
-python3 tools/ui-mod/build_packs.py --release --qrc "$QRC" --splash "$WORK/splash.png" \
+# The screens of the versions before this one. A Mod that changes a screen brings a copy of it from the version it was made for; with
+# these the deck puts only what its author has changed onto the screen of today, and the Mod need not be built anew for every version.
+PAGE_HISTORY=${PAGE_HISTORY:-$FW/../page-history.tar.xz}
+if [ -f "$PAGE_HISTORY" ]; then
+    set -- --history "$PAGE_HISTORY"
+elif [ "$KEY" = none ]; then
+    echo "missing the screens of the released versions: $PAGE_HISTORY (tools/ui-mod/page_history.py)" >&2; exit 2
+else
+    echo "no $PAGE_HISTORY: Mods made for an older version take back what is new on their screens" >&2; set --
+fi
+python3 tools/ui-mod/build_packs.py "$@" --release --qrc "$QRC" --splash "$WORK/splash.png" \
     --splash-portrait "$WORK/splash-portrait.png" --splash-version "$WORK/splash-version.png" \
     --splash-prologue-version "$WORK/splash-prologue-version.png" --out "$WORK/packs" >/dev/null
 STAGE=$WORK/overlay

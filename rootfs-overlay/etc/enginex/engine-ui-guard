@@ -938,6 +938,30 @@ pre|settings)
         fi
         "${ENGINEX_RB_BRIDGE:-/usr/local/bin/rb-bridge}" "$@"
     }
+    run_mods_overlay() {
+        if [ -n "${ENGINEX_MODS_OVERLAY:-}" ]; then
+            "$ENGINEX_MODS_OVERLAY" "$@"
+        elif [ -n "${ENGINEX_RB_BRIDGE:-}" ]; then # the newer generation: the programs lie side by side in the bundle
+            "${ENGINEX_RB_BRIDGE%/*}/enginex-suite" mods-overlay "$@"
+        elif suite_marked_bin; then
+            "$_sb" mods-overlay "$@"
+        else
+            /usr/local/bin/enginex-suite-exec mods-overlay "$@"
+        fi
+    }
+    # mods_fit: the screens of the DJ's Mods are laid onto the pages of the installed interface (pkg/mods). After an update they are
+    # those of the interface before: they are made again here, since Engine reads them once, as it starts. The service that makes them
+    # notes the pack they are for, so an ordinary start costs two reads. Mods that cannot be made ready stay out of this one start.
+    mods_fit() {
+        read_state_var .pack-id _mf_now
+        read_state_var .mods-pack-id _mf_had
+        [ -n "$_mf_now" ] && [ "$_mf_now" != "$_mf_had" ] || return 0
+        [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ] || return 0
+        grep -q '"enabled": *true' "$UI/mods-state.json" 2>/dev/null || return 0
+        run_mods_overlay --ui-dir "$UI" --media-root "${ENGINEX_BOOT_MEDIA_ROOT:-/media}" 2>&1 && return 0
+        echo "engine-ui-guard: the Mods' screens could not be made for this interface: this start is without them" >&2
+        rm -rf "$UI/mods-overlay" 2>/dev/null || :
+    }
     run_guardian_tool() {
         if [ -z "${ENGINEX_ENGINE_GUARDIAN:-}" ] && suite_marked_bin; then
             $t "$_sb" engine-guardian "$@"
@@ -1058,6 +1082,7 @@ pre|settings)
             purge_engine_cache
         fi
     fi
+    safe_mode || mods_fit # before qml_cache_fit, which looks at the Mods' screens
     qml_cache_fit
     # Cap persistent Qt/Mesa XDG cache (48 MiB) so /data never fills up. The size walk (du | awk) no
     # longer holds Engine's start: `watch` measures it once per boot after the UI is ready and leaves

@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_delta
+import page_history
 
 
 # Qt 6.7 (5.4.0's Engine) never lets go of a request that came to nothing: QQmlXMLHttpRequest::send() takes a lasting reference to its own
@@ -27063,6 +27064,7 @@ def main():
     ap.add_argument("--splash-portrait", type=Path, help="800x1280 portrait start-up screen PNG for SYSTEM ONE (release builds)")
     ap.add_argument("--splash-version", type=Path, help="transparent bottom-right version badge PNG for animated start screen")
     ap.add_argument("--splash-prologue-version", type=Path, help="transparent 220x100 grey-126 version strip PNG for the 2D prologue")
+    ap.add_argument("--history", type=Path, help="the screens of the released versions (page_history.py): the pack then carries a Mod made for one of them over")
     a = ap.parse_args()
     build_tag = detect_build_tag(a.build_tag, a.release)
     if a.print_build_tag:
@@ -27075,6 +27077,7 @@ def main():
         ("--splash-portrait", a.splash_portrait),
         ("--splash-version", a.splash_version),
         ("--splash-prologue-version", a.splash_prologue_version),
+        ("--history", a.history),
     ):
         if path is not None and not path.is_file():
             raise SystemExit(f"{flag}: file not found: {path}")
@@ -27163,7 +27166,13 @@ def main():
         shutil.copyfile(splash_portrait, shared_dir / ROOT / "img/SplashScreen_portrait.png")
     copy_icons(a.out / "icons", a.splash_version, splash_prologue_version=a.splash_prologue_version)
     copy_keyboard_layouts(a.out / "keyboard_layouts")
+    if a.history:
+        official = lambda page: (a.qrc / page).read_text(encoding="utf-8") if (a.qrc / page).is_file() else None
+        history = page_history.make(page_history.read_pages(a.out / "en"), page_history.read_archive(a.history), official, page_history.hub_pages(HERE.parents[1] / "docs/mods/packages"))
+        print("older versions of", len(history["pages"]), "pages:", page_history.write(a.out / page_history.NAME, history), "bytes")
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
+        if a.history:
+            t.add(a.out / page_history.NAME, arcname=f"packs/{page_history.NAME}")
         if shared_dir.is_dir():
             t.add(shared_dir, arcname="packs/shared")
         # English whole, every other language as its differences from it (pack_delta.py): --out keeps the whole packs.
