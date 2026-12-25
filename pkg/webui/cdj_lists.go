@@ -432,8 +432,13 @@ func (c *cdjStreams) Loading(id uint32, wait time.Duration) bool {
 	case <-c.ctx.Done():
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return (f.file != nil || f.over) && f.err == nil
+	can, over := (f.file != nil || f.over) && f.err == nil, f.over
+	f.mu.Unlock()
+	if !can && over { // what was read along was not the whole song, but another try brought it
+		song = c.song(id)
+		can = song != nil && song.path != ""
+	}
+	return can
 }
 
 // Open is the song's own file, or what of it has come in.
@@ -581,7 +586,7 @@ func (c *cdjStreams) watchFetches() {
 // alone, and begins anew afterwards. A song that nobody wants any more ends, sooner when another one waits for its place. Caller holds c.mu.
 func (c *cdjStreams) dealLocked() {
 	var next, ahead, still *cdjFetch // the one taken last, the one that is fetched ahead, the one that nobody has read from for the longest time
-	taken := false
+	taken, places := false, 0
 	for id, f := range c.lists.fetches {
 		if f.ctx.Err() != nil {
 			continue
@@ -594,7 +599,11 @@ func (c *cdjStreams) dealLocked() {
 			}
 			continue
 		}
-		if f.quiet() > c.letGo {
+		letGo := c.letGo
+		if f.ext == "" { // it cannot be read along: whoever took it was told that it cannot be loaded yet, and takes it again
+			letGo *= 4
+		}
+		if f.quiet() > letGo {
 			f.stop()
 			continue
 		}
@@ -603,7 +612,10 @@ func (c *cdjStreams) dealLocked() {
 			if next == nil || f.wanted.Load() > next.wanted.Load() {
 				next = f
 			}
-		} else if still == nil || f.wanted.Load() < still.wanted.Load() {
+			continue
+		}
+		places++
+		if still == nil || f.wanted.Load() < still.wanted.Load() {
 			still = f
 		}
 	}
@@ -617,7 +629,7 @@ func (c *cdjStreams) dealLocked() {
 		return
 	}
 	if c.lists.turns >= cdjFetchMost || next == ahead && c.lists.turns > 0 {
-		if still != nil && still.quiet() > c.putBack {
+		if places >= cdjFetchMost && still.quiet() > c.putBack { // otherwise a place is about to be free
 			still.stop()
 		}
 		return
@@ -651,11 +663,6 @@ func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 			err = errNotAudio
 		}
 	}
-	f.mu.Lock()
-	if err == nil {
-		err = f.err
-	}
-	f.mu.Unlock()
 	if err == nil { // the song is on the unit before it is no more on its way: whoever asks finds one of the two
 		c.mu.Lock()
 		c.lists.keepPath(id, here)
@@ -663,10 +670,7 @@ func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 		c.mu.Unlock()
 		c.rebuild()
 	}
-	f.mu.Lock()
-	f.over, f.err = true, err
-	f.releaseLocked(0)
-	f.mu.Unlock()
+	f.end(err)
 	f.once.Do(func() { close(f.begun) })
 	c.mu.Lock()
 	if err != nil && f.ctx.Err() == nil {
@@ -691,6 +695,20 @@ func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 	if err == nil {
 		c.prepare(id, !ahead)
 	}
+}
+
+// end is the end of the download. It can have brought the song at another try, after the file that is read along: that one is not whole then,
+// and its readers take the song anew.
+func (f *cdjFetch) end(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.over, f.err = true, cmp.Or(err, f.err)
+	if f.err == nil && f.file != nil {
+		if st, err := f.file.Stat(); err != nil || st.Size() < f.total {
+			f.err = cmp.Or(err, io.ErrUnexpectedEOF)
+		}
+	}
+	f.releaseLocked(0)
 }
 
 // comes takes the file that the song is written to: size bytes in the end. A song of which only the end says what is in it (an MP4 in pieces)

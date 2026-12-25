@@ -734,6 +734,37 @@ func TestAShortSongIsTakenOnce(t *testing.T) {
 	close(f.done)
 }
 
+// The first try of a download broke off, and another one brought the song in another file: who reads the first one is told, and takes the song
+// anew.
+func TestASongThatComesAtTheSecondTry(t *testing.T) {
+	b := newCDJBench(t, t.TempDir(), t.TempDir())
+	song := clickWAV(120, 1)
+	for _, second := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "song.wav")
+		if err := os.WriteFile(path, song[:len(song)/2], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f := &cdjFetch{begun: make(chan struct{}), done: make(chan struct{})}
+		b.c.comes(f, path, int64(len(song)))
+		a, err := f.open()
+		if err != nil || a.(*cdjComing).Err() != nil {
+			t.Fatal(err, a.(*cdjComing).Err())
+		}
+		if second { // the other file says how long it is too
+			b.c.comes(f, path+"-2", int64(len(song)))
+		}
+		f.end(nil)
+		if a.(*cdjComing).Err() == nil {
+			t.Fatalf("second file known: %v: the reader waits for the rest of a file that does not grow", second)
+		}
+		_ = a.(io.Closer).Close()
+		if f.file != nil {
+			t.Fatal("the file stays open")
+		}
+		close(f.done)
+	}
+}
+
 // The lists of a service can have thousands of songs. The card is made anew with each song that is fetched, and every packet to a CDJ, each
 // beat too, asks for it meanwhile: it gets the one before, at once.
 func TestTheBeatsDoNotWaitForALongList(t *testing.T) {
