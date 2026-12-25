@@ -1168,9 +1168,9 @@
             "**One job for each pad (`Custom`)**: in the Web Console under **Deck → Jog wheels, tempo, pads**, set one `Pad mode slot` to `Custom`, then tap a pad in the picture and choose its job: a hot cue, a loop, a roll, a beat jump, a Stems part on and off, `Vocal only`, `No vocal`, a Stems FX, or nothing. For a unit with four pads a deck, for example: two cues, vocal only, a loop of four beats. Such units have a second page: press the mode button again (BANK on the SC LIVE 2)."),
         ] },
         { k: "note", tone: "new", x: L(
-          "**平滑回到原速**：在 `配置 → 播放` 开启 `Glide to Original Tempo` 后，长按碟机屏幕上方的速度数值约 1 秒：Sync 关闭，速度按 `Glide Rate (BPM per bar)`（每小节 0.5 / 1 / 2 / 5 BPM）平滑回到 0 %，期间数值闪烁。再点一下即停止，移动速度推子则由推子接管。开启 Mod `Practice Mode` 时没有这个手势。",
-          "**平滑回到原速**：在 `設定檔 → 播放` 開啟 `Glide to Original Tempo` 後，長按碟機螢幕上方的速度數值約 1 秒：Sync 關閉，速度按 `Glide Rate (BPM per bar)`（每小節 0.5 / 1 / 2 / 5 BPM）平滑回到 0 %，期間數值閃爍。再點一下即停止，移動速度推桿則由推桿接管。開啟 Mod `Practice Mode` 時沒有這個手勢。",
-          "**Glide to Original Tempo**: turn it on in `Profile → Playback`, then hold the pitch value in the deck header for about 1 s: Sync turns off and the tempo glides back to 0 % at the `Glide Rate (BPM per bar)` (0.5 / 1 / 2 / 5 BPM per bar) while the value blinks. Tap again to stop; moving the pitch fader takes over. Not with the Mod `Practice Mode` on, which brings a pitch value of its own."
+          "**平滑回到原速**：在 `配置 → 播放` 开启 `Glide to Original Tempo` 后，长按碟机屏幕上方的速度数值约 1 秒：Sync 关闭，速度按 `Glide Rate (BPM per bar)`（每小节 0.5 / 1 / 2 / 5 BPM）平滑回到 0 %，期间数值闪烁。再点一下即停止，移动速度推子则由推子接管。",
+          "**平滑回到原速**：在 `設定檔 → 播放` 開啟 `Glide to Original Tempo` 後，長按碟機螢幕上方的速度數值約 1 秒：Sync 關閉，速度按 `Glide Rate (BPM per bar)`（每小節 0.5 / 1 / 2 / 5 BPM）平滑回到 0 %，期間數值閃爍。再點一下即停止，移動速度推桿則由推桿接管。",
+          "**Glide to Original Tempo**: turn it on in `Profile → Playback`, then hold the pitch value in the deck header for about 1 s: Sync turns off and the tempo glides back to 0 % at the `Glide Rate (BPM per bar)` (0.5 / 1 / 2 / 5 BPM per bar) while the value blinks. Tap again to stop; moving the pitch fader takes over."
         ) },
         { k: "shots", items: [
           { name: "24-profile-cues-loops.png", cap: L("配置 → Cue / Loop 设置", "設定檔 → Cue / Loop 設定", "Profile → Cues / Loops settings") },

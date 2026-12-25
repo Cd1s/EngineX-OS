@@ -14669,7 +14669,7 @@ SMART_SYNC_MAIN = """
 	// every step, so a pitch range change mid-glide keeps the rate. A tap, a pitch fader move (softValue,
 	// the physical fader, as in #289), a track change or unload, or Sync engaging again stops it where
 	// it is. Same deck rules as #289: not on a LEAD deck other loaded decks follow, not on a slot this
-	// unit does not own, not with no track. One 50 ms Timer, running only while a glide is active.
+	// unit does not own, not with no track; and not under a control record. One 50 ms Timer, running only while a glide is active.
 	property bool scGlideToOriginal: false
 	property real scGlideRate: 1
 	readonly property var scGlideRates: [0.5, 1, 2, 5]
@@ -14691,6 +14691,7 @@ SMART_SYNC_MAIN = """
 	function scGlideCanStart(d) {
 		if (!scGlideToOriginal || !(d >= 1 && d <= 4) || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return false
 		if (((scShadowEngineMask >> d) & 1) === 0 && root.scShadowVisible(d)) return false
+		if (scDvsOn[d]) return false // under a control record the tempo is the turntable's
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		return !!pLoaded && !!pLoaded.state && !!pSpeed && !scGlideLeadsFollowers(d)
 	}
@@ -14730,7 +14731,7 @@ SMART_SYNC_MAIN = """
 		const synced = !!pSync && pSync.string !== "Off"
 		// Sync on again once it went off is the DJ's; one that never went off (the UnSync press is queued,
 		// scPressTimer) is waited for up to 2 s.
-		if (!scGlideToOriginal || !pLoaded || !pLoaded.state || !pSpeed || (pLoading && pLoading.state)
+		if (!scGlideToOriginal || scDvsOn[d] || !pLoaded || !pLoaded.state || !pSpeed || (pLoading && pLoading.state)
 				|| (pFile && pFile.string ? pFile.string : "") !== g.file
 				|| Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove || (synced && (g.off || now - g.t0 >= 2000))
 				|| scGlideLeadsFollowers(d)) {

@@ -21078,7 +21078,7 @@ class GlideToOriginalTest(unittest.TestCase):
         return ("var scGlideFaderMove = " + move.group(1) + ", scBpmRestoreZone = " + zone + ", scRestoreBpmOnUnsync = false, scGlideFallbackMs = "
                 + (fallback.group(1) if fallback else "undefined") + ";\n") + r"""
 const assert = require('node:assert/strict');
-var scGlideToOriginal = true, scGlideRate = 1, scGlideOn = {}, scFourDeckRole = '', scShadowEngineMask = 0, shadowVisible = {}, presses = [], writes = [];
+var scGlideToOriginal = true, scGlideRate = 1, scGlideOn = {}, scFourDeckRole = '', scShadowEngineMask = 0, scDvsOn = [false, false, false, false, false], shadowVisible = {}, presses = [], writes = [];
 const decks = {};
 function deck(d, o) { decks[d] = Object.assign({loaded: true, loading: false, sync: 'Off', master: false, speed: 0.5, fader: 0.5, file: 'a.mp3', cur: 128, orig: 124}, o); }
 const root = {
@@ -21103,6 +21103,22 @@ const root = {
     def run_node(self, body):
         out = subprocess.run(["node", "-e", self._harness() + body], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the glide engine")
+    def test_a_deck_under_a_control_record_is_left_to_the_turntable(self):
+        self.run_node(r"""
+deck(1, {speed: 0.6}); scDvsOn[1] = true;
+assert.equal(scGlideCanStart(1), false);
+assert.equal(scGlideStart(1, 0), false);
+scDvsOn[1] = false;                      // DVS comes on while the deck glides: it stops where it is
+assert.equal(scGlideStart(1, 0), true);
+assert.equal(scGlideTick(1, 50), true);
+const at = decks[1].speed, n = writes.length;
+scDvsOn[1] = true;
+assert.equal(scGlideTick(1, 100), false);
+assert.equal(scGlideActive(1), false);
+assert.equal(decks[1].speed, at); assert.equal(writes.length, n);
+""")
 
     def test_settings_rows_parse_sites_and_i18n(self):
         entries = bp.PLAYBACK_ENTRIES
