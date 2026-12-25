@@ -14,6 +14,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,7 +41,8 @@ const (
 	cdjKept        = 8               // analyses in memory
 	cdjAhead       = 12              // songs of an opened list that are prepared first
 	cdjWaveSeconds = 2 * 3600
-	cdjWayOut      = time.Second // how long Turn Off or an update waits for a card that does not answer
+	cdjWayOut      = time.Second            // how long Turn Off or an update waits for a card that does not answer
+	cdjCoverWait   = 400 * time.Millisecond // a player asks for the covers of a list one after the other; a late one is there the next time
 )
 
 // cdjPlays are the kinds of files that every player of the last ten years plays. Ogg and Opus are not among them. Our downloads call AAC .mp4
@@ -49,14 +51,14 @@ var cdjPlays = map[string]bool{".mp3": true, ".flac": true, ".wav": true, ".m4a"
 
 type cdjSong struct {
 	id            uint32
-	service, sid  string // as the Offline Library names it
 	title, artist string
-	path          string
+	path          string // "": it is not on the unit, and remote says where it is
 	size          int64
 	mod           time.Time
 	seconds       float64
 	gwIDs         []int64
 	pieces        bool // the file is no plain one, and a player gets it as deemixclient.PlainMP4
+	remote        *cdjRemote
 }
 
 // cdjAAC is what an .mp4 is to a player. A player knows it as .m4a.
@@ -64,6 +66,26 @@ type cdjAAC struct {
 	of, mod int64 // the file as it was when it was read
 	size    int64 // that a player gets, 0: it does not play it
 	pieces  bool
+}
+
+// cdjShelf is a service or server on the card: its songs on the unit, and its lists.
+type cdjShelf struct {
+	id, name string
+	here     []uint32
+	lists    []cdjShown
+}
+
+type cdjShown struct {
+	key, name string
+	tracks    []uint32
+}
+
+// cdjLocal is what is on the unit.
+type cdjLocal struct {
+	songs   map[uint32]*cdjSong
+	tracks  []rekordbox.Track
+	recent  []uint32 // the last one that came first
+	shelves []cdjShelf
 }
 
 // cdjMade is what was made here for one file.
@@ -100,12 +122,21 @@ type cdjStreams struct {
 	ctx  context.Context
 	open atomic.Bool // New is done: the exporter runs before that and asks at once
 
+	building sync.Mutex // rebuild; taken before mu
+
 	mu      sync.Mutex
-	ids     map[string]uint32 // "service:id" -> track id, for good; ids and owner are look's own
+	ids     map[string]uint32 // "service:id" -> track id, for good
 	owner   map[uint32]string
 	songs   map[uint32]*cdjSong
 	lib     *rekordbox.Library
 	byFile  map[string]uint32
+	local   cdjLocal
+	sources func() []*cdjSource // cdjSources; tests put others in its place
+	noAhead bool                // tests only
+	players func() bool         // whether a CDJ is on the link
+	letGo   time.Duration       // cdjLetGo
+	putBack time.Duration       // cdjPutBack
+	lists   cdjLists            // of the services and servers, also of songs that are not on the unit
 	stamp   string
 	looked  time.Time
 	looking bool
@@ -128,7 +159,8 @@ type cdjStreams struct {
 func newCDJStreams(s *Server) *cdjStreams {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cdjStreams{s: s, ctx: ctx, ids: map[string]uint32{}, owner: map[uint32]string{}, kept: map[uint32]*cdjAnalysis{},
-		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, aac: map[string]cdjAAC{}, failed: map[uint32]time.Time{}, changed: make(chan struct{})}
+		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, aac: map[string]cdjAAC{}, failed: map[uint32]time.Time{}, sources: s.cdjSources, changed: make(chan struct{}),
+		players: s.cdjPlayers, letGo: cdjLetGo, putBack: cdjPutBack}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -155,7 +187,7 @@ func (c *cdjStreams) begin() { c.open.Store(true) }
 
 // idOf is a song's track id, or a list's: the same after a restart and whatever else comes and goes, unlike a number handed out in turn. A
 // CDJ remembers songs by it, and asks for the list on its screen by it again when it scrolls.
-// Only look calls it, and there is one look at a time.
+// Caller holds c.mu.
 func (c *cdjStreams) idOf(key string) uint32 {
 	if id := c.ids[key]; id != 0 {
 		return id
@@ -197,6 +229,9 @@ func (c *cdjStreams) Library() *rekordbox.Library {
 			c.look()
 		}()
 	}
+	if c.open.Load() {
+		c.wantListsLocked(time.Now())
+	}
 	return c.lib
 }
 
@@ -215,24 +250,9 @@ func (c *cdjStreams) look() {
 	store := c.s.loadOfflineStoreLocked()
 	c.s.offline.mu.Unlock()
 
-	c.mu.Lock()
-	before := c.songs
-	c.mu.Unlock()
-	var other []uint32 // songs that have another file now
-	lib, songs, byFile := &rekordbox.Library{Artwork: map[uint32]string{}}, map[uint32]*cdjSong{}, map[string]uint32{}
-	type row struct {
-		id  uint32
-		mod time.Time
-	}
-	var all []row
-	list := func(key string, parent uint32, name string, folder bool, tracks []uint32) uint32 {
-		id := c.idOf("list " + key)
-		lib.Playlists = append(lib.Playlists, rekordbox.Playlist{ID: id, ParentID: parent, SortOrder: uint32(len(lib.Playlists) + 1), Name: name, Folder: folder, Tracks: tracks})
-		return id
-	}
-	everything := list("all", 0, "All songs on this unit", false, nil)
+	here, ids := cdjLocal{songs: map[uint32]*cdjSong{}}, map[string]uint32{}
 	for _, svc := range offlineServiceDefs {
-		var here []uint32
+		shelf := cdjShelf{id: svc.ID, name: svc.Name}
 		for _, tv := range snap.ByService[svc.ID] {
 			st, err := os.Stat(tv.Path)
 			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
@@ -243,30 +263,24 @@ func (c *cdjStreams) look() {
 				continue
 			}
 			key := offlineTrackKey(tv.Service, tv.ID)
+			c.mu.Lock()
 			id := c.idOf(key)
-			if songs[id] != nil {
+			c.mu.Unlock()
+			ids[key] = id
+			if here.songs[id] != nil {
 				continue
 			}
-			song := &cdjSong{id: id, service: tv.Service, sid: tv.ID, title: tv.Title, artist: tv.Artist, path: tv.Path, size: st.Size(), mod: st.ModTime(), seconds: float64(tv.Duration), gwIDs: gw[key].GWIDs, pieces: pieces}
-			songs[id], byFile[tv.Path] = song, id
-			if old := before[id]; old != nil && (old.size != song.size || !old.mod.Equal(song.mod)) {
-				other = append(other, id)
+			song := &cdjSong{id: id, title: tv.Title, artist: tv.Artist, path: tv.Path, size: st.Size(), mod: st.ModTime(), seconds: float64(tv.Duration), gwIDs: gw[key].GWIDs, pieces: pieces}
+			here.songs[id] = song
+			t := cdjTrack(id, svc.ID, tv.Artist, tv.Title, ext)
+			t.Album, t.BPM, t.Key, t.Duration, t.FileSize = tv.Album, tv.BPM, cdjKey(tv.Key), song.seconds, size
+			if f, ok := c.factsOf(song); ok && song.seconds == 0 { // read here, where nobody waits for the disk
+				song.seconds, t.Duration = f.seconds, f.seconds
 			}
-			hex := fmt.Sprintf("%08x", id)
-			t := rekordbox.Track{ID: id, Title: tv.Title, Artist: tv.Artist, Album: tv.Album, BPM: tv.BPM, Key: cdjKey(tv.Key), Duration: float64(tv.Duration), FileSize: size,
-				Path: "/Contents/" + svc.ID + "/" + hex + "/" + cdjFileName(tv.Artist, tv.Title) + ext, AnalysisPath: "/PIONEER/USBANLZ/P" + hex[:3] + "/" + hex + "/ANLZ0000.DAT", ArtworkPath: "/PIONEER/Artwork/" + hex[:3] + "/" + hex + ".jpg"}
-			if f, ok := c.factsOf(song); ok {
-				t.BPM, t.Key = cmp.Or(t.BPM, f.bpm), cmp.Or(t.Key, f.key)
-				if t.Duration == 0 {
-					t.Duration, song.seconds = f.seconds, f.seconds
-				}
-			}
-			lib.Artwork[id] = t.ArtworkPath
-			lib.Tracks = append(lib.Tracks, t)
-			here = append(here, id)
-			all = append(all, row{id, st.ModTime()})
+			here.tracks = append(here.tracks, t)
+			shelf.here = append(shelf.here, id)
 		}
-		if len(here) == 0 {
+		if len(shelf.here) == 0 {
 			continue
 		}
 		var lists []offlinePlaylistRec
@@ -282,45 +296,152 @@ func (c *cdjStreams) look() {
 		for _, v := range snap.Playlists[svc.ID] {
 			names[v.ID] = v.Name
 		}
-		folder := uint32(0)
 		for _, pl := range lists {
-			var tracks []uint32
+			shown := cdjShown{key: offlinePlaylistKey(pl.Service, pl.ID), name: cmp.Or(names[pl.ID], pl.Name, pl.ID)}
 			for _, tid := range pl.TrackIDs {
-				if id := c.ids[offlineTrackKey(pl.Service, tid)]; id != 0 && songs[id] != nil {
-					tracks = append(tracks, id)
+				if id := ids[offlineTrackKey(pl.Service, tid)]; id != 0 {
+					shown.tracks = append(shown.tracks, id)
 				}
 			}
-			if len(tracks) == 0 {
-				continue
+			if len(shown.tracks) > 0 {
+				shelf.lists = append(shelf.lists, shown)
 			}
-			if folder == 0 {
-				folder = list("folder "+svc.ID, 0, svc.Name, true, nil)
-				list("here "+svc.ID, folder, "All on this unit", false, here)
-			}
-			list(offlinePlaylistKey(pl.Service, pl.ID), folder, cmp.Or(names[pl.ID], pl.Name, pl.ID), false, tracks)
 		}
-		if folder == 0 {
-			list("here "+svc.ID, 0, svc.Name, false, here)
+		here.shelves = append(here.shelves, shelf)
+	}
+	for id := range here.songs {
+		here.recent = append(here.recent, id)
+	}
+	slices.SortFunc(here.recent, func(a, b uint32) int {
+		return cmp.Or(here.songs[b].mod.Compare(here.songs[a].mod), cmp.Compare(a, b))
+	})
+	c.mu.Lock()
+	paths := maps.Clone(c.lists.paths)
+	c.mu.Unlock()
+	for id, was := range paths { // songs of the lists: a file can go, or become another one
+		if now, ok := c.hereOf(was.path); ok {
+			_, _ = c.factsOf(&cdjSong{id: id, path: now.path, size: now.size, mod: now.mod})
+			paths[id] = now
+		} else {
+			paths[id] = cdjHere{}
 		}
 	}
-	slices.SortStableFunc(all, func(a, b row) int { return b.mod.Compare(a.mod) }) // what came last is at the top
-	for i := range lib.Playlists {
-		if lib.Playlists[i].ID == everything {
-			for _, r := range all {
-				lib.Playlists[i].Tracks = append(lib.Playlists[i].Tracks, r.id)
+	c.mu.Lock()
+	c.local = here
+	for id, now := range paths {
+		if now.path == "" {
+			delete(c.lists.paths, id)
+		} else {
+			c.lists.paths[id] = now
+		}
+	}
+	c.mu.Unlock()
+	c.rebuild()
+	c.mu.Lock()
+	c.looking, c.stamp = false, stamp
+	c.mu.Unlock()
+}
+
+// cdjTrack is a song's row, with the places of its files on the card.
+func cdjTrack(id uint32, shelf, artist, title, ext string) rekordbox.Track {
+	hex := fmt.Sprintf("%08x", id)
+	return rekordbox.Track{ID: id, Title: title, Artist: artist, Path: "/Contents/" + shelf + "/" + hex + "/" + cdjFileName(artist, title) + ext,
+		AnalysisPath: "/PIONEER/USBANLZ/P" + hex[:3] + "/" + hex + "/ANLZ0000.DAT", ArtworkPath: "/PIONEER/Artwork/" + hex[:3] + "/" + hex + ".jpg"}
+}
+
+// cdjPlan is what the card is made from, as it was at one moment.
+type cdjPlan struct {
+	local  cdjLocal
+	lists  []cdjList // copies
+	paths  map[uint32]cdjHere
+	coming map[uint32]cdjKindSize // songs on their way
+	facts  map[uint32]cdjFacts
+	before map[uint32]*cdjSong
+}
+
+type cdjKindSize struct {
+	ext  string
+	size int64
+}
+
+// rebuild makes the card from what is on the unit and what the services' lists have beside it. With some thousand songs that takes a unit a
+// tenth of a second, and every packet to a CDJ asks for the card: so it is made beside the lock and then put in the place of the old one.
+// What the caller has changed before is in it.
+func (c *cdjStreams) rebuild() {
+	c.building.Lock()
+	defer c.building.Unlock()
+	c.mu.Lock()
+	p := cdjPlan{local: c.local, paths: maps.Clone(c.lists.paths), coming: map[uint32]cdjKindSize{}, facts: maps.Clone(c.facts), before: c.songs}
+	for _, l := range c.lists.all {
+		p.lists = append(p.lists, *l)
+	}
+	for id, f := range c.lists.fetches {
+		if f.ext != "" {
+			p.coming[id] = cdjKindSize{f.ext, f.size}
+		}
+	}
+	c.mu.Unlock()
+
+	lib, songs, byFile := &rekordbox.Library{Artwork: map[uint32]string{}}, map[uint32]*cdjSong{}, map[string]uint32{}
+	var other []uint32 // songs that have another file now
+	add := func(song *cdjSong, t rekordbox.Track) {
+		if songs[song.id] != nil {
+			return
+		}
+		songs[song.id] = song
+		if song.path != "" {
+			byFile[song.path] = song.id
+			if old := p.before[song.id]; old != nil && old.path != "" && (old.size != song.size || !old.mod.Equal(song.mod)) {
+				other = append(other, song.id)
 			}
+			if f := p.facts[song.id]; f.size == song.size && f.mod == song.mod.UnixNano() {
+				t.BPM, t.Key = cmp.Or(t.BPM, f.bpm), cmp.Or(t.Key, f.key)
+				t.Duration = cmp.Or(t.Duration, f.seconds)
+			}
+		}
+		lib.Artwork[t.ID] = t.ArtworkPath
+		lib.Tracks = append(lib.Tracks, t)
+	}
+	for _, t := range p.local.tracks {
+		add(p.local.songs[t.ID], t)
+	}
+	shelves := slices.Clone(p.local.shelves)
+	for i := range shelves {
+		shelves[i].lists = slices.Clone(shelves[i].lists)
+	}
+	p.shelve(&shelves, add)
+	list := func(key string, parent uint32, name string, folder bool, tracks []uint32) uint32 {
+		c.mu.Lock()
+		id := c.idOf("list " + key)
+		c.mu.Unlock()
+		lib.Playlists = append(lib.Playlists, rekordbox.Playlist{ID: id, ParentID: parent, SortOrder: uint32(len(lib.Playlists) + 1), Name: name, Folder: folder, Tracks: tracks})
+		return id
+	}
+	if len(p.local.recent) > 0 {
+		list("all", 0, "All songs on this unit", false, p.local.recent)
+	}
+	for _, shelf := range shelves {
+		if len(shelf.lists) == 0 {
+			list("here "+shelf.id, 0, shelf.name, false, shelf.here)
+			continue
+		}
+		folder := list("folder "+shelf.id, 0, shelf.name, true, nil)
+		if len(shelf.here) > 0 {
+			list("here "+shelf.id, folder, "All on this unit", false, shelf.here)
+		}
+		for _, l := range shelf.lists {
+			list(l.key, folder, l.name, false, l.tracks)
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.looking, c.stamp = false, stamp
 	for _, id := range other {
 		delete(c.kept, id)
 		delete(c.failed, id)
 	}
 	c.songs, c.byFile = songs, byFile
 	c.lib = nil
-	if len(lib.Tracks) > 0 {
+	if len(lib.Playlists) > 0 {
 		c.lib = lib
 	}
 	for id := range c.kept {
@@ -425,59 +546,43 @@ func (c *cdjStreams) Cover(id uint32) []byte {
 	if song == nil {
 		return nil
 	}
-	if b, err := enginedb.ExtractEmbeddedArtwork(song.path); err == nil && len(b) > 0 {
-		return b
+	if song.path != "" {
+		if b, err := enginedb.ExtractEmbeddedArtwork(song.path); err == nil && len(b) > 0 {
+			return b
+		}
 	}
 	g := c.s.tidal
 	if g == nil {
 		return nil
 	}
-	g.mu.Lock()
-	address := cmp.Or(g.artURLs[artKey("", song.title, song.artist)], g.artURLs[artKey("", song.title, "")])
-	g.mu.Unlock()
-	return g.artSoon(c.ctx, address, artLate)
+	address := ""
+	if song.remote != nil {
+		address = thumbURL(song.remote.track)
+	}
+	if address == "" {
+		g.mu.Lock()
+		address = cmp.Or(g.artURLs[artKey("", song.title, song.artist)], g.artURLs[artKey("", song.title, "")])
+		g.mu.Unlock()
+	}
+	return g.artSoon(c.ctx, address, cdjCoverWait)
 }
 
-// Opened: a player looks at a list, and what it is likely to load is prepared first.
-func (c *cdjStreams) Opened(list uint32) {
-	lib := c.Library()
-	if lib == nil {
-		return
-	}
-	for _, p := range lib.Playlists {
-		if p.ID != list || p.Folder {
-			continue
-		}
-		for i := min(cdjAhead, len(p.Tracks)) - 1; i >= 0; i-- { // the last one asked for goes first
-			c.prepare(p.Tracks[i], false)
-		}
-		return
-	}
+type cdjFile struct {
+	f    *os.File
+	r    io.ReaderAt // f, or the plain file that is made of it
+	size int64
+	mod  time.Time
 }
 
-// Loading: a player takes this song now.
-func (c *cdjStreams) Loading(id uint32) { c.prepare(id, true) }
-
-// Open is the song's own file.
-func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
-	song := c.song(id)
-	if song == nil {
-		return nil, os.ErrNotExist
-	}
-	f, err := os.Open(song.path)
-	if err != nil {
-		return nil, err
-	}
+// cdjFileOf is a song's whole file as a player gets it. It closes f when that cannot be.
+func cdjFileOf(f *os.File, pieces bool) (*cdjFile, error) {
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
 		f.Close()
 		return nil, cmp.Or(err, os.ErrInvalid)
 	}
-	if c.s.jobs != nil && c.s.jobs.p.Deemix != nil {
-		c.s.jobs.p.Deemix.MarkUsed(song.path) // what trims the downloads takes it last; it does not take a file that is open at all
-	}
 	file := &cdjFile{f, f, st.Size(), st.ModTime()}
-	if song.pieces {
+	if pieces {
 		plain, err := deemixclient.NewPlainMP4(f, st.Size())
 		if err != nil {
 			f.Close()
@@ -488,13 +593,6 @@ func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
 		}
 	}
 	return file, nil
-}
-
-type cdjFile struct {
-	f    *os.File
-	r    io.ReaderAt // f, or the plain file that is made of it
-	size int64
-	mod  time.Time
 }
 
 func (a *cdjFile) Size() int64        { return a.size }
@@ -515,11 +613,14 @@ func (c *cdjStreams) Analysis(id uint32, wait time.Duration) *rekordbox.Analysis
 		c.mu.Lock()
 		changed := c.changed
 		c.mu.Unlock()
-		a := c.analysisOf(song)
-		if a != nil && a.complete || c.nothingMore(song) {
-			break
+		if song.path != "" {
+			if a := c.analysisOf(song); a != nil && a.complete || c.nothingMore(song) {
+				break
+			}
+			c.prepare(id, wait > 0)
+		} else if !c.lists.coming(c, id) {
+			return nil // it is not on its way either
 		}
-		c.prepare(id, wait > 0)
 		left := time.Until(until)
 		if left <= 0 {
 			break
@@ -779,7 +880,7 @@ func (c *cdjStreams) prune(dir string) {
 // prepare puts a song at the front of what is to be made. now: a player waits for it, so another song that is being made stands back.
 func (c *cdjStreams) prepare(id uint32, now bool) {
 	song := c.song(id)
-	if song == nil || c.nothingMore(song) {
+	if song == nil || song.path == "" || c.nothingMore(song) {
 		return
 	}
 	c.mu.Lock()
@@ -816,7 +917,7 @@ func (c *cdjStreams) work() {
 		}
 		ahead := song == nil
 		if ahead && c.s.prolinkExport != nil && c.s.prolinkExport.HasPlayers() && c.lib != nil {
-			for _, id := range c.lib.Playlists[0].Tracks { // all songs, the last one that came first
+			for _, id := range c.local.recent {
 				v, f := c.songs[id], c.facts[id] // look has asked for the facts of each
 				if v != nil && c.failed[id].IsZero() && (!f.wave || f.size != v.size || f.mod != v.mod.UnixNano()) {
 					song = v

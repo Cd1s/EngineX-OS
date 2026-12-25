@@ -198,6 +198,37 @@ func TestAPlainFileStaysAsItIs(t *testing.T) {
 	}
 }
 
+// Whether a file comes in pieces is known when its moov or its sound is there, and nothing is said before that.
+func TestWhetherAnMP4ComesInPieces(t *testing.T) {
+	pieces, err := os.ReadFile("testdata/pieces.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		file   []byte
+		at     int
+		pieces bool
+	}{
+		"in pieces":   {pieces, 28 + 736, true},
+		"moov first":  {mp4Sound(t, []string{"ftyp", "moov", "mdat"}, false, nil), 0, false},
+		"sound first": {mp4Sound(t, []string{"ftyp", "mdat", "moov"}, false, nil), 0, false},
+	} {
+		from := 0
+		for n := range min(len(c.file), 4000) + 1 {
+			p, known := MP4InPieces(bytes.NewReader(c.file[:n]), int64(n))
+			if known && from == 0 {
+				from = n
+			}
+			if p != (known && c.pieces) || !known && from > 0 {
+				t.Fatalf("%s: with %d bytes %v %v", name, n, p, known)
+			}
+		}
+		if from == 0 || c.at > 0 && from != c.at {
+			t.Errorf("%s: known with %d bytes", name, from)
+		}
+	}
+}
+
 // A file that says it has a thousand million packets costs nothing.
 func TestAPlainFileOfNonsense(t *testing.T) {
 	file := piecesHead("mp4a", 1024, 0, 0)

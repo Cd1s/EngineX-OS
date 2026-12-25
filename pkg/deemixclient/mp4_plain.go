@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -96,6 +97,37 @@ func NewPlainMP4(r io.ReaderAt, size int64) (*PlainMP4, error) {
 		h.pieces[i].at += start
 	}
 	return &PlainMP4{head: head, pieces: h.pieces, size: start + h.sound, r: r}, nil
+}
+
+// MP4InPieces reports whether a file of which only the first have bytes are here comes in pieces, and whether that is known yet.
+func MP4InPieces(r io.ReaderAt, have int64) (pieces, known bool) {
+	for at := int64(0); have-at >= 16; {
+		var h [16]byte
+		if _, err := r.ReadAt(h[:], at); err != nil {
+			return false, false
+		}
+		size, head := int64(mp4Uint(h[:], 0)), int64(8)
+		if size == 1 {
+			size, head = int64(binary.BigEndian.Uint64(h[8:])), 16
+		}
+		switch string(h[4:8]) {
+		case "mdat":
+			return false, true
+		case "moof":
+			return true, true
+		case "moov":
+			if size < head || size > have-at {
+				return false, size < head
+			}
+			boxes, _ := mp4Boxes(r, at+head, at+size, false)
+			return slices.ContainsFunc(boxes, func(b mp4Box) bool { return b.kind == "mvex" }), true
+		}
+		if size < head || size > math.MaxInt64-at {
+			return false, true // whatever it is
+		}
+		at += size
+	}
+	return false, false
 }
 
 func (p *PlainMP4) Size() int64 { return p.size }

@@ -27,14 +27,17 @@ type Streams interface {
 	Analysis(id uint32, wait time.Duration) *rekordbox.Analysis
 	// Cover is the picture with this artwork id, nil without one.
 	Cover(id uint32) []byte
-	// Opened says that a player looks at a list, Loading that it takes a song: what it takes goes before everything else.
-	Opened(list uint32)
-	Loading(id uint32)
-	// Open is a song's audio. It answers at once, with the size the whole file will have.
+	// Opened says that a player looks at a list, or at the folders. It may take that long to get the songs of a list that nobody opened before.
+	Opened(list uint32, wait time.Duration)
+	// Loading says that a player takes a song: what it takes goes before everything else. It waits, no longer than that, until the kind
+	// and the size of the file are known, and reports whether the song can be read. Its Path in Library is right from then on.
+	Loading(id uint32, wait time.Duration) bool
+	// Open is a song's audio. It answers at once, with the size the whole file will have, or ErrNotYet.
 	Open(id uint32) (StreamAudio, error)
 }
 
-// StreamAudio is one song's audio file, all of it or as far as it has come in.
+// StreamAudio is one song's audio file, all of it or as far as it has come in. One that is still coming can have two more methods: Held is
+// called while a player says that it has the song loaded, and Err tells that the rest does not come.
 type StreamAudio interface {
 	Size() int64
 	ModTime() time.Time
@@ -61,7 +64,9 @@ type streamNode struct {
 const streamPDB = "PIONEER/rekordbox/export.pdb"
 
 func newStreamTree(lib *rekordbox.Library) *streamTree {
-	t := &streamTree{lib: lib, dirs: map[string][]string{"": nil}, files: map[string]streamNode{}, at: time.Now()}
+	n := len(lib.Tracks)
+	t := &streamTree{lib: lib, dirs: make(map[string][]string, 3*n+8), files: make(map[string]streamNode, 6*n+8), at: time.Now()}
+	t.dirs[""] = nil
 	add := func(p string, n streamNode) {
 		p = strings.TrimPrefix(path.Clean("/"+p), "/")
 		if _, there := t.files[p]; p == "" || there {
@@ -215,6 +220,11 @@ func (f *streamFiles) opened(p string) StreamAudio {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if o := f.open[p]; o != nil {
+		if gone, ok := o.StreamAudio.(interface{ Err() error }); ok && gone.Err() != nil { // it did not come whole; it is taken anew
+			delete(f.open, p)
+			closeAudio(o.StreamAudio)
+			return nil
+		}
 		o.used = time.Now()
 		return o.StreamAudio
 	}
@@ -256,6 +266,9 @@ func (f *streamFiles) loaded(id uint32) {
 	for _, o := range f.open {
 		if o.id == id {
 			o.used = time.Now()
+			if held, ok := o.StreamAudio.(interface{ Held() }); ok {
+				held.Held()
+			}
 		}
 	}
 }
@@ -429,6 +442,12 @@ func (f *streamFiles) stat(p string, anew bool, wait time.Duration) (streamInfo,
 	}
 	if n.kind == 'a' {
 		a, err := f.audio(p, n.id)
+		if errors.Is(err, ErrNotYet) && wait > 0 && f.Loading(n.id, wait) {
+			a, err = f.audio(p, n.id)
+		}
+		if errors.Is(err, ErrNotYet) {
+			return streamInfo{}, nfsNoEnt, ErrNotYet
+		}
 		if err != nil {
 			return streamInfo{}, nfsNoEnt, nil
 		}

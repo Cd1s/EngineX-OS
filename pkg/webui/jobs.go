@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,12 +145,41 @@ type downloadFlight struct {
 	err   error
 	first chan struct{} // closed when a deck waits for the track; nil: it is not in the downloader's row
 	once  sync.Once
+	// A download that only players on the link wanted (openFetch) ends when they let go of it. Under Jobs.mu.
+	shared  bool // somebody else waits for it too
+	dropped bool // it was ended that way, and says nothing about the song
+	// The file it is written to and how long it will be, as soon as that is known, and who wants to know. Under Jobs.mu.
+	file string
+	size int64
+	tell []func(path string, size int64)
 }
 
 func (f *downloadFlight) raise() {
 	if f.first != nil {
 		f.once.Do(func() { close(f.first) })
 	}
+}
+
+// comes is what a download says of its file (providers.Incoming), for all players that read it along, whoever began it.
+func (j *Jobs) comes(f *downloadFlight, path string, size int64) {
+	j.mu.Lock()
+	f.file, f.size = path, size
+	tell := slices.Clone(f.tell)
+	j.mu.Unlock()
+	for _, say := range tell {
+		say(path, size)
+	}
+}
+
+type flightKey struct{}
+
+// readAlong lets the download in ctx be read along. Only the sources that hand out plain files (openSource) call it.
+func (j *Jobs) readAlong(ctx context.Context) context.Context {
+	f, _ := ctx.Value(flightKey{}).(*downloadFlight)
+	if f == nil {
+		return ctx
+	}
+	return providers.WithIncoming(ctx, func(path string, size int64) { j.comes(f, path, size) })
 }
 
 type forDeckKey struct{}
@@ -590,13 +620,74 @@ func (j *Jobs) Fetch(wait context.Context, session string, t providers.Track, gu
 // FetchAt is Fetch for a track listed at NAS generation gen: once the NAS server,
 // share or root changed since, a NAS track is neither played nor filed (#335).
 func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64) (string, error) {
-	return j.fetchAt(wait, session, t, guest, gen, false)
+	return j.fetchAt(wait, session, t, guest, gen, false, nil)
 }
 
 // FetchNoImport downloads t into the local stream cache without queueing
 // Engine library import/SQLite writes (#49).
 func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, error) {
-	return j.fetchAt(wait, "", t, false, j.NASGen(), true)
+	return j.fetchAt(wait, "", t, false, j.NASGen(), true, nil)
+}
+
+// openFetch is a download for a player on the link: only from the source the track is listed at, and only when that hands out plain files.
+// coming hears of the file while it comes in (providers.WithIncoming).
+type openFetch struct {
+	coming func(path string, size int64)
+}
+
+var errNotOpen = errors.New("this source hands out no plain files")
+
+// openSource reports that a service hands out plain files of the DJ's own account or server. The others are copy protected, or play what
+// another service has: a player on the link is not offered their songs before they are on the unit.
+func openSource(provider string) bool {
+	switch provider {
+	case "soundcloud", "netease", "webdav", "subsonic", "plex", "smb":
+		return true
+	}
+	return false
+}
+
+// FetchOpen is FetchNoImport for a player on the link that takes a song which is not on the unit. Unlike the others it does not go on when wait
+// ends, unless a deck of ours wants the song too.
+func (j *Jobs) FetchOpen(wait context.Context, session string, t providers.Track, gen uint64, coming func(path string, size int64)) (string, error) {
+	if !openSource(t.Provider) || t.PreviewOnly {
+		return "", errNotOpen
+	}
+	return j.fetchAt(wait, session, t, false, gen, true, &openFetch{coming})
+}
+
+// RaiseOpen puts a song that FetchOpen fetches before the downloads of the Stems and the offline library: a player takes it now.
+func (j *Jobs) RaiseOpen(t providers.Track) {
+	j.mu.Lock()
+	f := j.fetches[trackKey(t)]
+	j.mu.Unlock()
+	if f != nil {
+		f.raise()
+	}
+}
+
+func (j *Jobs) acquireOpen(ctx context.Context, session string, t providers.Track) (providers.Track, *deemixclient.Download, error) {
+	switch t.Provider {
+	case "soundcloud":
+		dl, err := j.fromSoundCloud(ctx, t)
+		return t, dl, err
+	case "netease":
+		if dl := j.p.Deemix.Cached("netease-" + t.ID); dl != nil {
+			return t, dl, nil
+		}
+		j.mu.Lock()
+		lookup := j.netease
+		j.mu.Unlock()
+		if lookup != nil {
+			if n := lookup(session, false); n != nil {
+				return j.fromNetease(ctx, n, t)
+			}
+		}
+	case "webdav", "subsonic", "plex", "smb":
+		dl, err := j.fromSelfHosted(ctx, t)
+		return t, dl, err
+	}
+	return t, nil, errNotOpen
 }
 
 // StreamAppleMusic streams a helper response to write while atomically filling
@@ -797,7 +888,7 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 	return finish(finalName, nil)
 }
 
-func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (result string, resultErr error) {
+func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (result string, resultErr error) {
 	if j.p.Catalog == nil || j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
@@ -808,6 +899,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
 	var ownerFlight *downloadFlight
+	told := map[*downloadFlight]bool{}
 	for {
 		// Check the cache and claim the download under one lock so a fetch
 		// finishing in between cannot trigger a second download.
@@ -827,8 +919,19 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			busy = &downloadFlight{done: make(chan struct{}), first: make(chan struct{})}
 			j.fetches[key] = busy
 			j.fetchWG.Add(1)
+		} else if ok && !busy.dropped {
+			busy.shared = true
+		}
+		file, size := "", int64(0)
+		if busy != nil && open != nil && !busy.dropped && !told[busy] {
+			told[busy] = true
+			busy.tell = append(busy.tell, open.coming)
+			file, size = busy.file, busy.size
 		}
 		j.mu.Unlock()
+		if file != "" {
+			open.coming(file, size)
+		}
 		if busy != nil && wait.Value(forDeckKey{}) != nil {
 			busy.raise()
 		}
@@ -862,7 +965,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			if j.pause != nil {
 				j.pause("woke")
 			}
-			if busy.err != nil {
+			if busy.err != nil && !busy.dropped {
 				return "", busy.err
 			}
 		case <-wait.Done():
@@ -872,9 +975,11 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	// The download runs on its own goroutine under j.ctx, so the caller that
 	// started it still returns when its wait context ends, and the file lands in
 	// the cache for the next load (S24).
+	run, stop := context.WithCancel(deemixclient.WithFirst(j.ctx, ownerFlight.first))
 	go func() {
 		defer j.fetchWG.Done()
-		path, err := j.fetchOwned(deemixclient.WithFirst(j.ctx, ownerFlight.first), key, session, t, guest, gen, skipImport)
+		defer stop()
+		path, err := j.fetchOwned(context.WithValue(run, flightKey{}, ownerFlight), key, session, t, guest, gen, skipImport, open)
 		if path == "" && err == nil {
 			err = errors.New("fetch aborted")
 		}
@@ -890,16 +995,36 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	case <-ownerFlight.done:
 		return ownerFlight.path, ownerFlight.err
 	case <-wait.Done():
+		if open != nil {
+			j.mu.Lock()
+			drop := !ownerFlight.shared && j.fetches[key] == ownerFlight
+			if drop {
+				ownerFlight.dropped = true
+			}
+			j.mu.Unlock()
+			if drop {
+				stop()
+				<-ownerFlight.done
+				return ownerFlight.path, ownerFlight.err // it can have become whole just now
+			}
+		}
 		return "", wait.Err()
 	}
 }
 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
-func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
+func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (string, error) {
 	ctx, cancel := context.WithTimeout(providers.WithLinePatience(ctx), j.timeout())
 	defer cancel()
-	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
+	var matched providers.Track
+	var dl *deemixclient.Download
+	var err error
+	if open != nil {
+		matched, dl, err = j.acquireOpen(ctx, session, t)
+	} else {
+		matched, dl, err = j.acquire(ctx, session, t, guest, nil)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1424,6 +1549,7 @@ func (j *Jobs) tagDownload(t, matched providers.Track, dl *deemixclient.Download
 // (SoundCloud's own MP3/AAC, the smallest file) straight away. Lossless first
 // tries the uploader's original, then falls back to that stream.
 func (j *Jobs) fromSoundCloud(ctx context.Context, t providers.Track) (*deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	name := "soundcloud-" + t.ID
 	lossless := j.p.Deemix.Lossless()
 	cached := j.p.Deemix.Cached(name)
@@ -1561,6 +1687,7 @@ func (j *Jobs) saveBeatportStream(ctx context.Context, b *providers.Beatport, na
 const neteaseMatchToleranceMS = 5000
 
 func (j *Jobs) fromNetease(ctx context.Context, n *providers.Netease, t providers.Track) (providers.Track, *deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	if t.Provider != "netease" {
 		primary := t.Artist
 		if len(t.Artists) > 0 {
@@ -1606,6 +1733,7 @@ func (j *Jobs) selfHostedFor(t providers.Track) *providers.SelfHostedProvider {
 }
 
 func (j *Jobs) fromSelfHosted(ctx context.Context, t providers.Track) (*deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	if j.p.Deemix == nil {
 		return nil, errors.New("nas: download cache unavailable")
 	}
