@@ -339,7 +339,7 @@ static void record_playback(const int32_t *data, unsigned long frames) {
     const char *path = getenv("SBX_REC");
     if (!path || !*path || rec_done || !__atomic_load_n(&trigger_active, __ATOMIC_ACQUIRE)) return;
     unsigned c0 = env_uint("SBX_REC_CH", 0u);
-    if (c0 + 1u >= out_channels) return;
+    if (c0 + 1u >= out_channels || (records_late() && !scen_frames)) return; /* a late record is not read yet */
     if (!rec_pcm) {
         rec_cap = (uint64_t)hw_rate_hz * 60u;
         rec_pcm = malloc(rec_cap * 8u);
