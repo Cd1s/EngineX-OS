@@ -3,6 +3,9 @@
 #   OFFLINE_NET=wifi    that cable, and a Wi-Fi with a router that leads nowhere: a default route and a DNS server that never answer
 #   OFFLINE_NET=online  that Wi-Fi, and a real way out (what Engine asks for is the stand-in's)
 #   OFFLINE_LOGIN=none  the DJ has no TIDAL account in Engine
+#   OFFLINE_LOGIN=own   Engine has our stand-in's sign-in, as engine-ui-guard puts it there at every start (what most units have)
+#   OFFLINE_LOGIN=out   that sign-in without its tokens, as Engine leaves it when it signs out
+#   OFFLINE_STATE=idle  ConnMan's word for the network at the start (default ready: an address, but no internet)
 # The Wi-Fi also holds a WebDAV server with an address of its own, 192.168.77.2. The CDJ's stick is <work-dir>/cdj-stick (no-internet-driver.py --stick).
 net=${OFFLINE_NET:-cable}
 unshare -n sleep 86400 &
@@ -38,11 +41,15 @@ fi
 echo "nameserver $nameserver" > "$O/resolv.conf"
 rm -f "$R/etc/resolv.conf"; cp "$O/resolv.conf" "$R/etc/resolv.conf"
 if [ "$net" != online ]; then
-    echo ready > "$O/network" # an address, but no internet: ConnMan's word for it
+    echo "${OFFLINE_STATE:-ready}" > "$O/network" # ready is ConnMan's word for an address without internet
     cat "$L/etc/hosts" > "$O/hosts" 2>/dev/null || echo '127.0.0.1 localhost' > "$O/hosts" # the page Engine checks is out of reach
-    WORLD=http://no-internet.example
+    WORLD=http://no-internet.example:$PORT # no such name until the driver's network("online") gives it an address
 fi
-[ "${OFFLINE_LOGIN:-tidal}" != none ] || rm -f "$R/data/StreamingAccounts.json"
+case ${OFFLINE_LOGIN:-tidal} in
+    none) rm -f "$R/data/StreamingAccounts.json" ;;
+    own) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\",\\"refreshToken\\":\\"enginex\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
+    out) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
+esac
 in_peer "$W/cdj-peer" -ip 169.254.20.2 -root "$W/cdj-stick" 2> "$O/cdj.log" &
 sync_args+=(--embed-prolink=true --prolink-state-file /tmp/enginex-prolink.json)
 [ -z "${OFFLINE_EXTRA:-}" ] || . "$OFFLINE_EXTRA" # one's own change of the world, for a trial
