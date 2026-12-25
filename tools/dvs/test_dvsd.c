@@ -13,7 +13,8 @@
  *   6. the status file is written about every 16 ms, not once per packet;
  *   7. blocks lost on the way are not taken for a needle drop, a real jump is;
  *   8. the speed for the screen and the record's lead-in are in the file (#537, #506);
- *   9. a Traktor MK2 table is built once, also across a reconnect of the hook.
+ *   9. a Traktor MK2 table is built once, also across a reconnect of the hook;
+ *  10. a record on a microphone input, straight from the cartridge and with one plug wired the other way round, is known, and the hook is told so.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -178,6 +179,7 @@ static void gen_profile(const char *prof, int16_t *pcm, size_t nframes, unsigned
 
 static uint8_t test_pair = 1; /* the input deck 1 reads */
 static uint32_t test_at;      /* frames "captured" so far */
+static uint8_t test_phono;    /* bit per deck: its input is a microphone's */
 
 /* The daemon's latest answer; 0 = nothing new. */
 static int read_reply(int fd, struct dvs_ipc_reply *out) {
@@ -224,6 +226,7 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.pair[0] = test_pair;
         hdr.pair[1] = 2u;
         hdr.pair[3] = 3u; /* Deck 4 on capture channels 5,6; Deck 3 on none */
+        hdr.phono = test_phono;
         hdr.drive = 1u;
         hdr.ch3 = DVS_CH3_ZONE;
         hdr.missing = 4; /* DVS_MISSING_ONE */
@@ -430,6 +433,48 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL: how far the needle skipped: %s\n", skip ? skip : json);
             return test_finish(1);
         }
+    }
+
+    /* On a microphone input: 6 mV of a cartridge, where 110 mV are full scale. The same record on an ordinary input afterwards has no curve. */
+    {
+        double *raw = malloc(nframes * 2 * sizeof *raw);
+        if (!raw) abort();
+        for (int turned = 0; turned < 2; turned++) {
+            gen_profile("traktor_a", pcm, nframes, sr);
+            for (size_t i = 0; i < nframes * 2; i++) raw[i] = pcm[i] / 16000.0;
+            tc_without_preamp(raw, nframes, sr);
+            for (size_t i = 0; i < nframes * 2; i++) pcm[i] = (int16_t)floor(32768.0 * 6.0 / 110.0 * 0.5 * raw[i] * (turned && (i & 1u) ? -1.0 : 1.0));
+            test_phono = 1u;
+            test_pair = turned ? 2u : 1u;
+            if (send_pcm(fd, pcm, nframes, sr, 3) != 0) return test_finish(1);
+            sleep_us(100000);
+            /* As the hook hears the signal, a record with one channel turned round goes backwards: it is told to follow it that way. */
+            if (read_reply(fd, &said) != 1 || said.carrier[0] != (turned ? -2000 : 2000) || said.curve != 1u) {
+                fprintf(stderr, "FAIL: a cartridge on a microphone input%s: carrier %d, curve %u\n", turned ? ", one plug turned" : "", said.carrier[0], said.curve);
+                return test_finish(1);
+            }
+            read_file(status, json, sizeof json);
+            if (!strstr(json, "\"locked\":true") || fabs(parse_pitch(json) - 1.0) > 0.02 || !strstr(json, "\"noPreamp\":true,")) {
+                fprintf(stderr, "FAIL: and the deck is told to go backwards: %s\n", json);
+                return test_finish(1);
+            }
+        }
+        free(raw);
+        gen_profile("serato_cd", pcm, nframes, sr); /* and it goes on with that one */
+        test_phono = 0u;
+        test_pair = 1u;
+        if (send_pcm(fd, pcm, nframes, sr, 2) != 0) return test_finish(1);
+        sleep_us(100000);
+        if (read_reply(fd, &said) != 1 || said.carrier[0] != 1000 || said.curve != 0u) {
+            fprintf(stderr, "FAIL: an ordinary input again: carrier %d, curve %u\n", said.carrier[0], said.curve);
+            return test_finish(1);
+        }
+        const char *const cables[] = {"Deck 1: straight from the cartridge, without a phono preamp\n", "Deck 1: through a phono preamp\n"};
+        for (int i = 0; i < 2; i++)
+            if (count_in_file(test_log, cables[i]) != 1) {
+                fprintf(stderr, "FAIL: the journal says %d times: %s", count_in_file(test_log, cables[i]), cables[i]);
+                return test_finish(1);
+            }
     }
 
     /* The journal says so, and does not fill up: 40 lines, then one more every 15 s. */

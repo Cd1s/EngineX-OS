@@ -1709,6 +1709,7 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
     (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
     __atomic_store_n(&dvs_ring.packed_aux_mic, bm == DVS_BOARD_PACKED_AUX_MIC ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&dvs_ring.sounds, dvs_rt_sound_channels(board_code), __ATOMIC_RELEASE);
+    __atomic_store_n(&dvs_ring.mics, dvs_rt_mic_pair(board_code) < pair_count ? dvs_rt_mic_pair(board_code) + 1u : 0u, __ATOMIC_RELEASE);
     dvs_refresh_deck_bindings(board_code, pair_count);
     __atomic_store_n(&dvs_ring.sample_rate, rate, __ATOMIC_RELEASE);
     __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
@@ -4522,6 +4523,7 @@ struct dvs_inputs {
     uint64_t turned_ms[4];   /* and when its record last turned */
     int32_t reply[4];        /* enginex-dvsd's last answer: carrier, */
     uint8_t reply_pair[4];   /* and the pair it is about (1..4) */
+    uint8_t reply_curve;     /* bit per deck: its record comes without a phono preamp */
     unsigned char rx[sizeof(struct dvs_ipc_reply)];
     size_t rx_len;
 };
@@ -4572,6 +4574,10 @@ static void dvs_inputs_listen(struct dvs_inputs *in, int16_t pcm[4][DVS_RT_MAX_F
 
 /* Lets the audio thread move a deck only while its record is known and was heard in the last 2 s. */
 static void dvs_inputs_publish(const struct dvs_inputs *in, uint64_t now) {
+    uint32_t curve = 0u;
+    for (unsigned d = 0u; d < 4u; d++)
+        if ((in->reply_curve >> d & 1u) && in->reply_pair[d] == dvs_rt_deck_pair(&dvs_ring, d) + 1u) curve |= UINT32_C(1) << d;
+    if (__atomic_load_n(&dvs_ring.curve, __ATOMIC_RELAXED) != curve) __atomic_store_n(&dvs_ring.curve, curve, __ATOMIC_RELEASE);
     for (unsigned d = 0u; d < 4u; d++) {
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
         int32_t c = p < 4u && in->reply_pair[d] == p + 1u && dvs_turned_within(in, d, now, DVS_HOLD_MS) ? in->reply[d] : 0;
@@ -4591,12 +4597,14 @@ static void dvs_inputs_hear_daemon(struct dvs_inputs *in, int fd) {
         if (r.magic != DVS_IPC_REPLY_MAGIC) return;
         memcpy(in->reply, r.carrier, sizeof in->reply);
         memcpy(in->reply_pair, r.pair, sizeof in->reply_pair);
+        in->reply_curve = r.curve;
     }
 }
 
 static void dvs_inputs_forget_daemon(struct dvs_inputs *in) {
     memset(in->reply, 0, sizeof in->reply);
     memset(in->reply_pair, 0, sizeof in->reply_pair);
+    in->reply_curve = 0;
     in->rx_len = 0;
 }
 
@@ -4615,6 +4623,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
         h->pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
         if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
+        if (p < 4u && p + 1u == __atomic_load_n(&dvs_ring.mics, __ATOMIC_RELAXED)) h->phono |= (uint8_t)(1u << d);
     }
     h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
     h->missing = __atomic_load_n(&dvs_missing_now, __ATOMIC_RELAXED);

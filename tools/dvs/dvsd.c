@@ -110,6 +110,7 @@ struct dvs_capture_tel {
     uint8_t ch3;      /* DVS_CH3_* */
     uint8_t missing;  /* DVS_MISSING_* */
     uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
+    uint8_t phono;        /* and its record is on a microphone input */
     uint32_t dropped;
     uint32_t dup_frames;
 };
@@ -172,7 +173,7 @@ static void publish_status(const char *status_path,
         int drive = tel && (tel->drive & (1u << d)) != 0u;
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
-                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,\"profile\":\"%s\","
+                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s\"profile\":\"%s\","
                 "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.5f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f,\"needleSkipMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
@@ -183,6 +184,8 @@ static void publish_status(const char *status_path,
                 (active && st->locked) ? "true" : "false",
                 (!active || st->stopped) ? "true" : "false",
                 (active && st->swapped_lr) ? "true" : "false",
+                (active && st->carrier_hz && st->curve) ? "\"noPreamp\":true," : "",
+                (active && st->turned) ? "\"turned\":true," : "",
                 prof,
                 pair, peak,
                 drive ? "true" : "false",
@@ -284,6 +287,8 @@ struct dvsd_ctx {
     struct dvs_capture_tel tel;
     uint64_t last_pub_ms;
     uint64_t tell_from;              /* tell_record(): the journal lines up to now are paid from here */
+    uint8_t cables[4], cables_told[4]; /* tell_cables() */
+    unsigned cables_ms[4], cables_lines;
     uint32_t next_at;                /* dvs_ipc_hdr.at of the block that should come next */
     int at_known;
     int any_luts_used;
@@ -333,6 +338,23 @@ static void tell_record(struct dvsd_ctx *ctx, int d, int32_t carrier_before, uin
     else fprintf(stderr, "enginex-dvsd: Deck %d: the needle was put down at %.1f s\n", d + 1, st->needle_ms / 1000.0);
 }
 
+/* What the turntable's cables are like, once it has been the same for half a second: for whoever helps a DJ whose second record jumps. At most 20 lines. */
+static void tell_cables(struct dvsd_ctx *ctx, int d, unsigned ms) {
+    const dvs_state_t *st = &ctx->states[d];
+    const uint8_t now = (uint8_t)(1 + (st->curve ? 1 : 0) + (st->turned ? 2 : 0));
+    if (!st->locked) return;
+    if (now != ctx->cables[d]) {
+        ctx->cables[d] = now;
+        ctx->cables_ms[d] = 0u;
+    }
+    if (ctx->cables_ms[d] >= 500u || (ctx->cables_ms[d] += ms) < 500u || now == ctx->cables_told[d] || ctx->cables_lines >= 20u) return;
+    if (now > 1 || ctx->cables_told[d] > 1) {
+        ctx->cables_lines++;
+        fprintf(stderr, "enginex-dvsd: Deck %d: %s%s\n", d + 1, st->curve ? "straight from the cartridge, without a phono preamp" : "through a phono preamp", st->turned ? "; one of the two plugs has its wires the other way round" : "");
+    }
+    ctx->cables_told[d] = now;
+}
+
 /* Tells the hook which record each deck reads, when that changed. */
 static void ctx_answer(struct dvsd_ctx *ctx) {
     struct dvs_ipc_reply r;
@@ -341,9 +363,10 @@ static void ctx_answer(struct dvsd_ctx *ctx) {
     for (int d = 0; d < 4; d++) {
         r.carrier[d] = ctx->dec[d] && ctx->cur_mode[d] ? ctx->states[d].carrier_hz : 0;
         r.pair[d] = ctx->tel.pair[d];
+        if (ctx->dec[d] && ctx->cur_mode[d] && ctx->states[d].curve) r.curve |= (uint8_t)(1u << d);
     }
     if (ctx->fd < 0 || memcmp(&r, &ctx->said, sizeof r) == 0) return;
-    /* 24 bytes into an empty local socket: all of it, or the hook is gone and the next read says so. */
+    /* 28 bytes into an empty local socket: all of it, or the hook is gone and the next read says so. */
     if (send(ctx->fd, &r, sizeof r, MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)sizeof r) ctx->said = r;
 }
 
@@ -364,6 +387,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     tel.ch3 = hdr->ch3;
     tel.missing = hdr->missing;
     urgent |= tel.ch3 != ctx->tel.ch3 || tel.missing != ctx->tel.missing;
+    tel.phono = hdr->phono;
     tel.drive = hdr->drive;
     tel.heard = hdr->heard;
     tel.dropped = hdr->dropped;
@@ -440,6 +464,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             bool prev_stop = ctx->states[d].stopped;
             uint32_t prev_seq = ctx->states[d].needle_seq;
             int32_t prev_carrier = ctx->states[d].carrier_hz;
+            dvs_decoder_set_phono(ctx->dec[d], (tel.phono >> d & 1u) != 0u);
             dvs_decoder_process(ctx->dec[d], pcm + (size_t)d * hdr->frames * 2u,
                                 hdr->frames, &ctx->states[d]);
             if (ctx->states[d].locked != prev_lock ||
@@ -448,6 +473,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
                 urgent = 1;
             }
             tell_record(ctx, d, prev_carrier, prev_seq);
+            tell_cables(ctx, d, rate ? hdr->frames * 1000u / rate : 0u);
         }
     }
 

@@ -29,6 +29,7 @@
 #   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
+#   SBX_CARTRIDGE=<mV> (JP21, RMZ2: the record on the microphone inputs comes straight from the cartridge, dvs-cartridge-check.py),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
 #   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
 #   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to): dvs-stems-check.py,
@@ -58,6 +59,10 @@ P1=1 P2=2 HALVES=0 DECKS="3 4" SECOND=dvs_deck2
 if [ "$BOARD" = JP21 ]; then
     P1=0 P2=1 HALVES=1 DECKS="1 2" SECOND=dvs_mics
     [ "$DECK" != 2 ] || { PAIR=1; [ -z "${SBX_ASK:-}" ] || P1=1 P2=0; }
+elif [ "$BOARD" = RMZ2 ]; then # and the two motor platters on places 5 and 6; with SBX_ASK its front panel is there as well (SBX_PANEL=0: not)
+    P2=0 DECKS="1 2" SECOND=dvs_mics
+    [ "$DECK" != 2 ] || { PAIR=0; [ -z "${SBX_ASK:-}" ] || P1=0 P2=1; }
+    [ -z "${SBX_ASK:-}" ] || PANEL_TOO="${SBX_PANEL:-1}"
 fi
 FEEL="${SBX_FEEL:-0}"
 ASK="${SBX_ASK:-}"
@@ -692,6 +697,12 @@ if [ "$MIXER" = 1 ]; then
         CTLSEQ_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD")" CTLSEQ_MIXER_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD" Mixer)"
         CTLSEQ_CLIENT_NAME="PRIME 4 Control Surface" CTLSEQ_PORT_NAME="PRIME 4 Control Surface MIDI 1")
 fi
+if [ "${PANEL_TOO:-0}" = 1 ]; then
+    cp "$W/ctlseq.so" "$R/tmp/ctlseq.so"
+    PRELOAD=$PRELOAD:/tmp/ctlseq.so
+    PANEL=(CTLSEQ_TRACE=/tmp/ctlseq-trace.log CTLSEQ_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD")")
+fi
+case "$BOARD:${SBX_CARTRIDGE:-0}" in RMZ2:* | JP21:[1-9]*) PANEL+=(SBX_UNIT=1) ;; esac
 PLATFORM=eglfs
 if [ "$KIND" = az04 ]; then
     printf '{"screens":[{"name":"panel","x":0,"y":0,"width":1280,"height":800,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/screen.json"

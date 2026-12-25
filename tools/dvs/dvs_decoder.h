@@ -51,6 +51,8 @@ typedef struct {
     double lead_ms;       /* lead-in of the record that is on: its first milliseconds, before the track begins; 0 on a CD */
     int carrier_hz;       /* the record's carrier at playing speed once it has locked, negative when the angle of
                            * (left, right) turns backwards on it (dvs_motion.h); 0 = not known */
+    bool turned;          /* one channel comes upside down (a plug with its wires exchanged), and is turned round here */
+    bool curve;           /* the record comes without a phono preamp: its curve is put on here (dvs_curve.h) */
     double speed;         /* the record's speed as a number to read (dvs_tempo.h): 1.0 = as it was cut, 0 = no number yet */
     char profile[32];     /* active xwax profile name ("" while detecting or off) */
 } dvs_state_t;
@@ -61,6 +63,7 @@ dvs_mode_t dvs_mode_from_string(const char *s);
 const char *dvs_mode_to_string(dvs_mode_t mode);
 
 /* Create a decoder instance. exact_profile is used only for DVS_MODE_EXACT.
+ * phono: the record may come from a cartridge without a phono preamp; its curve is put on here when the record is not recognised without it.
  * lut_dir may be NULL (builds Traktor MK2 LUT in memory). */
 struct dvs_decoder *dvs_decoder_create(unsigned int sample_rate,
                                        dvs_mode_t mode,
@@ -75,6 +78,7 @@ void dvs_decoder_set_mode(struct dvs_decoder *dec,
                           dvs_mode_t mode,
                           const char *exact_profile);
 void dvs_decoder_set_sample_rate(struct dvs_decoder *dec, unsigned int sample_rate);
+void dvs_decoder_set_phono(struct dvs_decoder *dec, bool phono);
 void dvs_decoder_reset(struct dvs_decoder *dec);
 
 /* Blocks were lost before the next one: where the record stands afterwards is no needle drop. */

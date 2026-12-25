@@ -560,7 +560,7 @@ class Says(unittest.TestCase):
         seen = "[[1, 2, 3, 4].filter(i => $('dvsDeck' + i).closest('.setting').getClientRects().length), $('dvsMicsHint').getClientRects().length ? $('dvsMicsHint').textContent : '']"
         (on, _), (other, _) = self.look(([], steps(True), seen), ([], steps(False), seen))
         self.assertEqual((on[0], other), ([1, 2], [[1, 2, 3, 4], ""]))
-        self.assertRegex(on[1], r"MIC 1 \(left\) and MIC 2 \(right\).*both microphones are silent everywhere")
+        self.assertRegex(on[1], r"MIC 1 \(left\) and MIC 2 \(right\).*both microphones are silent everywhere.*check for 0 V before you connect a cartridge")
 
     def test_a_slider_has_a_step_button_on_each_side(self):
         # #493: the unit can stand at 17 %. A finger does not hit one of a hundred steps, and in steps of five the page could not say it at all.
