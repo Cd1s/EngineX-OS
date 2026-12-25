@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,8 +37,19 @@ func release(ctx context.Context, root string, off func(context.Context) bool, e
 			if err != nil {
 				return
 			}
-			for _, target := range onDrives(string(b), root) {
-				busy = unmount(target) == unix.EBUSY || busy
+			// All at once: one that is slow to write its last bytes does not keep the others.
+			targets := onDrives(string(b), root)
+			said := make(chan error, len(targets))
+			for _, target := range targets {
+				go func() { said <- unmount(target) }()
+			}
+			for range targets {
+				select {
+				case err := <-said:
+					busy = busy || err == unix.EBUSY
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 		if !busy {
@@ -62,7 +74,8 @@ func turningOff(ctx context.Context) bool {
 }
 
 // onDrives lists the mounts root/<name> that are a real drive. Not the unit's own memory, which is shown there a second time, and not
-// the views the mount hook puts over drives it may not write to: nothing is left to write on those.
+// the views the mount hook puts over drives it may not write to: nothing is left to write on those. A drive with something mounted in
+// one of its folders cannot go before that has gone: systemd knows the order.
 func onDrives(mountinfo, root string) []string {
 	type mount struct{ device, top, target string }
 	var all []mount
@@ -79,10 +92,10 @@ func onDrives(mountinfo, root string) []string {
 		all = append(all, m)
 	}
 	var out []string
-	for i := len(all) - 1; i >= 0; i-- { // the last mounted first
-		m := all[i]
+	for _, m := range all {
 		name, below := strings.CutPrefix(m.target, strings.TrimSuffix(root, "/")+"/")
-		if below && name != "" && !strings.Contains(name, "/") && m.top == "/" && !own[m.device] && !strings.HasPrefix(m.device, "0:") {
+		if below && name != "" && !strings.Contains(name, "/") && m.top == "/" && !own[m.device] && !strings.HasPrefix(m.device, "0:") &&
+			!slices.ContainsFunc(all, func(o mount) bool { return strings.HasPrefix(o.target, m.target+"/") }) {
 			out = append(out, m.target)
 		}
 	}

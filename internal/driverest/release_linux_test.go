@@ -31,7 +31,7 @@ const turnedOff = `22 1 179:2 / / ro,relatime shared:1 - ext4 /dev/root ro
 `
 
 func TestTheDrivesInMedia(t *testing.T) {
-	if got := onDrives(turnedOff, "/media/"); !slices.Equal(got, []string{"/media/STICK", "/media/MY CARD", "/media/SSD"}) {
+	if got := onDrives(turnedOff, "/media/"); !slices.Equal(got, []string{"/media/SSD", "/media/MY CARD"}) { // the stick's Music folder has to go first
 		t.Fatalf("%q", got)
 	}
 }
@@ -50,16 +50,23 @@ func TestTheDrivesStayWhileEngineRuns(t *testing.T) {
 	if err := os.WriteFile(mounts, []byte(turnedOff), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	looks, let := 0, []string{}
+	looks, let := 0, make(chan string, 9)
 	release(context.Background(), "/media", func(context.Context) bool { return true }, func() bool { looks++; return looks < 4 }, func(target string) error {
 		if looks < 4 {
 			t.Errorf("%s was let go of while Engine ran", target)
 		}
-		let = append(let, target)
+		let <- target
 		return nil
 	})
-	if !slices.Equal(let, []string{"/media/STICK", "/media/MY CARD", "/media/SSD"}) {
-		t.Fatalf("let go of: %q", let)
+	close(let)
+	if got := slices.Sorted(func(yield func(string) bool) {
+		for target := range let {
+			if !yield(target) {
+				return
+			}
+		}
+	}); !slices.Equal(got, []string{"/media/MY CARD", "/media/SSD"}) {
+		t.Fatalf("let go of: %q", got)
 	}
 	// An Engine that does not end: the time is up, and the drives are systemd's, as before.
 	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -68,6 +75,39 @@ func TestTheDrivesStayWhileEngineRuns(t *testing.T) {
 		t.Errorf("%s was let go of while Engine ran", target)
 		return nil
 	})
+}
+
+// A stick that takes its time to write its last bytes, or never comes back: the other drives go at once, and the unit does not wait for ever.
+func TestASlowDriveKeepsNoOther(t *testing.T) {
+	defer func(p string) { mounts = p }(mounts)
+	mounts = filepath.Join(t.TempDir(), "mountinfo")
+	if err := os.WriteFile(mounts, []byte(turnedOff), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stuck, went := make(chan struct{}), make(chan struct{})
+	defer close(stuck)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	begun := time.Now()
+	release(ctx, "/media", func(context.Context) bool { return true }, func() bool { return false }, func(target string) error {
+		if target == "/media/SSD" {
+			<-stuck
+			return nil
+		}
+		if time.Since(begun) > time.Second {
+			t.Errorf("%s waited %v for the other drive", target, time.Since(begun))
+		}
+		close(went)
+		return nil
+	})
+	select {
+	case <-went:
+	default:
+		t.Fatal("the second drive was not let go of")
+	}
+	if took := time.Since(begun); took > 4*time.Second {
+		t.Fatalf("waited %v for a drive that does not answer", took)
+	}
 }
 
 // systemctl's answers, from the unit's own program; anything but "stopping" leaves the drives alone.
