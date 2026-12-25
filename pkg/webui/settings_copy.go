@@ -16,7 +16,7 @@ var copyUIBools = []string{
 	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "analyzePlaylist", "outputEq", "outputEqBooth",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
 }
 
 var copyUIEnums = map[string][]string{
@@ -41,6 +41,7 @@ var copyUILists = map[string]struct {
 }{
 	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
+	"customPads":   {len(uiCustomPadDefaults), uiCustomPadJobs},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
@@ -126,6 +127,10 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	}
 	if v.StemsComputers != stemsComputersAll { // and for #548
 		delete(all, "stemsComputers")
+	}
+	if !slices.Contains(v.PadModeSlots, "CUSTOM") { // and for #573: the pads say nothing while no button has the mode
+		delete(all, "customPads")
+		delete(all, "customPadsSplit")
 	}
 	return all
 }

@@ -6858,7 +6858,17 @@ SERVICES_MAIN = """
 	property bool scRollHideTriplets: false
 	property var scPadModeSlots: ["Default", "Default", "Default", "Default"]
 	readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]
-	readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
+	readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM"]
+	// #573, the pad mode "Custom": one job per pad (PAD_JOBS), 8 for the left deck and 8 for the right one, chosen in the Web Console. Without
+	// scCustomPadsSplit the right deck has the left one's. Four-pad decks have 1-4 and, on their second page, 5-8.
+	readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n))
+	readonly property var scCustomPadsDefault: ["CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD", "CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD"]
+	property var scCustomPads: scCustomPadsDefault
+	property bool scCustomPadsSplit: false
+	readonly property var scCustomPadsNow: scCustomPads.map((job, i) => scCustomPads[scCustomPadsSplit ? i : i % 8])
+	function scTakeCustomPads(list) {
+		if (list.length === 16 && list.every(x => scPadJobAll.indexOf(x) >= 0) && !scSameItems(scCustomPads, list)) scCustomPads = list
+	}
 	property bool scMixstreamFxSynced: false
 	readonly property var scMixstreamFxSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXMixstreamFxSlot" + i, 0.0, 0))
 	readonly property var scMixstreamFxActiveSlotPropRef: Planck.createProperty("EngineXMixstreamFxActiveSlot", 0.125, 0)
@@ -6966,6 +6976,27 @@ SERVICES_MAIN = """
 	Timer {
 		interval: 250; running: root.scUiLoaded && !root.scPadModeSlotsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncPadModeSlots()
+	}
+	// The controller engine reads each pad's job from here, as a place in scPadJobAll (GlobalAssignmentConfig.qml). Nothing is written while no
+	// pad mode button has the mode.
+	readonly property bool scHasCustomPads: !!scPadModeSlots && scPadModeSlots.indexOf("CUSTOM") >= 0
+	property bool scCustomPadsSynced: false
+	readonly property var scCustomPadPropRefs: scCustomPadsDefault.map((job, i) => Planck.createProperty("EngineXCustomPad" + i, 0.0, 0))
+	function scSyncCustomPads() {
+		if (!scUiLoaded || !scHasCustomPads) { scCustomPadsSynced = false; return }
+		let ok = true
+		for (let i = 0; i < 16; i++) {
+			const p = Planck.getProperty("/GUI/Scripted/EngineXCustomPad" + i)
+			if (p && p.translator) p.translator.value = (scPadJobAll.indexOf(scCustomPadsNow[i]) + 1) / 128.0
+			else ok = false
+		}
+		scCustomPadsSynced = ok
+	}
+	onScCustomPadsNowChanged: scSyncCustomPads()
+	onScHasCustomPadsChanged: scSyncCustomPads()
+	Timer {
+		interval: 250; running: root.scUiLoaded && root.scHasCustomPads && !root.scCustomPadsSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncCustomPads()
 	}
 	property string scPioneerFx: "off"
 	property string scColorFxSlot: "all"
@@ -8711,7 +8742,7 @@ SERVICES_MAIN = """
 			else if (key === "beatFxHidden") root.scBeatFxHidden = val ? val.split(",").map(x => x.trim()).filter(Boolean) : []
 			else if (key.indexOf("padModeSlot") === 0 && key.length === 12) {
 				const idx = parseInt(key.slice(11)) - 1
-				const valid = ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
+				const valid = root.scPadModeSlotAll
 				if (idx >= 0 && idx < 4 && valid.indexOf(val) >= 0) {
 					const next = (root.scPadModeSlots && root.scPadModeSlots.length === 4 ? root.scPadModeSlots : ["Default", "Default", "Default", "Default"]).slice()
 					next[idx] = val
@@ -8719,7 +8750,7 @@ SERVICES_MAIN = """
 				}
 			}
 			else if (key === "padModeSlots" && val) {
-				const valid = ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
+				const valid = root.scPadModeSlotAll
 				const pm = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (pm.length === 4 && pm.every(m => valid.indexOf(m) >= 0)) root.scPadModeSlots = pm
 			}
@@ -9361,6 +9392,8 @@ SERVICES_MAIN = """
 				const pm = v.pad_mode_slots.split(",").map(s => s.trim()).filter(Boolean)
 				if (pm.length === 4 && pm.every(x => root.scPadModeSlotAll.indexOf(x) >= 0) && !scSameItems(root.scPadModeSlots, pm)) root.scPadModeSlots = pm
 			}
+			if (v.customPadsSplit !== undefined) root.scCustomPadsSplit = !!v.customPadsSplit
+			if (v.customPads && typeof v.customPads !== "string") root.scTakeCustomPads(v.customPads)
 			scFxMsApply(v.fxTimeMode !== undefined ? v.fxTimeMode : v.fx_time_mode,
 			            v.fxTimeMs !== undefined ? v.fxTimeMs : v.fx_time_ms)
 			if (v.fxSelectTimeoutMs !== undefined) { const t = parseInt(v.fxSelectTimeoutMs); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
@@ -9406,6 +9439,7 @@ SERVICES_MAIN = """
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
 		if (typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
+		if (typeof scSyncCustomPads === "function") scSyncCustomPads()
 		if (!wasUiLoaded) {
 		if (v.crossfaderReverse === true) scSetCrossfaderReverse(true)
 			scWatchStemsEq()
@@ -9494,6 +9528,8 @@ SERVICES_MAIN = """
 		root.scRollHideTriplets = false
 		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
+		root.scCustomPads = root.scCustomPadsDefault
+		root.scCustomPadsSplit = false
 		root.scShadowDebug = false
 		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
 		let searchFields = ["song", "artist"]
@@ -9569,6 +9605,8 @@ SERVICES_MAIN = """
 				const pm = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (pm.length === 4 && pm.every(x => root.scPadModeSlotAll.indexOf(x) >= 0)) root.scPadModeSlots = pm
 			}
+			else if (key === "custom_pads") root.scTakeCustomPads(val.split(","))
+			else if (key === "custom_pads_split") root.scCustomPadsSplit = val === "1"
 			else if (key === "fx_time_mode" && line.trim().indexOf("fx_time_mode=") === 0) fxMode = line.trim().slice(13) === "ms" ? "ms" : "beats"
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
@@ -9593,6 +9631,7 @@ SERVICES_MAIN = """
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
 		if (typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
+		if (typeof scSyncCustomPads === "function") scSyncCustomPads()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
 		scFxMsApply(fxMode, fxMs)
 		if (typeof scMediaRoSync === "function") scMediaRoSync()
@@ -13468,12 +13507,21 @@ MIXSTREAM_FX_ALL = (
 )
 
 PAD_MODE_SLOT_IDS = (
-    "Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP",
+    "Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM",
 )
 
 PAD_MODE_SLOT_LABELS = (
-    "Default", "Hot Cue", "Saved Loop", "Auto Loop", "Roll", "Slicer", "Slicer Loop", "Sampler", "Stems", "Beat Jump",
+    "Default", "Hot Cue", "Saved Loop", "Auto Loop", "Roll", "Slicer", "Slicer Loop", "Sampler", "Stems", "Beat Jump", "Custom",
 )
+
+# #573: what a pad of the mode "Custom" can do, with the lengths Engine has. The place in this list is what goes to the controller engine
+# (/GUI/Scripted/EngineXCustomPad<n>); customPadJobs in pkg/webui/ui_settings.go is the same list, PAD_KINDS in the Web Console has the same jobs.
+PAD_LENGTHS = ("1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64")
+PAD_ROLLS = ("1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4")
+PAD_PARTS = ("VOCAL", "MELODY", "BASS", "DRUMS")
+PAD_JOBS = (("NONE",) + tuple(f"CUE{n}" for n in range(1, 9)) + tuple("LOOP_" + n for n in PAD_LENGTHS) + tuple("ROLL_" + n for n in PAD_ROLLS)
+            + ("JUMP_BACK", "JUMP_FWD") + tuple("JUMP_BACK_" + n for n in PAD_LENGTHS) + tuple("JUMP_FWD_" + n for n in PAD_LENGTHS)
+            + tuple("STEM_" + n for n in PAD_PARTS + ("ACAPELLA", "INSTRUMENTAL")) + tuple("STEMFX_" + n for n in PAD_PARTS))
 
 
 def mixstream_fx_entries():
@@ -20753,10 +20801,65 @@ def edits(dev: bool):
                 }
             }
 
+            Loader {
+                objectName: "Deck_Custom_Tiles"
+                active: pads.scCustomPads
+                visible: active
+                Layout.fillWidth: true
+                sourceComponent: GridLayout {
+                    columns: isWideLayout ? 8 : 4
+                    columnSpacing: 4
+                    rowSpacing: 4
+                    Repeater {
+                        model: pads.padViewDeckModeSelect.padViews.length
+                        delegate: Rectangle { // as Pad.qml draws a pad
+                            id: customTile
+                            required property int index
+                            readonly property var job: pads.scPadTile(index)
+                            function scTr(path) { const p = path ? Planck.getProperty(path) : null; return p && p.translator ? p.translator : null }
+                            readonly property var tOn: scTr(job.on)
+                            readonly property var tActive: scTr(job.active)
+                            readonly property var tColor: scTr(job.color)
+                            readonly property var tName: scTr(job.name)
+                            readonly property bool there: job.text !== "" && (!job.on || !!(tOn && tOn.state))
+                            readonly property bool lit: there && !!(tActive && tActive.state)
+                            readonly property color light: tColor ? tColor.color : job.light || Style.surface02Color
+                            objectName: "Deck_Custom_Tile"
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            implicitWidth: 160
+                            radius: 4
+                            color: Style.surface02Color
+                            border.width: 2
+                            border.color: there ? Style.alpha(light, 0.6) : Style.surface02Color
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 4
+                                color: customTile.light
+                                opacity: 0.3
+                                visible: customTile.lit
+                            }
+                            Text {
+                                objectName: "Deck_Custom_Tile_Label"
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideMiddle
+                                text: customTile.tName && customTile.tName.string ? customTile.tName.string : customTile.job.text
+                                color: customTile.lit ? Style.font02Color : Style.font01Color
+                                opacity: customTile.there ? 1 : 0.5
+                                font: Style.mainFont(16)
+                            }
+                        }
+                    }
+                }
+            }
+
             GridLayout {
                 id: padsLayout
                 objectName: "Deck_Pads_Layout"
-                visible: pads.scBeatJumpTiles === 0
+                visible: pads.scBeatJumpTiles === 0 && !pads.scCustomPads
 
                 columns: isWideLayout ? 8 : 4
                 columnSpacing: 4
@@ -20833,7 +20936,49 @@ def edits(dev: bool):
     // #533: 0, or how many of pads 1-4 are Beat Jump pads on this deck (the controller engine's mode, not Engine's pad mode).
     readonly property var pScBeatJumpMode: deckIndex > 0 ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + deckIndex) : null
     readonly property real scBeatJumpMode: pScBeatJumpMode && pScBeatJumpMode.translator ? pScBeatJumpMode.translator.value : 0
-    readonly property int scBeatJumpTiles: scBeatJumpMode > 0.75 ? 4 : scBeatJumpMode > 0.25 ? 2 : 0
+    readonly property int scBeatJumpTiles: scBeatJumpMode > 0.75 ? 4 : scBeatJumpMode > 0.45 ? 2 : 0
+    // #573: this deck's pads are in the mode "Custom": the tiles say each pad's job.
+    readonly property bool scCustomPads: scBeatJumpMode > 0.3 && scBeatJumpMode < 0.45 && typeof root !== "undefined" && !!root.scCustomPadsNow
+    readonly property int scPadPage: {
+        const p = scCustomPads && padViewDeckModeSelect.padViews.length <= 4 ? Planck.getProperty("/Engine/Deck" + deckIndex + "/Pads/IndexOffset") : null
+        return p && p.translator && p.translator.unnormalized > 0 ? 4 : 0
+    }
+    readonly property bool scRightDeck: ["ActiveDeck", "PassiveDeck"].some(function (n) {
+        const p = Planck.getProperty("/GUI/Decks/DeckRight/" + n)
+        return !!p && !!p.translator && p.translator.string === String(deckIndex)
+    })
+    function scPadTile(index) { // the text, and the deck's commands that say how it stands
+        const job = root.scCustomPadsNow[(scRightDeck ? 8 : 0) + scPadPage + index] || "NONE", deck = "/Engine/Deck" + deckIndex + "/", track = deck + "Track/"
+        const at = job.lastIndexOf("_"), what = job.slice(at + 1), t = root.scT, find = function (path, end, count) {
+            for (let k = 1; k <= count; k++) { const p = Planck.getProperty(path + k + end); if (p && p.translator && p.translator.string === what) return k }
+            return 0
+        }
+        if (job.indexOf("CUE") === 0) {
+            const n = job.slice(3), cue = track + "QuickCue" + n
+            return { text: "Cue " + n, name: cue + "Name", on: cue + "Exists", color: cue + "Color", active: cue }
+        }
+        if (job.indexOf("LOOP_") === 0) {
+            const k = find(track + "AutoLoopLabel", "", 12)
+            return k ? { text: "Loop " + what, active: track + "SetAutoLoopState" + k, light: "#ffffff" } : { text: "" }
+        }
+        if (job.indexOf("ROLL_") === 0) {
+            const k = find(track + "Loop/QuickLoop", "Label", 8), roll = track + "Loop/QuickLoop" + k
+            return k ? { text: "Roll " + what, active: roll, color: roll + "Color" } : { text: "" }
+        }
+        if (job.indexOf("JUMP_") === 0) {
+            const back = job.indexOf("JUMP_BACK") === 0, own = job === "JUMP_BACK" || job === "JUMP_FWD"
+            return { text: t(back ? "Jump −" : "Jump +") + (own ? "" : " " + what), light: back ? "#4b88e1" : "#47c957" }
+        }
+        if (job === "STEM_ACAPELLA" || job === "STEM_INSTRUMENTAL")
+            return { text: t(what === "ACAPELLA" ? "Vocal only" : "No vocal"), on: deck + "Stems/VocalState", active: deck + "Stems/" + (what === "ACAPELLA" ? "Acapella" : "Instrumental") + "State", light: "#1571e2" }
+        if (job.indexOf("STEM") === 0) {
+            const part = { VOCAL: "Vocal", MELODY: "Melody", BASS: "Bass", DRUMS: "Drums" }[what], fx = job.indexOf("STEMFX_") === 0
+            const own = fx ? Planck.getProperty(deck + "Stems/" + part + "Fx") : null, end = own && own.translator ? "Fx" : "", path = deck + "Stems/" + part + end
+            if (fx && !end && !root.scStemsFxOn) return { text: "" }
+            return { text: part + (fx ? " FX" : ""), on: path + "State", color: path + "Color", active: path + "BackgroundActive" }
+        }
+        return { text: "" }
+    }
     readonly property bool scMixstream: Config.audio.fx.hasNHFx
     readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && typeof root !== "undefined" && !!root.scBeatJumpPads
     function scJump(action) {
@@ -21086,7 +21231,7 @@ def edits(dev: bool):
         '        if (!diff) for (let i = 0; i < 4; i++) if (scGlobalConfig.scMixstreamFx[i] !== next[i]) { diff = true; break }\n'
         '        if (diff) scGlobalConfig.scMixstreamFx = next\n'
         '    }\n'
-        '    readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]\n'
+        '    readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM"]\n'
         '    property var scPadModeSlots: ["Default", "Default", "Default", "Default"]\n'
         '    property var pPadModeSlots: [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXPadModeSlot" + i))\n'
         '    property int scCustomBeatJumpDecks: 0\n'
@@ -21100,6 +21245,166 @@ def edits(dev: bool):
         '        const m = scPadModeSlots[idx]\n'
         '        return (m && scPadModeSlotAll.indexOf(m) >= 0) ? m : "Default"\n'
         '    }\n'
+        '    // #573, the pad mode "Custom". Engine\'s pads are only names for commands of the deck: pad 3 of the Hot Cue mode is Track/QuickCue3, with Shift\n'
+        '    // Track/DeleteQuickCue3. A pad of this mode is one for the commands and the lights its job has in the job\'s own mode (scPadJobOf). The deck\n'
+        '    // stays in Engine\'s Hot Cue mode meanwhile; on four pads Engine\'s page (Pads/IndexOffset) is the page of pads 1-4 and 5-8.\n'
+        '    readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n))\n'
+        '    property var scCustomPads: [] // 8 jobs of the left deck and 8 of the right one\n'
+        '    property var pCustomPads: []\n'
+        '    property int scCustomPadDecks: 0 // bit n: deck n is in the mode\n'
+        '    readonly property bool scHasCustomPads: !!scPadModeSlots && scPadModeSlots.indexOf("CUSTOM") >= 0\n'
+        '    onScHasCustomPadsChanged: { if (scHasCustomPads) scSyncCustomPadsFromState(); else scCustomPadDecks = 0 }\n'
+        '    onScCustomPadDecksChanged: scBeatJumpShow()\n'
+        '    function scIsCustomPads(deckPath) { return scCustomPadDecks !== 0 && (scCustomPadDecks & scBeatJumpBit(deckPath)) !== 0 }\n'
+        '    function scSetCustomPads(deckPath, on) {\n'
+        '        const bit = scBeatJumpBit(deckPath)\n'
+        '        if (on) {\n'
+        '            scBeatJumpDecks &= ~bit\n'
+        '            scCustomBeatJumpDecks &= ~bit\n'
+        '        } else if (scCustomPadDecks & bit && scStemsFx) { // as when the Stems mode is left: no echo goes on\n'
+        '            const end = Planck.getProperty(deckPath + "Stems/InstrumentalEcho")\n'
+        '            if (end && end.translator && scCustomPads.some(job => job.indexOf("STEMFX_") === 0)) end.translator.state = true\n'
+        '        }\n'
+        '        const next = on ? (scCustomPadDecks | bit) : (scCustomPadDecks & ~bit)\n'
+        '        if (next !== scCustomPadDecks) scCustomPadDecks = next\n'
+        '    }\n'
+        '    function scSyncCustomPadsFromState() {\n'
+        '        if (!scHasCustomPads) return\n'
+        '        if (scGlobalConfig.pCustomPads.length !== 16) {\n'
+        '            const p = []\n'
+        '            for (let i = 0; i < 16; i++) {\n'
+        '                const one = Planck.getProperty("/GUI/Scripted/EngineXCustomPad" + i)\n'
+        '                if (!one || !one.translator) return // not there yet, or Ultra, whose page has none: then the 10 s poll brings the jobs\n'
+        '                p.push(one)\n'
+        '            }\n'
+        '            scGlobalConfig.pCustomPads = p\n'
+        '        }\n'
+        '        scTakeCustomPads(scGlobalConfig.pCustomPads.map(p => scPadJobAll[Math.round(p.translator.value * 128) - 1]))\n'
+        '    }\n'
+        '    function scTakeCustomPads(list) {\n'
+        '        if (list.length === 16 && list.every(x => scPadJobAll.indexOf(x) >= 0) && list.join() !== scCustomPads.join()) scCustomPads = list\n'
+        '    }\n'
+        '    function scCustomToken(deckName, place) { return scCustomPads[(deckName === "Right" ? 8 : 0) + place] || "NONE" }\n'
+        '    function scCustomPage2(deckName) { return [4, 5, 6, 7].some(i => scCustomToken(deckName, i) !== "NONE") }\n'
+        '    function scPadJob(deck, padIndex) { // what pad 1-8 does now, or null: the deck is not in this mode\n'
+        '        if (!scIsCustomPads(deck.activeDeckPath)) return null\n'
+        '        const page = Config.device.hardwarePadsCount <= 4 && deck.padIndexOffset > 0 ? 4 : 0\n'
+        '        return scPadJobOf(scCustomToken(deck.name, padIndex - 1 + page), deck.activeDeckPath)\n'
+        '    }\n'
+        '    function scPadLength(path, end, count, length) { // Engine\'s number for a length: Hide Roll Triplets changes the rolls\'\n'
+        '        for (let k = 1; k <= count; k++) {\n'
+        '            const p = Planck.getProperty(path + k + end)\n'
+        '            if (p && p.translator && p.translator.string === length) return k\n'
+        '        }\n'
+        '        return 0\n'
+        '    }\n'
+        '    function scPadJobOf(token, deckPath) {\n'
+        '        const track = deckPath + "Track/", at = token.lastIndexOf("_"), kind = at < 0 ? token : token.slice(0, at), what = token.slice(at + 1)\n'
+        '        const job = { mode: "NONE", slot: 0, action: "", shift: "", state: "", color: "", active: "", label: "", enabled: "", jump: "", length: 0, fx: false, shiftFx: false, light: "", text: "" }\n'
+        '        if (token.indexOf("CUE") === 0) {\n'
+        '            const cue = track + "QuickCue" + token.slice(3)\n'
+        '            job.mode = "CUES"\n'
+        '            job.slot = Number(token.slice(3))\n'
+        '            job.action = cue\n'
+        '            job.shift = track + "DeleteQuickCue" + job.slot\n'
+        '            job.state = cue + "Exists"\n'
+        '            job.color = cue + "Color"\n'
+        '            job.label = cue + "Name"\n'
+        '            job.text = "CUE " + job.slot\n'
+        '        } else if (kind === "LOOP") {\n'
+        '            const k = scPadLength(track + "AutoLoopLabel", "", 12, what)\n'
+        '            if (!k) return job\n'
+        '            job.mode = "AUTO"\n'
+        '            job.action = track + "SetAutoLoop" + k\n'
+        '            job.state = job.active = track + "SetAutoLoopState" + k\n'
+        '            job.text = "LOOP " + what\n'
+        '        } else if (kind === "ROLL") {\n'
+        '            const k = scPadLength(track + "Loop/QuickLoop", "Label", 8, what)\n'
+        '            if (!k) return job\n'
+        '            job.mode = "ROLL"\n'
+        '            job.action = job.shift = track + "Loop/QuickLoop" + k\n'
+        '            job.color = job.action + "Color"\n'
+        '            job.enabled = track + "Loop/PadsEnabled"\n'
+        '            job.text = "ROLL " + what\n'
+        '        } else if (token.indexOf("JUMP_") === 0) {\n'
+        '            job.mode = "JUMP"\n'
+        '            job.jump = token.indexOf("JUMP_BACK") === 0 ? "JumpBack" : "JumpForward"\n'
+        '            job.length = kind === "JUMP" ? 0 : ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].indexOf(what) + 1\n'
+        '            job.text = "JUMP " + (job.jump === "JumpBack" ? "-" : "+") + (job.length ? what : "")\n'
+        '        } else if (token === "STEM_ACAPELLA" || token === "STEM_INSTRUMENTAL") { // the Parameter buttons have these in the Stems mode\n'
+        '            const all = deckPath + "Stems/" + (what === "ACAPELLA" ? "Acapella" : "Instrumental")\n'
+        '            job.mode = "STEMS"\n'
+        '            job.action = all\n'
+        '            job.state = deckPath + "Stems/VocalState" // the song has Stems\n'
+        '            job.active = all + "State"\n'
+        '            job.light = "#1571e2" // the colour Engine has for a part: full while it is on\n'
+        '            job.text = what === "ACAPELLA" ? "VOCAL ONLY" : "NO VOCAL"\n'
+        '        } else if (kind === "STEM" || kind === "STEMFX") {\n'
+        '            const part = deckPath + "Stems/" + { VOCAL: "Vocal", MELODY: "Melody", BASS: "Bass", DRUMS: "Drums" }[what]\n'
+        '            const own = kind === "STEMFX" ? Planck.getProperty(part + "Fx") : null // Engine\'s own Stems FX: the 64-bit models\n'
+        '            const fx = own && own.translator ? "Fx" : ""\n'
+        '            if (kind === "STEMFX" && !fx && !scStemsFx) return job\n'
+        '            job.mode = "STEMS"\n'
+        '            job.fx = kind === "STEMFX" && !fx // EngineX\'s (#511)\n'
+        '            job.action = part + fx\n'
+        '            if (kind === "STEM" && scStemsFx && Config.device.hardwarePadsCount <= 4) { // Shift + a Stems pad of a four-pad deck is its Stems FX (#511)\n'
+        '                job.shift = part\n'
+        '                job.shiftFx = true\n'
+        '            }\n'
+        '            job.state = part + fx + "State"\n'
+        '            job.color = part + fx + "Color"\n'
+        '            job.active = part + fx + "BackgroundActive"\n'
+        '            job.label = part + fx + "Label"\n'
+        '            job.text = what\n'
+        '        }\n'
+        '        return job\n'
+        '    }\n'
+        '    function scPadTranslator(path) {\n'
+        '        const p = path ? Planck.getProperty(path) : null\n'
+        '        return p && p.translator ? p.translator : null\n'
+        '    }\n'
+        '    // A press on a pad of this mode. `out` is the pad\'s own ActionOutput, which finds what it holds again when the pad comes up, whatever the mode,\n'
+        '    // the layer or the song is by then. True: there is something to let go.\n'
+        '    function scPadJobPress(job, deckPath, out, channel, value, timestamp) {\n'
+        '        const enabled = scPadTranslator(job.enabled)\n'
+        '        if (enabled && !enabled.state) return false\n'
+        '        let path = scGlobalConfig.shift ? job.shift : job.action\n'
+        '        if (scGlobalConfig.leftParameter) {\n'
+        '            path = job.mode === "CUES" ? deckPath + "Track/LoopRegion" + job.slot + "ActiveOnLoad" : ""\n'
+        '        } else if (!scGlobalConfig.shift && job.jump) {\n'
+        '            const go = scPadTranslator(deckPath + "Track/BeatJump/" + job.jump), size = scPadTranslator(deckPath + "Track/BeatJump/BeatJumpIndex")\n'
+        '            if (!go || go.editable === false || (job.length && !size)) return false\n'
+        '            const own = size ? size.index : 0 // the length the DJ has set on this deck\n'
+        '            if (job.length) size.index = job.length - 1\n'
+        '            go.state = true\n'
+        '            if (job.length) size.index = own\n'
+        '            return false\n'
+        '        } else if (!scGlobalConfig.shift && job.mode === "CUES" && scPadCueIsLoop(deckPath, job.slot)) {\n'
+        '            const loop = scPadTranslator(deckPath + "Track/LoopRegionActivate" + job.slot)\n'
+        '            if (loop) loop.trigger()\n'
+        '            return false\n'
+        '        } else if (scGlobalConfig.shift ? job.shiftFx : job.fx) {\n'
+        '            const arm = scPadTranslator(deckPath + "Stems/AcapellaEcho")\n'
+        '            if (!arm) return false\n'
+        '            arm.state = true // tells the hook that the next press is an FX pad\'s (hook_sfx_arm)\n'
+        '        }\n'
+        '        if (!path) return false\n'
+        '        out.path = path\n'
+        '        out.press.setValue(channel, value, true, timestamp)\n'
+        '        return true\n'
+        '    }\n'
+        '    function scPadJobRelease(out, channel, assignmentEnabled, timestamp) {\n'
+        '        out.press.setValue(channel, 0, assignmentEnabled, timestamp)\n'
+        '        const t = scPadTranslator(out.path)\n'
+        '        if (t && t.valueType === "HoldAction" && t.state) t.value = 0 // it could not be written, as when the song was taken off the deck\n'
+        '    }\n'
+        '    function scPadCueIsLoop(deckPath, slot) { // a hot cue with a saved loop at the same place: the pad starts the loop\n'
+        '        const track = deckPath + "Track/"\n'
+        '        const exists = scPadTranslator(track + "QuickCue" + slot + "Exists"), filled = scPadTranslator(track + "LoopRegionFilled" + slot)\n'
+        '        if (!exists || !exists.state || !filled || !filled.state) return false\n'
+        '        const cue = scPadTranslator(track + "QuickCue" + slot + "Position"), loop = scPadTranslator(track + "LoopRegionInPosition" + slot)\n'
+        '        return !!cue && !!loop && Math.abs(cue.value - loop.value) <= 512\n'
+        '    }\n'
         '    function scIsCustomBeatJump(deckPath) {\n'
         '        const bit = scBeatJumpBit(deckPath)\n'
         '        return bit !== 0 && (scCustomBeatJumpDecks & bit) !== 0\n'
@@ -21110,14 +21415,14 @@ def edits(dev: bool):
         '        if (next !== scCustomBeatJumpDecks) scCustomBeatJumpDecks = next\n'
         '    }\n'
         '    // #533: the on-screen pads show Engine\'s own pad mode, which Beat Jump does not change. Each deck\'s mode goes to the\n'
-        '    // screen (1: pads 1-4 jump, halve and double; 0.5: Shift + LOOP, pads 1 and 2 jump). A mode chosen on the screen\n'
+        '    // screen (1: pads 1-4 jump, halve and double; 0.5: Shift + LOOP, pads 1 and 2 jump; 0.375: Custom, #573). A mode chosen on the screen\n'
         '    // writes 0 there, also when it is the mode Engine already has, which changes no padsMode here.\n'
         '    property var pBeatJumpShow: [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + n))\n'
         '    property var scBeatJumpShown: [0, 0, 0, 0]\n'
         '    function scBeatJumpShow() {\n'
         '        for (let n = 1; n <= 4; n++) {\n'
         '            const custom = (scCustomBeatJumpDecks & (1 << n)) !== 0\n'
-        '            const v = custom ? 1.0 : scBeatJumpPads && (scBeatJumpDecks & (1 << n)) !== 0 ? 0.5 : 0.0\n'
+        '            const v = custom ? 1.0 : scBeatJumpPads && (scBeatJumpDecks & (1 << n)) !== 0 ? 0.5 : scCustomPadDecks & (1 << n) ? 0.375 : 0.0\n'
         '            if (!scGlobalConfig.pBeatJumpShow[n - 1] || !scGlobalConfig.pBeatJumpShow[n - 1].translator) {\n'
         '                const next = scGlobalConfig.pBeatJumpShow.slice()\n'
         '                next[n - 1] = Planck.getProperty("/GUI/Scripted/EngineXBeatJumpDeck" + n)\n'
@@ -21134,6 +21439,7 @@ def edits(dev: bool):
         '            if (scBeatJumpShown[n - 1] && !seen[n - 1]) {\n'
         '                scCustomBeatJumpDecks &= ~(1 << n)\n'
         '                scBeatJumpDecks &= ~(1 << n)\n'
+        '                scCustomPadDecks &= ~(1 << n)\n'
         '            }\n'
         '        }\n'
         '        scBeatJumpShown = seen\n'
@@ -21300,6 +21606,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncKnobsFromState()\n'
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
+        '            scGlobalConfig.scSyncCustomPadsFromState()\n'
         '            scGlobalConfig.scSyncLiveStemsMaskFromState()\n'
         '            scGlobalConfig.scFindRecordHolds()\n'
         '        }\n'
@@ -21334,6 +21641,8 @@ def edits(dev: bool):
         '                        }\n'
         '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
         '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
+        '                        if (Array.isArray(j.customPads) && j.customPads.length === 16 && !scGlobalConfig.pCustomPads.length)\n'
+        '                            scGlobalConfig.scTakeCustomPads(j.customPads.map((job, i) => j.customPads[j.customPadsSplit ? i : i % 8]))\n'
         '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
         '                            scGlobalConfig.scPadModeSlots = j.padModeSlots\n'
         '                            if (j.padModeSlots.indexOf("BEAT_JUMP") < 0 && scGlobalConfig.scCustomBeatJumpDecks !== 0)\n'
@@ -21665,10 +21974,11 @@ def edits(dev: bool):
         "    // unlit in the colour Engine gives an unselected mode button (LOOP's own while LOOP is unselected).\n"
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
+        "    readonly property bool scCustomPadsOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomPads === \"function\" && globalConfig.scIsCustomPads(deckConfig.activeDeckPath) // #573\n"
         "    readonly property bool scHasCustomPadModes: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scHasCustomPadModes\n"
         "    readonly property int scCustomOwnerIndex: {\n"
         "        if (!scHasCustomPadModes && !scCustomBeatJumpOn) return -1\n"
-        "        const target = scCustomBeatJumpOn ? \"BEAT_JUMP\" : deckConfig.padsMode\n"
+        "        const target = scCustomPadsOn ? \"CUSTOM\" : scCustomBeatJumpOn ? \"BEAT_JUMP\" : deckConfig.padsMode\n"
         "        for (let i = 0; i < 4; i++) {\n"
         "            if (globalConfig.scPadModeSlot(i) === target) return i\n"
         "        }\n"
@@ -21688,6 +21998,13 @@ def edits(dev: bool):
         "    readonly property bool scFourPad: typeof Config !== \"undefined\" && Config && Config.device && Config.device.hardwarePadsCount > 0 && Config.device.hardwarePadsCount <= 4 && !Config.device.hasSWBankButton\n"
         "    readonly property var scPStemmed: typeof deckConfig !== \"undefined\" && deckConfig ? Planck.getProperty((deckConfig.activeDeckTrackPath || (deckConfig.activeDeckPath + \"Track/\")) + \"Stemmed\") : null\n"
         "    readonly property bool scStemsAvailable: !!(scPStemmed && scPStemmed.translator && scPStemmed.translator.state)\n"
+        "    // The deck was in Engine's Hot Cue mode under Custom. The button of that mode would go on to its second mode: Engine is in another one first.\n"
+        "    function scLeaveCustomPads(button) {\n"
+        "        globalConfig.scSetCustomPads(deckConfig.activeDeckPath, false)\n"
+        "        const lit = Planck.getProperty(deckConfig.activeDeckPath + \"PadModeButton\" + button + \"Lit\")\n"
+        "        const other = Planck.getProperty(deckConfig.activeDeckPath + \"PadModeButton\" + (button + 1) % 4 + \"Pressed\")\n"
+        "        if (lit && lit.translator && lit.translator.state && other && other.translator) other.translator.trigger()\n"
+        "    }\n"
         "    function scResetStemsPage() {\n"
         "        if (typeof Config !== \"undefined\" && Config && Config.device && Config.device.hardwarePadsCount > 0 && Config.device.hardwarePadsCount <= 4 && typeof deckConfig !== \"undefined\" && deckConfig && deckConfig.padsModeIsStems && deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator && deckConfig.padIndexOffset !== 0) {\n"
         "            deckConfig.pPadIndexOffset.translator.unnormalized = 0\n"
@@ -21700,6 +22017,7 @@ def edits(dev: bool):
         "        function onPadsModeChanged() {\n"
         "            if (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
+        "            if (module.scCustomPadsOn && deckConfig.padsMode !== \"CUES\") globalConfig.scSetCustomPads(deckConfig.activeDeckPath, false)\n"
         "            module.scResetStemsPage()\n"
         "        }\n"
         "        function onPadIndexOffsetChanged() { module.scResetStemsPage() }\n"
@@ -21746,10 +22064,12 @@ def edits(dev: bool):
         "                        if (globalConfig.shift) {\n"
         "                            if (model.index === 1 && globalConfig.scBeatJumpPads) {\n"
         "                                if (typeof globalConfig.scSetCustomBeatJump === \"function\") globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
+        "                                if (module.scCustomPadsOn) globalConfig.scSetCustomPads(deckConfig.activeDeckPath, false)\n"
         "                                globalConfig.scSetBeatJump(deckConfig.activeDeckPath, true)\n"
         "                                return\n"
         "                            }\n"
         "                            if (module.scCustomBeatJumpOn && typeof globalConfig.scSetCustomBeatJump === \"function\") globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
+        "                            if (module.scCustomPadsOn) module.scLeaveCustomPads(model.index)\n"
         "                            Planck.getProperty(\n",
     ), (
         "                        } else {\n"
@@ -21762,6 +22082,19 @@ def edits(dev: bool):
         "                            if (wasBank) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            const customMode = (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scPadModeSlot === \"function\")\n"
         "                                ? globalConfig.scPadModeSlot(model.index) : \"Default\"\n"
+        "                            const wasCustomPads = !!module.scCustomPadsOn\n"
+        "                            if (customMode === \"CUSTOM\") {\n"
+        "                                const page = deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator\n"
+        "                                if (wasCustomPads) {\n"
+        "                                    if (page && module.scFourPad && globalConfig.scCustomPage2(deckConfig.name)) page.unnormalized = deckConfig.padIndexOffset > 0 ? 0 : 4\n"
+        "                                    return\n"
+        "                                }\n"
+        "                                if (deckConfig.padsMode !== \"CUES\" && deckConfig.pPadsView && deckConfig.pPadsView.translator) deckConfig.pPadsView.translator.string = \"CUES\"\n"
+        "                                if (page) page.unnormalized = 0\n"
+        "                                globalConfig.scSetCustomPads(deckConfig.activeDeckPath, true)\n"
+        "                                return\n"
+        "                            }\n"
+        "                            if (wasCustomPads) globalConfig.scSetCustomPads(deckConfig.activeDeckPath, false)\n"
         "                            if (customMode !== \"Default\") {\n"
         "                                if (customMode === \"BEAT_JUMP\") {\n"
         "                                    if (typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
@@ -21770,7 +22103,7 @@ def edits(dev: bool):
         "                                }\n"
         "                                if (typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                                    globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
-        "                                if (deckConfig.padsMode === customMode && module.scFourPad && customMode !== \"STEMS\") {\n"
+        "                                if (deckConfig.padsMode === customMode && module.scFourPad && customMode !== \"STEMS\" && !wasCustomPads) {\n"
         "                                    if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
         "                                        deckConfig.pPadIndexOffset.translator.unnormalized = deckConfig.padIndexOffset > 0 ? 0 : 4\n"
         "                                    }\n"
@@ -21786,7 +22119,7 @@ def edits(dev: bool):
         "                                }\n"
         "                                return\n"
         "                            }\n"
-        "                            const wasCustomBeatJump = !!module.scCustomBeatJumpOn\n"
+        "                            const wasCustomBeatJump = !!module.scCustomBeatJumpOn || wasCustomPads\n"
         "                            if (wasCustomBeatJump && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            const wasCustomOwned = module.scCustomOwnerIndex >= 0\n"
@@ -21848,7 +22181,7 @@ def edits(dev: bool):
     # must stay a no-op in STEMS instead of flipping to blank page 2 and blinking the BANK LED.
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml"] = [(
         "                if (value > 0.5) {\n",
-        "                if (value > 0.5 && !deckConfig.padsModeIsStems) {\n",
+        "                if (value > 0.5 && !deckConfig.padsModeIsStems && !(globalConfig.scCustomPadDecks && globalConfig.scIsCustomPads(deckConfig.activeDeckPath) && !globalConfig.scCustomPage2(deckConfig.name))) {\n",
     )]
     # All three controller drivers below may use nearby cue/loop positions for playback,
     # never for deletion: neither the slot nor the start sample proves a linked loop.
@@ -21910,6 +22243,13 @@ def edits(dev: bool):
         "                output: QtObject {\n"
         "                    // Outside the Beat Jump mode every message goes to the stock ActionOutput, untouched. A pad held\n"
         "                    // when the mode starts is released through it.\n"
+        "                    // #573: a pad of the mode Custom has an output of its own, which lets go what it holds.\n"
+        "                    property QtObject scJobOut: QtObject {\n"
+        "                        id: scJobOutput\n"
+        "                        property string path: actionPad.path + \"Action\"\n"
+        "                        property QtObject press: ActionOutput { target: PropertyTarget { path: scJobOutput.path } }\n"
+        "                    }\n"
+        "                    property bool scJobHeld: false\n"
         "                    property QtObject scStock: ActionOutput {\n"
         "                        target: PropertyTarget {\n"
         "                            path: globalConfig.leftParameter\n"
@@ -21922,6 +22262,16 @@ def edits(dev: bool):
         "                    property bool scStemsFxHeld: false\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
         "                        if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
+        "                        if (typeof scJobHeld !== \"undefined\" && scJobHeld && !(value > 0)) {\n"
+        "                            scJobHeld = false\n"
+        "                            globalConfig.scPadJobRelease(scJobOut, channel, assignmentEnabled, timestamp)\n"
+        "                            return\n"
+        "                        }\n"
+        "                        const scJob = typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, actionPad.padIndex) : null\n"
+        "                        if (scJob && (value > 0 || !scStockHeld)) {\n"
+        "                            if (assignmentEnabled && value > 0) scJobHeld = globalConfig.scPadJobPress(scJob, deckConfig.activeDeckPath, scJobOut, channel, value, timestamp)\n"
+        "                            return\n"
+        "                        }\n"
         "                        if (value > 0) scLoopHeld = false\n"
         "                        if (value > 0) scStemsFxHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
@@ -21962,6 +22312,10 @@ def edits(dev: bool):
     ), (
         "                    readonly property QObjProperty pLabel: Planck.getProperty(actionPad.path + \"Label\")\n",
         "                    readonly property bool scFxPad: model.index > 3 && module.scStemsFxMode // #511\n"
+        "                    readonly property var scJob: typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, model.index + 1) : null\n"
+        "                    readonly property var pScJobLabel: scJob && scJob.label ? Planck.getProperty(scJob.label) : null\n"
+        "                    readonly property var pScJobActive: scJob && scJob.active ? Planck.getProperty(scJob.active) : null\n"
+        "                    readonly property var pScJobAction: scJob && scJob.action ? Planck.getProperty(scJob.action) : null\n"
         "                    readonly property string scPath: scFxPad ? deckConfig.activeDeckPath + \"Pads/Pad\" + (model.index - 3) + \"/\" : actionPad.path\n"
         "                    readonly property QObjProperty pLabel: Planck.getProperty(scPath + \"Label\")\n",
     ), (
@@ -21974,7 +22328,8 @@ def edits(dev: bool):
         "                        scPath + \"BackgroundActive\"\n",
     ), (
         "                    readonly property string label: pLabel && pLabel.translator ? pLabel.translator.string : \"\"\n",
-        "                    readonly property string label: module.scBeatJumpOn\n"
+        "                    readonly property string label: scJob ? (pScJobLabel && pScJobLabel.translator && pScJobLabel.translator.string || scJob.text) + (scJob.fx ? \" FX\" : \"\")\n"
+        "                        : module.scBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
         "                        : module.scCustomBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"x1/2\" : model.index === 3 ? \"x2\" : \"\") // plain ASCII: a SYSTEM ONE pad display shows ? for anything else\n"
@@ -21982,7 +22337,9 @@ def edits(dev: bool):
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
-        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && ((pFlash && pFlash.translator && pFlash.translator.state) ||\n"
+        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (scJob\n"
+        "                        ? !!(pScJobAction && pScJobAction.translator && pScJobAction.translator.state) || !!(pScJobActive && pScJobActive.translator && pScJobActive.translator.state) :\n"
+        "                        (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
     )]
     # Beat Jump pad mode on QuadPads (PRIME 4 G2 / JP24 MPCe pads): XY and Quadrant modes.
@@ -22023,6 +22380,14 @@ def edits(dev: bool):
         "            }\n"
         "        }\n",
         "        output: QtObject {\n"
+        "            // #573: a pad of the mode Custom has an output of its own, which lets go what it holds.\n"
+        "            property QtObject scJobOut: QtObject {\n"
+        "                id: scJobOutput\n"
+        "                property string path: quadPad.path + \"Action\"\n"
+        "                property QtObject press: ActionOutput { target: PropertyTarget { path: scJobOutput.path } }\n"
+        "            }\n"
+        "            property bool scJobHeld: false\n"
+        "            Component.onDestruction: if (scJobHeld) globalConfig.scPadJobRelease(scJobOut, deckConfig.midiChannel, true, 0) // another pads mode takes these pads away\n"
         "            property QtObject scStock: ActionOutput {\n"
         "                target: PropertyTarget {\n"
         "                    path: globalConfig.leftParameter\n"
@@ -22034,6 +22399,16 @@ def edits(dev: bool):
         "            property bool scLoopHeld: false\n"
         "            function setValue(channel, value, assignmentEnabled, timestamp) {\n"
         "                if (value > 0 && assignmentEnabled && globalConfig.scParameterPadPress) globalConfig.scParameterPadPress(deckConfig.name)\n"
+        "                if (typeof scJobHeld !== \"undefined\" && scJobHeld && !(value > 0)) {\n"
+        "                    scJobHeld = false\n"
+        "                    globalConfig.scPadJobRelease(scJobOut, channel, assignmentEnabled, timestamp)\n"
+        "                    return\n"
+        "                }\n"
+        "                const scJob = typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, quadPad.padIndex) : null\n"
+        "                if (scJob && (value > 0 || !scStockHeld)) {\n"
+        "                    if (assignmentEnabled && value > 0) scJobHeld = globalConfig.scPadJobPress(scJob, deckConfig.activeDeckPath, scJobOut, channel, value, timestamp)\n"
+        "                    return\n"
+        "                }\n"
         "                if (value > 0) scLoopHeld = false\n"
         "                const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
         "                if (anyBj && !(scStockHeld && !(value > 0))) {\n"
@@ -23234,22 +23609,41 @@ def edits(dev: bool):
         # Beat Jump pad mode (players + custom pad mode button): stock palette colours through the same brightness path.
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
-         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && ((!!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0) || (typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)))\n"
-         "    readonly property color scBeatJumpColor: !deckConfig.padsEnabled || index > ((typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)) ? 3 : 1) ? globalConfig.padDisabledColor\n"
+         "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
+         "    readonly property string scPadsMode: scJob ? scJob.mode : deckConfig.padsMode\n"
+         "    readonly property var pScJobEnabled: scJob && scJob.enabled ? Planck.getProperty(scJob.enabled) : null\n"
+         "    readonly property bool scPadsEnabled: !scJob ? deckConfig.padsEnabled : deckConfig.performanceModesEnabled && scJob.mode !== \"NONE\" && (!pScJobEnabled || !pScJobEnabled.translator || pScJobEnabled.translator.state)\n"
+         "    function scPadProp(job, name) {\n"
+         "        return !scJob ? Planck.getProperty(padPath + name) : job ? Planck.getProperty(job) : null\n"
+         "    }\n"
+         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && ((!!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0) || (typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)) || (!!scJob && (scJob.mode === \"JUMP\" || scJob.mode === \"NONE\")))\n"
+         "    readonly property color scBeatJumpColor: scJob ? (!scPadsEnabled ? globalConfig.padDisabledColor : scJob.jump === \"JumpBack\" ? globalConfig.systemBlueLedColor : globalConfig.padsModeSelectedAltColor)\n"
+         "        : !deckConfig.padsEnabled || index > ((typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)) ? 3 : 1) ? globalConfig.padDisabledColor\n"
          "        : index === 0 ? globalConfig.systemBlueLedColor : index === 1 ? globalConfig.padsModeSelectedAltColor : index === 2 ? globalConfig.ledYellowColor : globalConfig.systemWhiteLedColor\n"),
         ("    listenToEditable: true\n", "    listenToEditable: !scBeatJumpOn\n"),
         ("    listenToFlash: deckConfig.inDJMode\n", "    listenToFlash: deckConfig.inDJMode && !scBeatJumpOn\n"),
-        ("    pState: Planck.getProperty(padPath + \"State\")\n", "    pState: scBeatJumpOn ? null : Planck.getProperty(padPath + \"State\")\n"),
-        ("    pColor: deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n",
-         "    pColor: !scBeatJumpOn && deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"),
+        ("    pAction: Planck.getProperty(padPath + \"Action\")\n", "    pAction: scPadProp(scJob && scJob.action, \"Action\")\n"),
+        ("    pState: Planck.getProperty(padPath + \"State\")\n", "    pState: scBeatJumpOn ? null : scPadProp(scJob && scJob.state, \"State\")\n"),
+        ("    readonly property QObjProperty pBackgroundActive: Planck.getProperty(padPath + \"BackgroundActive\")\n"
+         "    readonly property bool colorOverride: !deckConfig.padsModeIsStems &&\n",
+         "    readonly property QObjProperty pBackgroundActive: scPadProp(scJob && scJob.active, \"BackgroundActive\")\n"
+         "    readonly property bool colorOverride: scPadsMode !== \"STEMS\" &&\n"),
+        ("    readonly property QObjProperty pPadFlashState: Planck.getProperty(padPath + \"Flash\")\n",
+         "    readonly property QObjProperty pPadFlashState: scPadProp(scJob && scJob.action, \"Flash\")\n"),
+        ("    pColor: deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
+         "        ? Planck.getProperty(padPath + \"Color\")\n",
+         "    pColor: !scBeatJumpOn && scPadsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
+         "        ? scPadProp(scJob && scJob.color, \"Color\")\n"),
         ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
+         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scPadsEnabled) {\n"),
+        ("    offColor: {\n        if (deckConfig.padsEnabled) {\n            deckConfig.padsModeIsAutoLoop\n", "    offColor: {\n        if (scPadsEnabled) {\n            scPadsMode === \"AUTO\"\n"),
+        ("                : deckConfig.padsModeIsStems\n", "                : scPadsMode === \"STEMS\"\n"),
         ("        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
          "            deckConfig.pTempoSyncedFlashState\n",
-         "        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
+         "        if ((deckConfig.padsModeIsLoop && colorOverride) || (scPadsMode === \"AUTO\" && padState)) {\n"
          "            deckConfig.pTempoSyncedFlashState\n"
-         "        } else if (deckConfig.padsMode === \"CUES\" && (function() {\n"
-         "            const slot = (deckConfig.padIndexOffset || 0) + padIndex\n"
+         "        } else if (scPadsMode === \"CUES\" && (function() {\n"
+         "            const slot = scJob ? scJob.slot : (deckConfig.padIndexOffset || 0) + padIndex\n"
          "            if (slot < 1 || slot > 8) return false\n"
          "            const base = deckConfig.activeDeckTrackPath\n"
          "            const pBg = Planck.getProperty(base + \"LoopRegion\" + slot + \"BackgroundActive\")\n"
@@ -23267,11 +23661,18 @@ def edits(dev: bool):
         stems_fx_led,
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
+         "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
+         "    readonly property string scPadsMode: scJob ? scJob.mode : deckConfig.padsMode\n"
+         "    readonly property var pScJobEnabled: scJob && scJob.enabled ? Planck.getProperty(scJob.enabled) : null\n"
+         "    readonly property bool scPadsEnabled: !scJob ? deckConfig.padsEnabled : deckConfig.performanceModesEnabled && scJob.mode !== \"NONE\" && (!pScJobEnabled || !pScJobEnabled.translator || pScJobEnabled.translator.state)\n"
+         "    function scPadProp(job, name) {\n"
+         "        return !scJob ? Planck.getProperty(padPath + name) : job ? Planck.getProperty(job) : null\n"
+         "    }\n"
          "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
          "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
-         "    readonly property int scHotCueSlot: (deckConfig.padIndexOffset || 0) + padIndex\n"
+         "    readonly property int scHotCueSlot: scJob ? scJob.slot : (deckConfig.padIndexOffset || 0) + padIndex\n"
          "    readonly property bool scHotCueLoopActive: {\n"
-         "        if (deckConfig.padsMode !== \"CUES\" || scHotCueSlot < 1 || scHotCueSlot > 8) return false\n"
+         "        if (scPadsMode !== \"CUES\" || scHotCueSlot < 1 || scHotCueSlot > 8) return false\n"
          "        const base = deckConfig.activeDeckTrackPath\n"
          "        const pBg = Planck.getProperty(base + \"LoopRegion\" + scHotCueSlot + \"BackgroundActive\")\n"
          "        if (!(pBg && pBg.translator && pBg.translator.state)) return false\n"
@@ -23283,7 +23684,12 @@ def edits(dev: bool):
          "        return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
          "    }\n"),
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
-         "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (deckConfig.padsEnabled) {\n"),
+         "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (scPadsMode === \"JUMP\") {\n            scPadsEnabled ? 127 : 0\n        } else if (scPadsEnabled) {\n"),
+        ("            switch (deckConfig.padsMode) {\n", "            switch (scPadsMode) {\n"),
+        ("    readonly property QObjProperty pAction: Planck.getProperty(padPath + \"Action\")\n", "    readonly property QObjProperty pAction: scPadProp(scJob && scJob.action, \"Action\")\n"),
+        ("    readonly property QObjProperty pShiftAction: Planck.getProperty(padPath + \"ShiftAction\")\n", "    readonly property QObjProperty pShiftAction: scPadProp(scJob && scJob.shift, \"ShiftAction\")\n"),
+        ("    readonly property QObjProperty pState: Planck.getProperty(padPath + \"State\")\n", "    readonly property QObjProperty pState: scPadProp(scJob && scJob.state, \"State\")\n"),
+        ("    readonly property QObjProperty pBackgroundActive: Planck.getProperty(padPath + \"BackgroundActive\")\n", "    readonly property QObjProperty pBackgroundActive: scPadProp(scJob && scJob.active, \"BackgroundActive\")\n"),
         ("                case \"CUES\":\n"
          "                    if (padState) {\n"
          "                        isPressed ? 1 : 127\n"
@@ -23300,26 +23706,45 @@ def edits(dev: bool):
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadRGBLed.qml"] = [
         ("    idx: note\n",
          "    idx: note\n" + pad_brt
-         + "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+         + "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
+         + "    readonly property string scPadsMode: scJob ? scJob.mode : deckConfig.padsMode\n"
+         + "    readonly property var pScJobEnabled: scJob && scJob.enabled ? Planck.getProperty(scJob.enabled) : null\n"
+         + "    readonly property bool scPadsEnabled: !scJob ? deckConfig.padsEnabled : deckConfig.performanceModesEnabled && scJob.mode !== \"NONE\" && (!pScJobEnabled || !pScJobEnabled.translator || pScJobEnabled.translator.state)\n"
+         + "    function scPadProp(job, name) {\n"
+         + "        return !scJob ? Planck.getProperty(padPath + name) : job ? Planck.getProperty(job) : null\n"
+         + "    }\n"
+         + "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0 || (!!scJob && (scJob.mode === \"JUMP\" || scJob.mode === \"NONE\"))\n"
          + "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
-         + "    readonly property color scBeatJumpColor: !deckConfig.padsEnabled || padIndex > 2 ? globalConfig.padDisabledColor\n"
+         + "    readonly property color scBeatJumpColor: scJob ? (!scPadsEnabled ? globalConfig.padDisabledColor : scJob.jump === \"JumpBack\" ? globalConfig.systemBlueLedColor : globalConfig.padsModeSelectedAltColor)\n"
+         + "        : !deckConfig.padsEnabled || padIndex > 2 ? globalConfig.padDisabledColor\n"
          + "        : padIndex === 1 ? globalConfig.systemBlueLedColor : globalConfig.padsModeSelectedAltColor\n"
          + "    readonly property color scCustomBeatJumpColor: !deckConfig.padsEnabled || padIndex > 4 ? globalConfig.padDisabledColor\n"
          + "        : padIndex === 1 ? globalConfig.systemBlueLedColor : padIndex === 2 ? globalConfig.padsModeSelectedAltColor : padIndex === 3 ? globalConfig.ledYellowColor : globalConfig.systemWhiteLedColor\n"),
         ("    listenToEditable: !perQuadrantColors\n", "    listenToEditable: !scBeatJumpOn && !scCustomBeatJumpOn && !perQuadrantColors\n"),
         ("    listenToFlash: !perQuadrantColors\n", "    listenToFlash: !scBeatJumpOn && !scCustomBeatJumpOn && !perQuadrantColors\n"),
         ("    pState: perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n",
-         "    pState: scBeatJumpOn || scCustomBeatJumpOn || perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n"),
+         "    pState: scBeatJumpOn || scCustomBeatJumpOn || perQuadrantColors ? null : scPadProp(scJob && scJob.state, \"State\")\n"),
+        ("    pAction: perQuadrantColors ? null : Planck.getProperty(padPath + \"Action\")\n", "    pAction: perQuadrantColors ? null : scPadProp(scJob && scJob.action, \"Action\")\n"),
+        ("        : Planck.getProperty(padPath + \"BackgroundActive\")\n"
+         "    readonly property bool colorOverride: !deckConfig.padsModeIsStems &&\n",
+         "        : scPadProp(scJob && scJob.active, \"BackgroundActive\")\n"
+         "    readonly property bool colorOverride: scPadsMode !== \"STEMS\" &&\n"),
+        ("pPadFlashState: perQuadrantColors ? null : Planck.getProperty(padPath + \"Flash\")\n", "pPadFlashState: perQuadrantColors ? null : scPadProp(scJob && scJob.action, \"Flash\")\n"),
+        ("        } else if (deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlice) {\n            Planck.getProperty(padPath + \"Color\")\n",
+         "        } else if (scPadsEnabled && !colorOverride && !deckConfig.padsModeIsSlice) {\n            scPadProp(scJob && scJob.color, \"Color\")\n"),
+        ("    offColor: {\n        if (deckConfig.padsEnabled) {\n", "    offColor: {\n        if (scPadsEnabled) {\n"),
+        ("            } else if (deckConfig.padsModeIsAutoLoop) {\n", "            } else if (scPadsMode === \"AUTO\") {\n"),
+        ("            } else if (deckConfig.padsModeIsStems) {\n", "            } else if (scPadsMode === \"STEMS\") {\n"),
         ("    pColor: {\n        if (deckConfig.padsEnabled && perQuadrantColors) {\n",
          "    pColor: {\n        if (scBeatJumpOn || scCustomBeatJumpOn) {\n            null\n        } else if (deckConfig.padsEnabled && perQuadrantColors) {\n"),
         ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scCustomBeatJumpOn) {\n            scCustomBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
+         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scCustomBeatJumpOn) {\n            scCustomBeatJumpColor\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scPadsEnabled) {\n"),
         ("        } else if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
          "            deckConfig.pTempoSyncedFlashState\n",
-         "        } else if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
+         "        } else if ((deckConfig.padsModeIsLoop && colorOverride) || (scPadsMode === \"AUTO\" && padState)) {\n"
          "            deckConfig.pTempoSyncedFlashState\n"
-         "        } else if (deckConfig.padsMode === \"CUES\" && (function() {\n"
-         "            const slot = (deckConfig.padIndexOffset || 0) + padIndex\n"
+         "        } else if (scPadsMode === \"CUES\" && (function() {\n"
+         "            const slot = scJob ? scJob.slot : (deckConfig.padIndexOffset || 0) + padIndex\n"
          "            if (slot < 1 || slot > 8) return false\n"
          "            const base = deckConfig.activeDeckTrackPath\n"
          "            const pBg = Planck.getProperty(base + \"LoopRegion\" + slot + \"BackgroundActive\")\n"

@@ -930,7 +930,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: false, SDHighSpeed: true, StemsFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: false, SDHighSpeed: true, StemsFX: true, Pads: 8,
 			},
 		},
 		{
@@ -941,7 +941,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 4, OutputEQ: true, OutputEQBooth: true, StemsFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 4, OutputEQ: true, OutputEQBooth: true, StemsFX: true, Pads: 8,
 			},
 		},
 		{
@@ -952,7 +952,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true, Pads: 4,
 			},
 		},
 		{
@@ -963,7 +963,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: false, BeatJumpPads: true,
-				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true,
+				TrackSkipKeys: false, StemsEq: true, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: false, OutputEQ: true, HeadphoneGain: true, StemsFX: true, ChannelFX: true, Pads: 4,
 			},
 		},
 		{
@@ -974,7 +974,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, HeadphoneGain: true, MicFX: true, MicFX2: true, StemsFX: true, ChannelFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: true, StagelinqTimeout: true, Gen2: true, RemoteStems: true, ComputerMode: true, JogWheel: true, SDHighSpeed: true, DVS: true, DVSDecks: 1, OutputEQ: true, HeadphoneGain: true, MicFX: true, MicFX2: true, StemsFX: true, ChannelFX: true, Pads: 8,
 			},
 		},
 		{
@@ -985,7 +985,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true, DVSDecks: 4, HeadphoneGain: true, FaderFXKeys: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: true, APFSShadow: true, DVS: true, DVSDecks: 4, HeadphoneGain: true, FaderFXKeys: true, Pads: 8, EngineStemsFX: true,
 			},
 		},
 		{
@@ -996,7 +996,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     false, FourDeck: true, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: false, SDHighSpeed: true, StemsFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: false, LineInAux: false, Gen2: false, RemoteStems: true, ComputerMode: true, JogWheel: false, SDHighSpeed: true, StemsFX: true, Pads: 8,
 			},
 		},
 		{
@@ -1007,7 +1007,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 			caps: uiCapabilities{
 				TrackGain: true,
 				Mixer:     true, FourDeck: false, AutoLoopKnob: true, BeatJumpPads: false,
-				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, HeadphoneGain: true, FaderFXKeys: true, ChannelFX: true,
+				TrackSkipKeys: true, ParameterButtons: true, StemsEq: true, LineInAux: false, Gen2: true, RemoteStems: true, JogWheel: false, APFSShadow: true, DVS: true, DVSDecks: 1, HeadphoneGain: true, FaderFXKeys: true, ChannelFX: true, Pads: 8, EngineStemsFX: true,
 			},
 		},
 	}
@@ -2590,9 +2590,9 @@ func TestRollHideTripletsDefaultPersistenceAndValidation(t *testing.T) {
 	}
 }
 
-// #381: padModeSlots are four slots, each one of ten pad modes; both the list and padModeSlot1..4 are accepted.
+// #381, #573: padModeSlots are four slots, each one of eleven pad modes; both the list and padModeSlot1..4 are accepted.
 func TestPadModeSlotsDefaultPersistenceAndValidation(t *testing.T) {
-	choices := []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}
+	choices := []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM"}
 	if !slices.Equal(uiPadModeSlotChoices, choices) || !slices.Equal(uiPadModeSlotDefaults, []string{"Default", "Default", "Default", "Default"}) {
 		t.Fatalf("choices %v defaults %v", uiPadModeSlotChoices, uiPadModeSlotDefaults)
 	}
@@ -2708,7 +2708,7 @@ func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 	}
 	// Every new key has all four languages (en, zh-Hans, zh-Hant, es).
 	keys := []string{"tDeckBarAction", "sDeckBarAction", "deckBarSlip", "deckBarBeatJump", "deckBarOff", "tRollHideTriplets", "sRollHideTriplets", "sPadModeSlot",
-		"tPadModeSlot1", "tPadModeSlot2", "tPadModeSlot3", "tPadModeSlot4", "padDefault", "padCues", "padLoops", "padAuto", "padRoll", "padSlicer", "padFixed", "padSampler", "padStems", "padBeatJump"}
+		"tPadModeSlot1", "tPadModeSlot2", "tPadModeSlot3", "tPadModeSlot4", "padDefault", "padCues", "padLoops", "padAuto", "padRoll", "padSlicer", "padFixed", "padSampler", "padStems", "padBeatJump", "padCustom"}
 	for _, k := range keys {
 		line := ""
 		for _, l := range strings.Split(html, "\n") {
