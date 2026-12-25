@@ -1,9 +1,10 @@
 """Fifty songs onto a deck whose control record goes on turning, with Key Lock on (#333), in the real Engine: LOAD ("Lock Playing Deck" is off, so that none is refused), a tap on a song, Instant Double, and the deck emptied.
 
-    [SBX_PRELOAD=<heap-guard.so>] SBX_ASK=tools/az01-packer/dvs-loads-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
+    [SBX_PRELOAD=<heap-guard.so>] [SBX_SLIP=1] SBX_ASK=tools/az01-packer/dvs-loads-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
 Looks only for a living Engine with nothing new in its log, and that the deck follows its record at the end as it did at first (measured without SBX_PRELOAD). With SBX_PRELOAD (heap-guard.c) every
 block of memory that is written to after it was freed is found as well. SBX_KEYLOCK=0: the same without Key Lock, to see what Engine says by itself.
+SBX_SLIP=1: with SLIP on, a hand on the record every 4 s, and in every other round a roll pad or a hot cue is held when the song goes: something goes on underneath, and the song under it is gone (#506).
 """
 import importlib.util
 import os
@@ -11,7 +12,7 @@ import random
 import re
 import time
 
-from dvs_ask import beats, steady
+from dvs_ask import RATE, beats, steady
 
 ROUNDS = int(os.environ.get("SBX_ROUNDS", "50"))
 
@@ -36,23 +37,35 @@ def run(ask):
     before, pid = words(), ask.engine()[0]
     if os.environ.get("SBX_PRELOAD"):
         ask.check("/tmp/first.so" in open("/proc/%d/maps" % pid).read(), "the heap guard is in the running Engine")
-    ask.record("serato_2a", [(20.0, steady(1.04, 55 + 3 * ROUNDS))]); ask.start(); ask.at(3.0)
+    slip, speed = os.environ.get("SBX_SLIP") == "1", steady(1.04, 55 + 3 * ROUNDS)
+    if slip:
+        for t in range(6, 3 * ROUNDS, 4):
+            speed[t * RATE:t * RATE + RATE // 2] = 0.0
+    ask.record("serato_2a", [(20.0, speed)]); ask.start(); ask.at(3.0)
     ways = {
         "LOAD": lambda k: ask.js('tr("/GUI/ShowBrowseView").state = true; tr("/Client/Librarian/Collection/CurrentIndex").unnormalized = %d; press("/Client/Librarian/LoadToDeck%d")' % (k % 2, d)),
         "a tap": lambda k: put(d, ("one", "two")[k % 2]),
         "Instant Double": lambda k: ask.js('press("%s/InstantDouble/Sync")' % p),
         "emptied": lambda k: ask.js('press("%s/Track/Unload")' % p),
     }
-    done, songs, names = dict.fromkeys(ways, 0), 0, 0
+    done, songs, names, under = dict.fromkeys(ways, 0), 0, 0, 0
     last = ""
     for k in range(ROUNDS):
         way = rnd.choices(list(ways), (4, 3, 3, 2))[0]
+        held = [None, "Pads/Pad5/Action", None, "Track/QuickCue1"][k % 4] if slip else None
+        if held:
+            ask.js('tr("%s/Track/SlipMode").state = true; tr("%s/Pads/View").string = "ROLL"; tr("%s/%s").state = true' % (p, p, p, held)); time.sleep(rnd.choice((0.1, 0.6)))
         ways[way](k); done[way] += 1
         time.sleep(rnd.choice((0.05, 0.3, 1.0, 1.8, 2.5)))  # into a load, before the key is held, and after
         s = ask.js('[!!opt("%s/Track/SongLoaded").state, !!opt("%s/PlayState").state, String(opt("%s/Track/FileName").string)]' % (p, p, p))
+        if held:
+            under += bool(ask.js('(function () { const was = !!(opt("%s/Track/SlipModeActive") || {}).state; tr("%s/%s").state = false; return was })()' % (p, p, held)))
         songs += s[0]; names += s[0] and s[2] != last; last = s[2]
     ask.say("     " + ", ".join("%s %d times" % x for x in done.items()) + "; a song on the deck after %d of them, another one after %d" % (songs, names))
     ask.check(names > ROUNDS // 3, "songs came and went")
+    if slip:
+        ask.js('tr("%s/Track/SlipMode").state = false' % p); ask.at(3 * ROUNDS, 300)
+        ask.say("     a pad was held in %d rounds; after the song had gone something still went on underneath in %d of them" % (ROUNDS // 2, under))
     ask.js('tr("%s/Play").state = false' % p)  # Instant Double of a deck that plays leaves PLAY on
     put(d, "one"); ask.until(ready % (d, d) + ' && String(opt("%s/Track/FileName").string).indexOf("one") >= 0' % p, 30)
     ask.seek(d, 20); time.sleep(3.0)
