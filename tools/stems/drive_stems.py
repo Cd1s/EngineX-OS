@@ -120,6 +120,16 @@ def find_file(path):
         return None
 
 
+def open_library(lib):
+    """Read only; immutable: SQLite makes no file of its own beside the library."""
+    mdb = os.path.join(lib, 'Database2', 'm.db')
+    return sqlite3.connect('file:%s?mode=ro&immutable=1' % urllib.request.pathname2url(os.path.abspath(mdb)), uri=True)
+
+
+def number_of(db):
+    return ((db.execute('SELECT uuid FROM Information LIMIT 1').fetchone() or [''])[0] or '').strip().lower()
+
+
 def songs_of(lib):
     """The library's songs with a file of their own, the newest first, and its number. Only read; the names are made as a unit makes them
     (internal/stems/missing.go): after the song's origin when it has one (a song that Engine DJ exported), else after itself."""
@@ -134,10 +144,8 @@ def songs_of(lib):
                        'unit once and eject it there, and start this again.')
     db = None
     try:
-        # immutable: SQLite makes no file of its own beside the library
-        db = sqlite3.connect('file:%s?mode=ro&immutable=1' % urllib.request.pathname2url(os.path.abspath(mdb)), uri=True)
-        uuid = (db.execute('SELECT uuid FROM Information LIMIT 1').fetchone() or [''])[0] or ''
-        uuid = uuid.strip().lower()
+        db = open_library(lib)
+        uuid = number_of(db)
         if not uuid:
             raise Stop('The library on this drive has no number of its own. Put the drive into the unit once and start this again.')
         cols = {r[1] for r in db.execute('PRAGMA table_info(Track)')}
@@ -548,7 +556,7 @@ def run(drive, high, better=False, part=(1, 1), maker=None):
                 raise LeftOut('its file changed meanwhile')
             still_there(lib, uuid)
             place(lib, s.name, tmp, '%d\t%d\thtdemucs\t%s\t%s\n' % (time.time(), size, maker.model, s.name), list_name)
-        except (KeyboardInterrupt, Stop, OSError, LeftOut, Exception) as e:  # one song's trouble is not the next one's
+        except (Exception, KeyboardInterrupt) as e:  # one song's trouble is not the next one's
             try:
                 os.remove(tmp)
             except OSError:
@@ -587,11 +595,13 @@ def free(d):
 def still_there(lib, uuid, made=None):
     """Is this still the drive we began with? Another one may lie at the same place meanwhile."""
     try:
-        if songs_of(lib)[1] == uuid:
-            return
-    except Stop:
-        pass
-    raise Stop('The drive is gone, or another program has opened its library.%s Plug it in and start this again: it goes on from there.' %
+        with contextlib.closing(open_library(lib)) as db:
+            now = number_of(db)
+    except sqlite3.Error:  # Engine DJ writes to it at this moment: that does not touch our files
+        now = uuid if os.path.isfile(os.path.join(lib, 'Database2', 'm.db')) else None
+    if now == uuid:
+        return
+    raise Stop('The drive is gone.%s Plug it in and start this again: it goes on from there.' %
                ('' if made is None else ' %s made.' % count(made)))
 
 
@@ -702,6 +712,9 @@ def main(argv=None):
     p.add_argument('--list', action='store_true', help='say what there is to do, and make nothing')
     p.add_argument('--offer', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    for f in (sys.stdout, sys.stderr):
+        if hasattr(f, 'reconfigure'):
+            f.reconfigure(errors='replace')  # a title that this console has no letters for
     if a.offer:
         offer()
         return 0

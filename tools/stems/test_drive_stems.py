@@ -280,6 +280,14 @@ class TroubleTests(Drive):
         self.assertEqual(self.run_it(), (1, {}))
         self.assertEqual(self.ours(), ['1 %s.stems' % UUID, '2 %s.stems' % UUID, 'made.tsv'])
 
+    def test_engine_dj_writes_to_the_library_meanwhile(self):
+        self.song(1)
+        self.song(2)
+
+        def write(path, out):
+            (self.lib / 'Database2/m.db-journal').write_bytes(b'something')
+        self.assertEqual(self.run_it(PlainMaker(write)), (2, {}))
+
     def test_another_drive_at_the_same_place(self):
         self.song(1)
 
@@ -527,6 +535,17 @@ class FileTests(Drive):
 
 
 class ProgramTests(Drive):
+    def test_a_title_that_the_console_cannot_show(self):
+        code = ("import sys, drive_stems as d\nclass M:\n model = 'htdemucs'\n def make(self, path, out, tell): out.write(b'x'); return 3.0\n"
+                "d.Maker = lambda high: M()\nd.ask_worker = lambda: ['standard']\nimport worker, types\nworker.available_engine = lambda: 'torch'\n"
+                "sys.modules['engine_aac'] = types.SimpleNamespace(EngineEncoder=lambda *a: 1)\nd.awake = lambda: None\nsys.exit(d.main(sys.argv[1:]))")
+        self.song(1)
+        self.db.execute("UPDATE Track SET title = '\u6625\u306e\u6b4c \U0001f3b5'")
+        self.db.commit()
+        r = subprocess.run([sys.executable, '-c', code, '--drive', str(self.root)], capture_output=True, cwd=d.HERE, env=dict(os.environ, PYTHONIOENCODING='cp1252', PYTHONUTF8='0'))
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        self.assertIn(b'Ready: 1 song made.', r.stdout)
+
     def test_list_and_words(self):
         self.song(1)
         me = str(Path(d.__file__))
