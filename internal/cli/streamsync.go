@@ -329,7 +329,7 @@ func StreamSync(args []string) error {
 		letGo, enough := context.WithTimeout(context.Background(), 10*time.Second)
 		defer enough()
 		drives := make(chan struct{})
-		go func() { driverest.Release(letGo, "/media"); close(drives) }()
+		go func() { driverest.Release(letGo, "/media", webui.EngineRuns); close(drives) }()
 		defer func() { <-drives }()
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()

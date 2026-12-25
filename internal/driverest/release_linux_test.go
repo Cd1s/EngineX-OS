@@ -37,8 +37,35 @@ func TestTheDrivesInMedia(t *testing.T) {
 }
 
 func TestNothingIsLetGoWhenOnlyTheServiceStops(t *testing.T) {
-	release(context.Background(), "/", func(context.Context) bool { return false }, func(target string) error {
+	release(context.Background(), "/", func(context.Context) bool { return false }, func() bool { return false }, func(target string) error {
 		t.Fatalf("%s was unmounted", target)
+		return nil
+	})
+}
+
+// A restart from the Web Console stops Engine and this service at the same time.
+func TestTheDrivesStayWhileEngineRuns(t *testing.T) {
+	defer func(p string) { mounts = p }(mounts)
+	mounts = filepath.Join(t.TempDir(), "mountinfo")
+	if err := os.WriteFile(mounts, []byte(turnedOff), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	looks, let := 0, []string{}
+	release(context.Background(), "/media", func(context.Context) bool { return true }, func() bool { looks++; return looks < 4 }, func(target string) error {
+		if looks < 4 {
+			t.Errorf("%s was let go of while Engine ran", target)
+		}
+		let = append(let, target)
+		return nil
+	})
+	if !slices.Equal(let, []string{"/media/STICK", "/media/MY CARD", "/media/SSD"}) {
+		t.Fatalf("let go of: %q", let)
+	}
+	// An Engine that does not end: the time is up, and the drives are systemd's, as before.
+	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	release(short, "/media", func(context.Context) bool { return true }, func() bool { return true }, func(target string) error {
+		t.Errorf("%s was let go of while Engine ran", target)
 		return nil
 	})
 }
@@ -106,11 +133,11 @@ func TestTheKernelLetsTheDrivesGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	yes := func(context.Context) bool { return true }
+	yes, no := func(context.Context) bool { return true }, func() bool { return false }
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { release(ctx, root, yes, unmount); close(done) }()
+	go func() { release(ctx, root, yes, no, unmount); close(done) }()
 	for i := 0; mounted(quietAt); i++ {
 		if i == 100 {
 			t.Fatal("the drive nobody uses is still there after 5 s")
@@ -146,7 +173,7 @@ func TestTheKernelLetsTheDrivesGo(t *testing.T) {
 	short, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	begun := time.Now()
-	release(short, root, yes, unmount)
+	release(short, root, yes, no, unmount)
 	if took := time.Since(begun); took > 3*time.Second || !mounted(stays) {
 		t.Fatalf("%v, mounted %v", took, mounted(stays))
 	}

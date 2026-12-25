@@ -17,21 +17,28 @@ import (
 // The screen is dark as soon as Engine has ended, but systemd unmounts the drives only after every service has stopped, and this one
 // saves the log of the evening first. So whoever took the card out in the dark took it out of a unit that still had it open, and
 // Windows offered to repair it (discussion 554). A drive somebody still works with is asked for again until ctx ends; what is left
-// then is systemd's, as before. Nothing is forced.
-func Release(ctx context.Context, root string) { release(ctx, root, turningOff, unmount) }
+// then is systemd's, as before. Nothing is forced, and nothing is asked for while Engine still runs, as it may when the unit is
+// restarted from the Web Console: it could open a file of the drive once more, for the history of the set.
+func Release(ctx context.Context, root string, engine func() bool) {
+	release(ctx, root, turningOff, engine, unmount)
+}
 
-func release(ctx context.Context, root string, off func(context.Context) bool, unmount func(string) error) {
+var mounts = "/proc/self/mountinfo"
+
+func release(ctx context.Context, root string, off func(context.Context) bool, engine func() bool, unmount func(string) error) {
 	if !off(ctx) {
 		return // only this service was stopped, by an update for example
 	}
 	for {
-		b, err := os.ReadFile("/proc/self/mountinfo")
-		if err != nil {
-			return
-		}
-		busy := false
-		for _, target := range onDrives(string(b), root) {
-			busy = unmount(target) == unix.EBUSY || busy
+		busy := engine()
+		if !busy {
+			b, err := os.ReadFile(mounts)
+			if err != nil {
+				return
+			}
+			for _, target := range onDrives(string(b), root) {
+				busy = unmount(target) == unix.EBUSY || busy
+			}
 		}
 		if !busy {
 			return
