@@ -54,6 +54,23 @@ type NFSExport struct {
 	Groups []string // host/subnet access list entries from ex_groups
 }
 
+// NFSStatusError is a player's own word about a file it does not give, 2 for one that is not there.
+type NFSStatusError struct {
+	Path   string
+	Status uint32
+}
+
+func (e *NFSStatusError) Error() string {
+	return fmt.Sprintf("prolink: %s: NFS error %d", e.Path, e.Status)
+}
+
+// NFSAnswered is whether err is what the player said (no such medium, no such file) and not its silence.
+func NFSAnswered(err error) bool {
+	var mount *NFSMountError
+	var status *NFSStatusError
+	return errors.As(err, &mount) || errors.As(err, &status)
+}
+
 // NFSMountError is a non-zero MOUNT v1 status returned by mountd (for example 13 = NFSERR_ACCES).
 type NFSMountError struct {
 	Export string
@@ -392,7 +409,7 @@ func (c *NFSClient) Lookup(ctx context.Context, export, path string) ([]byte, NF
 			return nil, file, err
 		}
 		if st := r.u32(); r.err != nil || st != 0 {
-			return nil, file, fmt.Errorf("prolink: %s: NFS error %d", path, st)
+			return nil, file, &NFSStatusError{Path: path, Status: st}
 		}
 		fh = append([]byte(nil), r.fixed(fhSize)...)
 		attr := r.fixed(68)

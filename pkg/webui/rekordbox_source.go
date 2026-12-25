@@ -45,7 +45,8 @@ const (
 	rbxCacheDir      = ".rekordbox-cache"
 	rbxMaxFile       = 1 << 30
 	rbxProbeTime     = 3 * time.Second
-	rbxPresenceEvery = 2 * time.Second // shorter than the UI poll, so timer jitter never skips a check
+	rbxPresenceEvery = 2 * time.Second  // shorter than the UI poll, so timer jitter never skips a check
+	rbxPresenceKeep  = 30 * time.Second // a player that is on the link and too busy to answer keeps its medium for so long
 	rbxCopyTime      = 15 * time.Minute
 	rbxPortmap       = 50111
 	rbxArtTime       = 3 * time.Second
@@ -141,6 +142,8 @@ func (s *Server) rekordboxAvailable(ip string) bool {
 type rbxPresence struct {
 	checked, seen time.Time
 	checking      bool
+	found         bool // at the last look that got an answer
+	silent        bool // the last look got none
 }
 
 // rekordboxReady never waits on the network in a UI/browse request. Polls refresh
@@ -174,10 +177,11 @@ func (s *Server) rekordboxReady(ip string) bool {
 			if err == nil {
 				p.seen = time.Now()
 			}
-			p.checking = false
+			p.found, p.checking = err == nil, false
 		}()
 	}
-	return !p.seen.IsZero() && now.Sub(p.seen) <= prolink.DeviceTimeout
+	// Nobody asks while Engine starts again: a computer that answered last time keeps its place until this look is back.
+	return !p.seen.IsZero() && (now.Sub(p.seen) <= prolink.DeviceTimeout || p.checking && p.found)
 }
 
 // rbxName is the computer's name, from the network's reverse lookup of its address. The
