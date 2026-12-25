@@ -120,7 +120,7 @@ function unit(source, opts) {
                 }
             }}
         },
-        scShadowEmptyObject: {}, scIsPlayerBoard: o.player, scBoard: o.board, scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0,
+        scShadowEmptyObject: {}, scIsPlayerBoard: o.player, scFourDeckRole: o.role || "", scBoard: o.board, scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0,
         scShadowLinePaths: [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line"), scOff: () => false,
         scDeckLocked: d => (o.copies || []).includes(d), scShadowVisible: () => false, scAutoMixOn: true,
     })
@@ -137,6 +137,8 @@ function unit(source, opts) {
     sim.most = 0; sim.over = 0; sim.quiet = 0; sim.starts = []; sim.pairs = []
     sim.step = ms => { // one step of the unit itself
         sim.now += ms
+        const on = [1, 2, 3, 4].filter(d => D[d].plays)
+        if (!o.led && on.length === 1 && !D[on[0]].master) for (let i = 1; i <= 4; i++) D[i].master = i === on[0] // a deck that plays alone leads
         for (const e of sim.later.filter(e => e[0] <= sim.now)) { sim.later.splice(sim.later.indexOf(e), 1); e[1]() }
         for (let d = 1; d <= 4; d++) {
             const x = D[d]

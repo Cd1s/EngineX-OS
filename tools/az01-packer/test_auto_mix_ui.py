@@ -162,6 +162,10 @@ u.until(s => s.said("end").length === 1)
 assert.equal(u.fades.length, 0); assert.ok(!(u.longestQuiet > 0))
 u.until(s => s.starts.length === 1, 5000)
 assert.equal(u.starts[0][3], "continue")
+// it comes long after we have given up: it is ours, and the next time it is taken instead of a new one
+const late = make({decks: 2, list: [song(1, 120, 80000), song(2, 124, 75000, {loadMs: 60000}), song(3, 118, 90000)]}); late.begin(1, 0)
+late.until(s => s.starts.length === 2)
+assert.deepEqual(late.starts.map(s => [s[2], s[3]]), [[3, "continue"], [2, "mix"]])
 """)
 
     def test_wild_grid_and_a_tempo_out_of_reach_are_plain_fades(self):
@@ -205,6 +209,23 @@ u.until(s => s.starts.length === 1, 60000); assert.equal(u.starts[0][3], "contin
 u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(3000)
 u.root.scAutoMixOn = false; u.root.scAmSwitched(); u.run(200)
 assert.deepEqual([u.deck[1].gain, u.deck[2].gain, u.deck[1].plays, u.deck[2].plays], [1, 1, true, true])
+""")
+
+    def test_master_is_not_taken_from_a_linked_player(self):
+        self.sim(self.LIST + """
+let u = make({player: true, list, led: true}); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.equal(u.root.scAm.inTime, false); assert.equal(u.said("press RequestMaster").length, 0); assert.equal(u.said("press Sync").length, 0)
+u = make({player: true, list, led: true}); u.begin(1, 0); u.deck[1].sync = "BeatOrBarSync"; u.until(s => s.starts.length === 1) // it follows the leader: so can the next one
+assert.equal(u.root.scAm.inTime, true); assert.equal(u.said("press RequestMaster").length, 0)
+u = make({player: true, role: "34", list, copies: [1, 2]}); u.begin(3, 0); u.until(s => s.starts.length === 1) // four decks on the screen, 3 and 4 are its own
+assert.deepEqual(u.starts[0].slice(1), [4, 2, "mix"])
+""")
+
+    def test_going_back_gives_time_again(self):
+        self.sim(self.LIST + """
+const u = make({decks: 2, list}); u.begin(1, 0); u.deck[1].pos = 76500; u.run(1000)
+assert.ok(u.root.scAm.none); u.deck[1].pos = 20000
+u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix")
 """)
 
     def test_a_frozen_screen_leaves_no_deck_silent(self):
