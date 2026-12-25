@@ -3,6 +3,7 @@
 The guard changes the two official mixer files (here: the lines it looks for, and as much around them as it takes to be QML). What it puts into the device
 file is then run in node against a model of the unit: Engine and the mixer hardware keep a CUE state each and turn it over at every press they hear.
 The model of the hardware is what its own program does; the real Engine is cue-light-driver.py's part."""
+import hashlib
 import json
 import os
 import re
@@ -109,7 +110,7 @@ class CueLight(unittest.TestCase):
         p.write_text("#!/bin/sh\n%s\n" % body)
         p.chmod(0o755)
 
-    def guard(self, board, device=DEVICE, assignments=ASSIGNMENTS):
+    def guard(self, board, device=DEVICE, assignments=ASSIGNMENTS, known=(DEVICE, ASSIGNMENTS)):
         d = self.w / "assign" / board
         d.mkdir(parents=True, exist_ok=True)
         for kind, text in (("Device", device), ("Assignments", assignments)):
@@ -119,7 +120,8 @@ class CueLight(unittest.TestCase):
         (self.w / "code").write_text(board + "\0")
         r = subprocess.run(["sh", str(GUARD), "mixer-cue"], capture_output=True, text=True, env={**os.environ, "W": str(self.w), "PATH": "%s:%s" % (self.w / "bin", os.environ["PATH"]),
                            "ENGINEX_MIGRATION": str(REPO / "rootfs-overlay/usr/libexec/enginex-migration"), "ENGINEX_PRODUCT_CODE_FILE": str(self.w / "code"),
-                           "ENGINEX_ASSIGNMENT_DIR": str(self.w / "assign"), "ENGINEX_ASSIGNMENT_PATCHED": str(self.w / "patched"), "ENGINEX_UI_DIR": str(self.w / "ui")})
+                           "ENGINEX_ASSIGNMENT_DIR": str(self.w / "assign"), "ENGINEX_ASSIGNMENT_PATCHED": str(self.w / "patched"), "ENGINEX_UI_DIR": str(self.w / "ui"),
+                           "ENGINEX_MIXER_CUE_KNOWN": " ".join(hashlib.sha256(t.encode()).hexdigest() for t in known)})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.said = r.stderr
         return {k: self.w / "patched" / ("%s_Mixer_%s.qml" % (board, k)) for k in ("Device", "Assignments")}
@@ -147,6 +149,26 @@ class CueLight(unittest.TestCase):
             self.assertFalse(out["Device"].exists() or out["Assignments"].exists())
             self.assertIn("not the one we know", self.said)
         self.assertEqual((self.w / "log").read_text(), "")
+
+    def test_a_later_official_file_that_keeps_the_two_places(self):  # known by its whole content, not by the two lines we change
+        changed = [(DEVICE + "// and one line more\n", ASSIGNMENTS), (DEVICE, ASSIGNMENTS + "// and one line more\n")]
+        for board in ("JC11", "JC11S"):
+            for device, assignments in changed:
+                out = self.guard(board, device, assignments)
+                self.assertFalse(out["Device"].exists() or out["Assignments"].exists())
+                self.assertEqual(self.said.count("not the one we know"), 1, self.said)
+            self.guard(board, known=())  # the lines of the test are not the official files either
+            self.assertIn("not the one we know", self.said)
+        self.assertEqual((self.w / "log").read_text(), "", "nothing is bound")
+        self.guard("JC11")
+        self.guard("JC11", *changed[0])
+        self.assertFalse((self.w / "patched/JC11_Mixer_Device.qml").exists(), "the copy of an earlier start stays behind")
+
+    def test_the_two_places_are_looked_for_all_the_same(self):  # a sum we know by mistake
+        device = DEVICE.replace("Deck%1/PFL", "Mixer/Channel%1/PFL")
+        out = self.guard("JC11", device, known=(device, ASSIGNMENTS))
+        self.assertFalse(out["Device"].exists() or out["Assignments"].exists())
+        self.assertIn("not the one we know", self.said)
 
     def test_a_bind_that_fails_takes_the_other_back(self):
         self.tool("mount", 'echo "mount $*" >> "$W/log"; case $3 in *Assignments*) exit 1;; esac; echo "$3" >> "$W/bound"')

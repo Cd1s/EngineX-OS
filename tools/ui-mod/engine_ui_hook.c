@@ -2053,6 +2053,13 @@ int snd_pcm_open(void **pcm, const char *name, int stream, int mode) {
     return rc;
 }
 
+/* Engine's own output, whose rate is the sound's. On everything but a player that is card 0, whatever kind of card it is: in a PRIME 4 and 4+ it is a USB
+ * one ("PRIME 4 Audio"), which alsa_pcm_is_dac_name leaves out, and Auto-Gain and the limiter took 96 kHz for its 44.1 (#506). A player has its
+ * display and its panel as cards of their own, so there only the DAC counts. */
+static int alsa_pcm_is_main_output(const char *name) {
+    return alsa_pcm_is_dac_name(name) || (name && !player_board() && (alsa_ascii_eq_ci(name, "hw:0") || alsa_ascii_eq_ci(name, "hw:0,0")));
+}
+
 HF_INTERPOSE(HF_DSP_GUARDS)
 int snd_pcm_hw_params(void *pcm, void *params) {
     int (*real)(void *, void *) = next_symbol(&alsa_hw_cache, "snd_pcm_hw_params");
@@ -2080,7 +2087,7 @@ int snd_pcm_hw_params(void *pcm, void *params) {
         int is_pb = (stream && pcm && stream(pcm) == 0) ? 1 : 0;
         const char *name = (pcm_name && pcm) ? pcm_name(pcm) : NULL;
         if (get_rate && get_rate(params, &rate, &direction) < 0) rate = 0;
-        if (is_pb && alsa_pcm_is_dac_name(name) && rate)
+        if (is_pb && rate && alsa_pcm_is_main_output(name))
             __atomic_store_n(&master_rate, sc_dsp_rate_from_output(rate, player_board()), __ATOMIC_RELEASE);
         if (get_fmt && get_fmt(params, &fmt) < 0) fmt = -1;
         if (get_ch && get_ch(params, &ch) < 0) ch = 0;
@@ -6938,7 +6945,9 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     }
     if (out && out_channels > 0 && frames > 0) {
         clock_gettime(CLOCK_MONOTONIC, &done);
-        song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, rate);
+        // How long a block lasts is measured (#506): the inner sound card of a PRIME 4 and 4+ is a USB one, whose rate the hook did not know. It took 96 kHz
+        // for 44.1 kHz there, and a block that needed half its time was late for the guard.
+        song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, render ? render : rate);
     }
     return rc;
 }
