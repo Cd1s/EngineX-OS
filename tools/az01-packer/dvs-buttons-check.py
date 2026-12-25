@@ -142,7 +142,7 @@ def loop_buttons(ask, k, o):
     out = {
         "beat jump forward": (lambda: k.press("Track/BeatJump/JumpForward"), None), "beat jump back": (lambda: k.press("Track/BeatJump/JumpBack"), None),
         "LOOP IN and OUT": (lambda: (k.press("Track/LoopIn"), time.sleep(1.0), k.press("Track/LoopOut"), time.sleep(0.4)) and None, lambda: k.set("Track/LoopEnableState", False)),
-        "a loop, and out of it": (lambda: (k.press("Track/AutoLoopEnable"), time.sleep(1.2), k.set("Track/LoopEnableState", False), time.sleep(0.4)) and None, None),
+        "a loop, and out of it": (lambda: (k.press("Track/AutoLoopEnable"), time.sleep(1.2), k.press("Track/AutoLoopEnable"), time.sleep(0.4)) and None, lambda: k.set("Track/LoopEnableState", False)),
         "auto loop": (lambda: k.press("Track/AutoLoopEnable"), lambda: k.set("Track/LoopEnableState", False)),
         "SLIP on": (lambda: k.set("Track/SlipMode", True), lambda: k.set("Track/SlipMode", False)),
         "SLIP, a hot cue, SLIP off": (lambda: (k.set("Track/SlipMode", True), time.sleep(0.8), setattr(k, "first", None), k.press("Track/QuickCue1", 0.5), time.sleep(0.4), k.set("Track/SlipMode", False)) and None, None),

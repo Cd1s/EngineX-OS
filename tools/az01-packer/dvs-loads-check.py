@@ -56,7 +56,7 @@ def run(ask):
     ask.js('tr("%s/Play").state = false' % p)  # Instant Double of a deck that plays leaves PLAY on
     put(d, "one"); ask.until(ready % (d, d) + ' && String(opt("%s/Track/FileName").string).indexOf("one") >= 0' % p, 30)
     ask.seek(d, 20); time.sleep(3.0)
-    deck = buttons.Deck(ask, d); was, a = deck.apart(), ask.state(d)["pos"]; time.sleep(3.0); now, b = deck.apart(), ask.state(d)["pos"]  # by the record: the heap guard makes Engine slower than the clock
+    deck = buttons.Deck(ask, d); was, a = deck.place()[0], ask.state(d)["pos"]; time.sleep(3.0); now, b = deck.place()[0], ask.state(d)["pos"]  # by the record: the heap guard makes Engine slower than the clock
     ask.check(b - a > 500 and abs(now - was) < 0.3, "at the end it follows its record: %.2f s on, %.2f s from it, then %.2f" % ((b - a) / 1000, was, now))
     ask.check(ask.engine()[0] == pid and pid, "the Engine that was started is still there")
     new = words() - before
