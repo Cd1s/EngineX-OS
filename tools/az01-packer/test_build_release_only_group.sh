@@ -10,6 +10,8 @@ cp "$TMP/fw/SC5000-5.3.0-Update.img" "$TMP/fw/PRIMEGO-5.3.0-Update.img"
 printf 'stock-prime4\n' > "$TMP/fw/PRIME4-5.3.0-Update.img"
 cp "$TMP/fw/PRIME4-5.3.0-Update.img" "$TMP/fw/PRIME2-5.3.0-Update.img"
 cp "$TMP/fw/PRIME4-5.3.0-Update.img" "$TMP/fw/MIXSTREAMPRO-5.3.0-Update.img"
+printf 'stock-sc6000\n' > "$TMP/fw/SC6000-5.3.0-Update.img"
+cp "$TMP/fw/SC6000-5.3.0-Update.img" "$TMP/fw/SC6000M-5.3.0-Update.img"
 printf 'fsck\n' > "$TMP/fsck.hfsplus"
 chmod +x "$TMP/fsck.hfsplus"
 cat > "$TMP/bin/go" <<'MOCK'
