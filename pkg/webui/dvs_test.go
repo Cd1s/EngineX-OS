@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -482,6 +483,60 @@ func TestDVSStatusEndpointRejectsStaleDaemonSnapshot(t *testing.T) {
 	s.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"active":true`) {
 		t.Fatalf("stale DVS snapshot was exposed: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// #506: while a deck follows a record the unit runs at the official clocks. The script that sets them reads the settings, so it has to run after they are written:
+// when the first deck gets a record and when the last one has none any more, not at every change in between.
+func TestDVSKeepsTheOfficialClocks(t *testing.T) {
+	oldCompat, oldApply := deviceCompatiblePath, applyPerfTuneLive
+	t.Cleanup(func() { deviceCompatiblePath, applyPerfTuneLive = oldCompat, oldApply })
+	deviceCompatiblePath = filepath.Join(t.TempDir(), "compatible")
+	if err := os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_DVSD_BIN", filepath.Join(t.TempDir(), "none"))
+	uiDir := t.TempDir()
+	conf := filepath.Join(uiDir, "settings.conf")
+	ran := make(chan string, 16)
+	applyPerfTuneLive = func(context.Context) {
+		b, _ := os.ReadFile(conf)
+		ran <- string(b)
+	}
+	s := New(Config{AccessToken: "t", UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	for _, c := range []struct{ set, want, not string }{
+		{"dvsDeck3=traktor", "dvs_deck3=traktor", ""},
+		{"dvsDeck4=serato", "", ""},
+		{"dvsDeck3=serato", "", ""},
+		{"trackSound=stock", "", ""},
+		{"dvsDeck3=off", "", ""},
+		{"dvsDeck4=off", "", "dvs_deck"},
+		{"dvsDeck1=auto", "dvs_deck1=auto", ""},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+c.set, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", c.set, w.Code, w.Body.String())
+		}
+		if c.want == "" && c.not == "" {
+			select {
+			case <-ran:
+				t.Errorf("%s set the clocks again", c.set)
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
+		}
+		select {
+		case b := <-ran:
+			if !strings.Contains(b, c.want) || c.not != "" && strings.Contains(b, c.not) {
+				t.Errorf("%s: the clocks were set with the settings of before:\n%s", c.set, b)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: the clocks were not set", c.set)
+		}
 	}
 }
 

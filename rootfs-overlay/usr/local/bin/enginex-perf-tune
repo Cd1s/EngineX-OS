@@ -100,10 +100,12 @@ mode=mains
 
 # Read performance_mode= from settings.conf (with legacy minimal-club-mode fallback).
 perf_mode=
+dvs=
 if [ -r "$boot_ui/settings.conf" ]; then
     while IFS= read -r _pl || [ -n "$_pl" ]; do
         case $_pl in
             performance_mode=*) perf_mode=${_pl#performance_mode=} ;;
+            dvs_deck[1-4]=*|dvs_mics=*) case ${_pl#*=} in ''|off) ;; *) dvs=1 ;; esac ;;
         esac
     done < "$boot_ui/settings.conf"
 fi
@@ -184,11 +186,14 @@ if [ "$cpu0_max" -gt 1608000 ]; then
 fi
 
 # Minimal/Ultra use stock performance governor on mains when cool (<=80 C); fall back if warm/battery.
+# So does every mode while a deck follows a record (DVS, #506). Two such decks take the most of all, the sound of a PRIME 4 had single gaps with nothing in the
+# log beside them, and the clocks were what differs there from the official software: a block of sound takes a third longer at 1.2 GHz than at 1.6, and the
+# clock goes up from an ordinary kernel worker, which waits its turn when something else starts. The graphics chip gave up on a job once; it keeps one clock then too.
 perf_gov_cool=
-if [ -z "$battery" ] && [ "$hot" -le 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
+if [ -z "$battery" ] && [ "$hot" -le 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ] || [ -n "$dvs" ]; }; then
     perf_gov_cool=1
 fi
-if [ "$perf_mode" = standard ] && [ "$turbo_cap" = none ]; then
+if [ "$perf_mode" = standard ] && [ "$turbo_cap" = none ] && [ -z "$dvs" ]; then
     profile="$mode:$thermal"
 else
     profile="$mode:$thermal:$perf_mode:${perf_gov_cool:+perf}${perf_gov_cool:-dyn}:$turbo_cap"
@@ -199,8 +204,8 @@ fi
 # Audio first. In Standard/Club on mains CPUs stay dynamic with a 1.2 GHz (1.10 V) floor; on
 # battery use 816 MHz (1.00 V stock RK3288 OPP, still safely above the 408 MHz xrun zone) and
 # relax ondemand boost hold so light playback avoids unnecessary high-voltage bursts.
-# In Minimal/Ultra on mains when cool (<=80 C), restore stock performance governor for zero
-# ramp latency while keeping thermal fallback >80 C (#237/#298).
+# In Minimal/Ultra, and with DVS on, on mains when cool (<=80 C), restore stock performance governor for
+# zero ramp latency while keeping thermal fallback >80 C (#237/#298, #506).
 if [ -n "$battery" ]; then
     cpu_floor=816000
     cpu_up=80
@@ -233,7 +238,7 @@ if [ -z "$perf_gov_cool" ]; then
     write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/ignore_nice_load" 1 quiet
 fi
 # The Mali GPU scales on demand from 300 MHz on mains (Standard/Club), or runs stock
-# performance when cool on mains in Minimal/Ultra. On battery or above 85 C (clearing at
+# performance when cool on mains in Minimal/Ultra and with DVS on. On battery or above 85 C (clearing at
 # <=80 C) it idles at its lowest clock. Engine's setup script sets it to performance at each
 # start, so engine.service runs this script afterwards.
 gpu_floor=300000000
