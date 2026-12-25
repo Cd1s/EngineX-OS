@@ -44,10 +44,12 @@ class Screens(check_eject.Eject):
         return ok
 
     def restart(self) -> float:
-        for pid in self.engine():
+        old = self.engine()
+        for pid in old:
             with suppress(ProcessLookupError):
                 os.kill(int(pid), signal.SIGKILL)
-        wait_for(lambda: not self.engine(), timeout=15, label="Engine is gone")
+        # Its first thread is gone long before its last one; while one is left, Engine takes itself for running already.
+        wait_for(lambda: not any(os.path.exists(f"/proc/{pid}") for pid in old), timeout=60, label="Engine is gone")
         (twin.WORK / SIDE / "data/enginex/ui/boot-ready").unlink(missing_ok=True)
         t = time.monotonic()
         twin.start_engine(SIDE)
