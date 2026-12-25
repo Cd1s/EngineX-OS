@@ -50,10 +50,12 @@
 	readonly property int scAmPlayedMs: 20000 // a song that has played so long since its load has been played
 	readonly property int scAmHandsOffMs: 8000 // a deck is free when nobody has touched it for so long
 	readonly property int scAmGlideBars: 16
+	readonly property int scAmRowMs: 5000     // the browser's row has rested for so long
+	readonly property int scAmRowLeftMs: 15000 // or there is no more time to wait for it
 
 	function scAmFresh() {
 		return {phase: "wait", out: 0, into: 0, song: "", plan: null, asked: false, next: null, inTime: false, wasSync: "Off", at: 0, before: "", glide: null,
-			hands: {}, last: {}, coming: null, ours: {}, played: {}, heard: {}, guard: {}, why: ""}
+			hands: {}, last: {}, coming: null, ours: {}, played: {}, heard: {}, guard: {}, why: "", row: -1, rowAt: 0}
 	}
 	function scAmSwitched() {
 		if (scAutoMixOn) return
@@ -127,8 +129,19 @@
 		return !look.loaded || scAm.played[d] === look.song || scAm.ours[d] === look.song
 	}
 
+	function scAmRow() {
+		const c = Planck.librarianController && Planck.librarianController.collectionController, i = c ? root.scTr("/Client/Librarian/" + c.who() + "/CurrentIndex") : null
+		return i ? i.unnormalized : -1
+	}
+	// The DJ goes through the list. NextTrack moves the browser's row to the next song: it would pull the list away from them.
+	function scAmScrolls(now) {
+		const open = root.scTr("/GUI/ShowBrowseView")
+		return !!(open && open.state) && now - scAm.rowAt < scAmRowMs
+	}
 	// Every look: what has been played, and what somebody has touched on a deck that is not in a transition.
 	function scAmKeepBook(looks, now) {
+		const row = scAmRow()
+		if (row !== scAm.row) { scAm.row = row; scAm.rowAt = now }
 		for (let d = 1; d <= 4; d++) {
 			const look = looks[d]
 			if (!look) continue
@@ -226,7 +239,7 @@
 		}
 		const left = scAmUntil(a, now)
 		if (left === null) { scAm.none = true; scAm.why = "too late"; return } // plain Continue
-		if (left > scAmLeadMs) return
+		if (left > scAmLeadMs || (left > scAmRowLeftMs && scAmScrolls(now))) return
 		for (const o of scAmOrder(d)) {
 			const b = looks[o]
 			if (!b || !scAmFree(o, b, now)) continue

@@ -147,6 +147,23 @@ v.until(s => s.starts.length === 2) // the first one is that song itself
 assert.deepEqual(v.starts[1].slice(1), [2, 2, "mix"])
 """)
 
+    def test_a_dj_who_scrolls_is_not_pulled_away(self):
+        self.sim(self.LIST + """
+// NextTrack moves the browser's row. Between 45 and 25 s before the transition the DJ goes through the list: the song is loaded when the row rests
+const long = [song(1, 120, 120000), ...list.slice(1)], left = u => 110200 - u.deck[1].pos
+let u = make({list: long}); u.browse = true; u.begin(1, 0); let turned = 0, pressed = 0
+u.until(s => { if (left(s) < 45000 && left(s) > 25000 && s.now - turned >= 500) { turned = s.now; s.row = (s.row + 1) % 5 }
+  if (!pressed && s.said("press Track/NextTrack").length) pressed = left(s); return s.starts.length === 1 })
+assert.ok(pressed < 21000 && pressed > 17000, "pressed " + pressed + " ms before"); assert.equal(u.starts[0][3], "mix")
+// they never stop: there is a next song all the same
+u = make({list: long}); u.browse = true; u.begin(1, 0); turned = pressed = 0
+u.until(s => { if (s.now - turned >= 500) { turned = s.now; s.row = (s.row + 1) % 5 }
+  if (!pressed && s.said("press Track/NextTrack").length) pressed = left(s); return s.starts.length === 1 })
+assert.ok(pressed > 14000 && pressed < 16000, "pressed " + pressed); assert.equal(u.starts[0][3], "mix")
+// the browser is shut: at once
+u = make({list: long}); u.begin(1, 0); u.until(s => s.said("press Track/NextTrack").length); assert.ok(left(u) > 39000)
+""")
+
     def test_the_song_that_was_taken_off_that_deck_is_the_next_one(self):
         self.sim(self.LIST + """
 // deck 2 was emptied, and Engine still has the path of its last song: the next one, which is that same song, has come all the same

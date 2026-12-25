@@ -94,6 +94,8 @@ function unit(source, opts) {
             if (c && c[2] === "Line") return {state: D[Number(c[1])].line}
             if (c) return Number(c[1]) > o.decks ? null : {value: mix(Number(c[1]), c[2])}
             if (p.endsWith("CrossfaderPosition")) return {value: mix(0, "x")}
+            if (p === "/GUI/ShowBrowseView") return {state: !!sim.browse}
+            if (p === "/Client/Librarian/Collections/CurrentIndex") return {get unnormalized() { return sim.row }}
             return null
         },
         scPress(p) {
@@ -126,7 +128,7 @@ function unit(source, opts) {
         scShadowEmptyObject: {}, scIsPlayerBoard: o.player, scFourDeckRole: o.role || "", scBoard: o.board, scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0,
         scShadowLinePaths: [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line"), scOff: () => false,
         scDeckLocked: d => (o.copies || []).includes(d), scShadowVisible: () => false, scAutoMixOn: true,
-        scAmSyncPref: sim.syncMode,
+        scAmSyncPref: sim.syncMode, Planck: {librarianController: {collectionController: {who: () => "Collections"}}},
     })
     sim.root = root
     // what pkg/webui/auto_mix.go says, for a song on a straight grid
