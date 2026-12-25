@@ -4202,20 +4202,23 @@ static void *live_tap_drain(void *arg) {
 /* The stack of every thread the hook starts. Without a size it is glibc's 8 MB, and Engine locks all of it. The deepest thread
  * used 73 KB in the real Engine, its TLS included; this is four times that. check_thread_stacks.py proves the worst case. */
 enum { HOOK_THREAD_STACK = 320 * 1024 };
-static void start_thread(void *(*fn)(void *)) {
+static int start_thread_arg(void *(*fn)(void *), void *arg) { // 1: it runs
     pthread_attr_t attr;
     struct sched_param param = {.sched_priority = 0};
     pthread_t thread;
-    if (pthread_attr_init(&attr)) return;
+    if (pthread_attr_init(&attr)) return 0;
     // Never inherit a real-time policy from whichever thread starts it.
     pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
     pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
     pthread_attr_setschedparam(&attr, &param);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&attr, HOOK_THREAD_STACK); /* the thread's TLS and the guard page are in it */
-    pthread_create(&thread, &attr, fn, NULL);
+    int failed = pthread_create(&thread, &attr, fn, arg);
     pthread_attr_destroy(&attr);
+    return !failed;
 }
+
+static void start_thread(void *(*fn)(void *)) { (void)start_thread_arg(fn, NULL); }
 
 
 /* Off-RT DVS PCM feeder thread (#333).
@@ -14051,6 +14054,12 @@ static int oa_replay_stream_ov(void *o, const struct oa_string *s, const uchar *
 #ifndef OA_PRIORITY_MS
 #define OA_PRIORITY_MS 250 /* the deck's state comes from the screen's file: often a little after the analysis began */
 #endif
+#ifndef OA_EJECT_TRIES
+#define OA_EJECT_TRIES 10 /* Engine tries an unmount once a second, thirty times */
+#endif
+#ifndef OA_EJECT_MARK
+#define OA_EJECT_MARK "/run/enginex-ejecting-%016llx" /* edisksd_hook.c makes it anew at every try */
+#endif
 
 // 1: a deck loads or holds this file. 0: none does. -1: nobody says (the service that writes the state is not there).
 static int oa_song_on_deck(const char *path) {
@@ -14096,9 +14105,35 @@ static struct {
     pthread_cond_t begun;
     char path[PATH_MAX];
     int nice, watched;
+    void *runner;
+    struct timespec mark; // of the last eject try seen, and when that was
+    long long tried_ms;
+    int tries;
 } oa_priority = {.mu = PTHREAD_MUTEX_INITIALIZER, .begun = PTHREAD_COND_INITIALIZER};
 
+// The analyzer reads the song from its drive, not from the copy a deck plays: with a deck that keeps playing after
+// "Eject anyway" (drive_protect.h) a long analysis refused every unmount. It gets a third of Engine's tries to finish,
+// then it is stopped as Engine stops it when a deck is unloaded.
+static void oa_eject_look(void) { // with the lock
+    char drive[SC_DP_DRIVE_MAX], mark[128];
+    struct stat st;
+    size_t len;
+    if (!hf_on(HF_DRIVE_PROTECT) || !oa_priority.runner || !sc_dp_drive_of(oa_priority.path, drive)) return;
+    len = strlen(drive) - 1; // the mount point itself
+    snprintf(mark, sizeof mark, OA_EJECT_MARK, (unsigned long long)fnv1a_bytes(drive, len));
+    if (stat(mark, &st) || (st.st_mtim.tv_sec == oa_priority.mark.tv_sec && st.st_mtim.tv_nsec == oa_priority.mark.tv_nsec)) return;
+    const long long now = oa_bgx_now_ms();
+    oa_priority.tries = now - oa_priority.tried_ms > 4000 ? 0 : oa_priority.tries + 1; // 0: the mark an earlier Eject left, or a new one
+    oa_priority.mark = st.st_mtim;
+    oa_priority.tried_ms = now;
+    if (oa_priority.tries < OA_EJECT_TRIES) return;
+    if (!__atomic_exchange_n((uchar *)oa_priority.runner + OA_STOP, 1, __ATOMIC_ACQ_REL))
+        oa_log("eject-stops-analysis", oa_priority.path, oa_priority.tries);
+}
+
 static void oa_priority_look(void) { // with the lock
+    oa_eject_look();
+    if (!hf_on(HF_THREAD_TUNING)) return;
     int nice = oa_song_on_deck(oa_priority.path) ? OA_URGENT_NICE : OA_BACKGROUND_NICE; // not known: as Engine does it
     if (nice != oa_priority.nice) oa_set_nice(oa_priority.nice = nice);
 }
@@ -14122,11 +14157,12 @@ static void *oa_priority_watch(void *arg) {
     return NULL;
 }
 
-static void oa_priority_begin(const struct oa_string *path) {
-    if (!hf_on(HF_THREAD_TUNING) || !path || path->size <= 0) return;
+static void oa_priority_begin(void *runner, const struct oa_string *path) {
+    if ((!hf_on(HF_THREAD_TUNING) && !hf_on(HF_DRIVE_PROTECT)) || !path || path->size <= 0) return;
     pthread_mutex_lock(&oa_priority.mu);
     if (!utf16_to_utf8(path->ptr, path->size, oa_priority.path, sizeof oa_priority.path)) oa_priority.path[0] = 0;
     if (oa_priority.path[0]) {
+        oa_priority.runner = runner;
         oa_priority.nice = 0; // neither of the two: the song before this one may have left either
         oa_priority_look();
         if (!oa_priority.watched) start_thread(oa_priority_watch);
@@ -14139,6 +14175,7 @@ static void oa_priority_begin(const struct oa_string *path) {
 static void oa_priority_end(void) {
     pthread_mutex_lock(&oa_priority.mu);
     oa_priority.path[0] = 0;
+    oa_priority.runner = NULL;
     pthread_mutex_unlock(&oa_priority.mu);
 }
 
@@ -14220,7 +14257,7 @@ static void oa_process(void *o, const struct oa_string *path, const uchar *prefs
 }
 
 static void oa_process_song(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
-    oa_priority_begin(path);
+    oa_priority_begin(o, path);
     oa_process(o, path, prefs, overview_size);
     oa_priority_end();
 }
@@ -17394,10 +17431,37 @@ static _Bool hook_eject_check_track_on_deck(void *capture, const uint32_t *deck_
     return 0;
 }
 
+// The files of a drive that is about to be unmounted, which Engine still reads although their copies are complete: a kept
+// deck's Stems, a song that was listened to in the list. A copy that is still on its way follows once it is complete.
+struct dp_leaving { char drive[SC_DP_DRIVE_MAX]; };
+static unsigned dp_leaving_threads;
+
+static void *hook_eject_let_go(void *arg) {
+    struct dp_leaving *l = arg;
+    for (unsigned ms = 0; ms < SC_DP_LET_GO_MS; ms += 200) {
+        usleep(200000);
+        if (!sc_dp_release_drive(dp_map_mutex, dp_map_header, dp_rb_increment, l->drive, NULL, 1)) break;
+    }
+    free(l);
+    __atomic_sub_fetch(&dp_leaving_threads, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void dp_leave_drive(const char *drive) {
+    struct dp_leaving *l;
+    if (!sc_dp_release_drive(dp_map_mutex, dp_map_header, dp_rb_increment, drive, NULL, 1)) return;
+    if (__atomic_add_fetch(&dp_leaving_threads, 1, __ATOMIC_ACQ_REL) <= SC_DP_JOBS && (l = malloc(sizeof *l))) {
+        snprintf(l->drive, sizeof l->drive, "%s", drive);
+        if (start_thread_arg(hook_eject_let_go, l)) return;
+        free(l);
+    }
+    __atomic_sub_fetch(&dp_leaving_threads, 1, __ATOMIC_RELEASE);
+}
+
 // The eject precondition check (EjectDriveJob::run and ::forceStop): bit 0 = a deck still has a
 // track from the drive. When every deck forceStop's last pass for this job found on the drive was
 // kept above, the drive no longer waits for them: the job releases and unmounts it as stock does
-// once decks are unloaded. Every other bit and every other caller stays stock.
+// once decks are unloaded. Every other bit stays stock. Nothing in the way: the drive is let go of.
 static uint32_t hook_eject_blocker(void *devices, const void *drive_path) {
     uint32_t blocked = dp_eject_blocker_orig(devices, drive_path);
     if (!drive_path || !dp_active()) return blocked;
@@ -17405,9 +17469,15 @@ static uint32_t hook_eject_blocker(void *devices, const void *drive_path) {
     char drive[SC_DP_DRIVE_MAX];
     if (sc_dp_take_pass(job, dp_now_ns(), drive) && (blocked & 1u)) {
         blocked &= ~1u;
-        sc_dp_release_drive(dp_map_mutex, dp_map_header, dp_rb_increment, drive, 1); // their Stems, too
+        dp_leave_drive(drive); // their Stems, too
         fprintf(stderr, "engine-ui-hook: drive-protect: only decks playing their local copy use the drive, "
                         "Eject continues\n");
+    } else if (!blocked) {
+        const struct oa_string *path = drive_path; // the job's own: "/media/CARD"
+        char track[SC_DP_DRIVE_MAX + 2];
+        if (path->ptr && path->size > 0 && path->size < (ssize_t)SC_DP_DRIVE_MAX && utf16_to_utf8(path->ptr, (int)path->size, track, SC_DP_DRIVE_MAX) &&
+            sc_dp_drive_of(strcat(track, "/"), drive))
+            dp_leave_drive(drive);
     }
     return blocked;
 }

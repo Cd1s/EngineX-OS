@@ -14,6 +14,9 @@ static int test_timeout_ms = 500; // the request deadline; the fake-clock tests 
 static int test_idle_ms = 200; // a stream may be silent this long
 #define OA_BGX_IDLE_MS test_idle_ms
 #define OA_LOADER_MS 300
+#define OA_EJECT_TRIES 3
+static char eject_mark[64];
+#define OA_EJECT_MARK eject_mark
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <sys/socket.h>
@@ -576,6 +579,63 @@ static void test_analysis_priority(void) {
     deck_state_file[0] = 0;
     setpriority(PRIO_PROCESS, 0, 0);
     puts("analysis priority: the song on a deck at Engine's own nice -5, everything else in the background: PASS");
+}
+
+// --- a drive that is being ejected while its song is analysed (discussion 554)
+static struct { int tries, stopped_ms, tries_then; } eject_seen;
+static char eject_file[96];
+
+static void eject_try(void) { // edisksd_hook.c: made anew at every try
+    int fd = open(eject_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    assert(fd >= 0 && !close(fd));
+}
+
+static void eject_job(void *o, const struct oa_string *path, const uchar *prefs, int overview_size) {
+    (void)path, (void)prefs, (void)overview_size;
+    int left = eject_seen.tries, tries = 0;
+    eject_seen.stopped_ms = eject_seen.tries_then = -1;
+    for (int ms = 0; ms < 1800; ms += 10) {
+        if (ms % 400 == 50 && left) eject_try(), left--, tries++;
+        if (__atomic_load_n((uchar *)o + OA_STOP, __ATOMIC_ACQUIRE)) {
+            eject_seen.stopped_ms = ms, eject_seen.tries_then = tries;
+            return;
+        }
+        usleep(10000);
+    }
+}
+
+static int eject_song(const char *file, int tries) { // 1: the analysis was stopped
+    uint16_t text[512];
+    size_t n = strlen(file);
+    for (size_t i = 0; i <= n; i++) text[i] = (uchar)file[i];
+    struct oa_string path = {NULL, text, (ssize_t)n};
+    static uchar runner[512], prefs[16];
+    memset(runner, 0, sizeof runner);
+    eject_seen.tries = tries;
+    OA_ENTRY(runner, &path, prefs, 1024);
+    return eject_seen.stopped_ms >= 0;
+}
+
+static void test_an_eject_stops_a_long_analysis(void) {
+    write_setting("engine");
+    snprintf(eject_mark, sizeof eject_mark, "/tmp/test-ejecting-%d-%%016llx", (int)getpid());
+    snprintf(eject_file, sizeof eject_file, "/tmp/test-ejecting-%d-2531a9d305fa8897", (int)getpid()); // /media/REKORDBOX: pkg/prolink pins the same
+    oa_process_fn was = oa_orig;
+    oa_orig = eject_job;
+    assert(!eject_song("/media/REKORDBOX/Music/Long.mp3", 0)); // nobody ejects anything
+    eject_try();                                              // what an Eject that failed left behind
+    assert(!eject_song("/media/REKORDBOX/Music/Long.mp3", 0));
+    assert(!eject_song("/media/OTHER/Music/Long.mp3", 4)); // another drive goes
+    assert(!eject_song("/data/enginex/Long.mp3", 4));
+    usleep(4200 * 1000);
+    assert(!eject_song("/media/REKORDBOX/Music/Short.mp3", 2)); // it has some time to finish
+    // The next song of the same Eject has only what is left of it.
+    assert(eject_song("/media/REKORDBOX/Music/Long.mp3", 4) && eject_seen.tries_then <= 2);
+    usleep(4200 * 1000);
+    assert(eject_song("/media/REKORDBOX/Music/Long.mp3", 4) && eject_seen.tries_then >= 4); // another Eject counts from the start
+    oa_orig = was;
+    unlink(eject_file);
+    puts("a long analysis is stopped when its drive is being ejected: PASS");
 }
 
 int main(void) {
@@ -1313,6 +1373,7 @@ int main(void) {
         deck_state_file[0] = '\0';
     }
     test_analysis_priority();
+    test_an_eject_stops_a_long_analysis();
     puts("analysis takeover contract: PASS");
     return 0;
 }

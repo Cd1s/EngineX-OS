@@ -34,6 +34,9 @@
  *      of their own: one that stayed open refused all 30 unmounts, "Failed to eject", until the deck
  *      was unloaded (discussion 554). A Stems copy that is still on its way is waited for, not longer
  *      than SC_DP_STEMS_WAIT_MS; then the deck unloads as in stock.
+ *      The same with no deck on the drive at all: a song that was only listened to in the list stays
+ *      open in Engine, in the official software too, and every unmount was refused. A copy that is not
+ *      complete yet is let go of as soon as it is (hook_eject_let_go), while Engine still tries.
  *
  * Off (drive_protect=0, hook feature drive-protect off, a build without the three sites, or any
  * site's code not as expected): every path above is stock. Nothing here runs on the audio thread.
@@ -59,6 +62,9 @@
 #define SC_DP_MAP_WALK_LIMIT 4096u
 #ifndef SC_DP_STEMS_WAIT_MS
 #define SC_DP_STEMS_WAIT_MS 3000u
+#endif
+#ifndef SC_DP_LET_GO_MS
+#define SC_DP_LET_GO_MS 30000u /* Engine tries an unmount thirty times, once a second */
 #endif
 
 /* cachedFileMap is a static std::multimap<airCachedFile *, std::pair<std::string, std::function<void()>>>.
@@ -317,12 +323,12 @@ static int sc_dp_release_if_fully_cached(pthread_mutex_t *map_mtx, void *map_hea
     return matched && ready;
 }
 
-/* Every cachedFileMap entry of one drive ("/media/CARD/"): how many of its Stems copies are not complete
- * yet. release: also call each entry's own invoker, as stock's notifyDeviceChanged does when the drive is
- * pulled; it lets go of an original whose copy is complete (state 4) and does nothing for the others. */
-static unsigned sc_dp_release_drive(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc, const char *drive, int release) {
-    static const char stems[] = ".stems";
-    const size_t n = drive ? strlen(drive) : 0;
+/* Every cachedFileMap entry of one drive ("/media/CARD/"): how many of its copies are not complete yet
+ * (kind: only of the files whose names end like that). release: also call each entry's own invoker, as
+ * stock's notifyDeviceChanged does when the drive is pulled; it lets go of an original whose copy is
+ * complete (state 4) and does nothing for the others. */
+static unsigned sc_dp_release_drive(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc, const char *drive, const char *kind, int release) {
+    const size_t n = drive ? strlen(drive) : 0, end = kind ? strlen(kind) : 0;
     unsigned coming = 0, step = 0;
     if (!map_mtx || !map_header || !rb_inc || !n || pthread_mutex_lock(map_mtx)) return 0;
     for (void *node = *(void *const *)((const char *)map_header + DP_RB_LEFT_OFF); node && node != map_header && step < SC_DP_MAP_WALK_LIMIT;
@@ -337,7 +343,7 @@ static unsigned sc_dp_release_drive(pthread_mutex_t *map_mtx, void *map_header, 
         void *task = cf ? *(void *const *)((const char *)cf + DP_CF_TASK_OFF) : NULL;
         if (!cf || cf != fun_cf || !mgr || !inv || !task) continue;
         if (__atomic_load_n((const int *)((const char *)task + DP_TASK_STATE_OFF), __ATOMIC_ACQUIRE) != 4) {
-            coming += len >= sizeof stems - 1 && !memcmp(path + len - (sizeof stems - 1), stems, sizeof stems - 1);
+            coming += len >= end && !memcmp(path + len - end, kind ? kind : "", end);
             continue;
         }
         if (release) inv((char *)node + DP_RB_FUN_OFF);
@@ -349,7 +355,7 @@ static unsigned sc_dp_release_drive(pthread_mutex_t *map_mtx, void *map_header, 
 /* On the Eject job's thread, which only sleeps between its tries. 1: every Stems copy of the drive is complete. */
 static int sc_dp_stems_copied(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc, const char *drive) {
     for (unsigned ms = 0;; ms += 50) {
-        if (!sc_dp_release_drive(map_mtx, map_header, rb_inc, drive, 0)) return 1;
+        if (!sc_dp_release_drive(map_mtx, map_header, rb_inc, drive, ".stems", 0)) return 1;
         if (ms >= SC_DP_STEMS_WAIT_MS) return 0;
         usleep(50000);
     }

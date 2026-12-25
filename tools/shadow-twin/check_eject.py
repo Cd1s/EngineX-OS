@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -260,6 +261,24 @@ class Sampler(threading.Thread):
         return sorted(((round(s, 1), *k) for k, s in best.items()), reverse=True)
 
 
+def slow_analyzer(times: float) -> None:
+    """Engine's analyzer as slow as on a unit: it stands still for all but one part in so many."""
+    space = os.readlink(f"/proc/{twin.init_pid_of(SIDE)}/ns/mnt")
+    pids, looked = [], 0.0
+    while True:
+        if time.time() - looked > 0.25:
+            looked, pids = time.time(), []
+            for p in os.listdir("/proc"):
+                with suppress(OSError):
+                    if p.isdigit() and os.readlink(f"/proc/{p}/ns/mnt") == space and name_of(p) == "OfflineAnalyzer":
+                        pids.append(int(p))
+        for sig, rest in ((signal.SIGCONT, 0.02), (signal.SIGSTOP, 0.02 * (times - 1))):
+            for p in pids:
+                with suppress(OSError):
+                    os.kill(p, sig)
+            time.sleep(rest)
+
+
 class Eject(Bench):
     hooked = False
 
@@ -282,6 +301,9 @@ class Eject(Bench):
     def mounted(self) -> bool:
         return any(line.split()[4].endswith(f"/{SIDE}/root/media/{VOLUME}") for line in self.in_ns("cat", "/proc/self/mountinfo").stdout.splitlines())
 
+    def demo(self) -> Path:
+        return Path(self.args.demo) if self.args.demo else twin.WORK / "base/ro/usr/Engine/Content/DemoDevice"
+
     def make_card(self) -> Path:
         """demo: the official library every unit has (13 analysed songs in M4A, with their Stems and covers), on a card of its own.
         kinds: one song of each kind of file, not analysed yet. rekordbox: the same songs as an export of rekordbox."""
@@ -301,7 +323,7 @@ class Eject(Bench):
             mnt.mkdir(exist_ok=True)
             subprocess.run(["mount", "-o", "loop" + (",utf8=1" if self.args.fs == "vfat" else ""), str(made), str(mnt)], check=True)
             try:
-                shutil.copytree(twin.WORK / "base/ro/usr/Engine/Content/DemoDevice" if kind == "demo" else content, mnt, dirs_exist_ok=True, copy_function=shutil.copyfile)
+                shutil.copytree(self.demo() if kind == "demo" else content, mnt, dirs_exist_ok=True, copy_function=shutil.copyfile)
                 if kind == "kinds":
                     bridge = twin.WORK / "bin/rb-bridge"
                     if not bridge.exists():
@@ -322,7 +344,7 @@ class Eject(Bench):
         """(title, path on the card)"""
         if self.args.card != "demo":
             return [(n, f"Contents/Matrix/{n}.{codec}") for n, codec in SONGS]
-        with closing(sqlite3.connect(f"file:{twin.WORK}/base/ro/usr/Engine/Content/DemoDevice/Engine Library/Database2/m.db?mode=ro&immutable=1", uri=True)) as db:
+        with closing(sqlite3.connect(f"file:{self.demo()}/Engine Library/Database2/m.db?mode=ro&immutable=1", uri=True)) as db:
             return [(t, p.removeprefix("../")) for t, p in db.execute("SELECT title, path FROM Track ORDER BY id")]
 
     def service(self, image: Path) -> None:
@@ -367,6 +389,11 @@ class Eject(Bench):
             time.sleep(0.4)
             self.tell("plug")
         wait_for(self.mounted, timeout=40, interval=0.2, label="the card is in")
+        def ready() -> bool:  # a card that is picked while Engine still looks through it shows an empty list
+            mine = [x for x in list_sources(SIDE) if VOLUME in json.dumps(x)]
+            return bool(mine) and "Checking Device" not in json.dumps(mine)
+        wait_for(ready, timeout=40, interval=0.3, label="the card is looked through")
+        time.sleep(0.3)
         self.select(VOLUME, len(self.songs))
 
     def load(self, song: int, deck: int, wait: bool = True) -> None:  # noqa: the bench's own, not Bench.load
@@ -412,7 +439,7 @@ class Eject(Bench):
 
     def eject(self, state: str = "", limit: float = 42.0) -> dict:
         """The eject button, and "Eject anyway" when Engine asks."""
-        got = {"asked": 0}
+        got = {"asked": 0, "analysed": [self.state()["decks"][n - 1][2] for n in self.decks]}
         t0 = time.time()
         twin.ev(SIDE, f"Planck.librarianController.devicesController.ejectDevice('/media/{VOLUME}'); 'eject'")
         pressed = t0
@@ -472,7 +499,17 @@ class Eject(Bench):
         return out
 
     def official(self) -> None:
-        """The official software: its own screens, none of our services, and of our hook only what the stand-in sound card needs."""
+        """The official program: every feature of our hook that changes it is off (hook-disable.conf), and none of our services runs. "screens": with
+        its own screens, too; they take minutes to come up here. "program" has our screens, so that the bench finds its way around."""
+        conf = twin.WORK / SIDE / "data/enginex/hook-disable.conf"
+        if self.args.stock == "program":
+            features = re.findall(r'^ *X\([A-Z0-9_]*, "([a-z0-9-]*)"', (twin.REPO / "tools/ui-mod/hook_features.h").read_text(), re.M)
+            conf.write_text("".join(f + "\n" for f in features if f not in ("ui-packs", "alsa-timestamp", "src-mode", "dsp-guards")))
+            twin.write_instance_configs(SIDE, "auto", *self.build)  # our screens, which an official run took away
+            start_side_custom(SIDE, self.build[0], extra_env=self.args.engine_env)
+            wait_ui_pack_ready(SIDE, evj_fn=console_ready if twin.GEN2 else None)
+            subprocess.run(twin.ns_chroot_cmd(SIDE, "pkill -TERM -f '/tmp/stream-sync|shadow-twin-sync'; true"), check=False)
+            return
         import dj_set
         dj_set.SRC[:] = [self.build[0]]
         dj_set.VOL[SIDE] = "none"  # the folder it names to Engine as a drive has to exist
@@ -483,6 +520,7 @@ class Eject(Bench):
         if self.args.stock:
             self.official()
             return
+        (twin.WORK / SIDE / "data/enginex/hook-disable.conf").unlink(missing_ok=True)
         for side in ("A", "B") if self.args.pair else (SIDE,):
             start_side_custom(side, self.build[0], extra_env=self.args.engine_env)
             wait_ui_pack_ready(side, evj_fn=console_ready if twin.GEN2 else None)
@@ -565,6 +603,17 @@ class Eject(Bench):
         twin.ev(SIDE, "Planck.librarianController.previewController.togglePreview(); 'listen'")
         time.sleep(1.5 + i % 3)
 
+    def in_listen(self, i):
+        """A song of the list is listened to and nothing is on the decks. Every second time it is over before the Eject."""
+        self.unload()
+        shown = browse_rows(SIDE)
+        twin.ev(SIDE, f"root.rtTr('/GUI/ShowBrowseView').state = true; root.rtTr('/Client/Librarian/{shown['who']}/CurrentIndex').unnormalized = {i % len(self.songs)}; 'at'")
+        time.sleep(0.4)
+        twin.ev(SIDE, "Planck.librarianController.previewController.togglePreview(); 'listen'")
+        time.sleep(0.3 + i % 3)
+        if i % 2:
+            twin.ev(SIDE, "Planck.librarianController.previewController.stopPreview(); 'quiet'")
+
     def in_held(self, i):
         """Somebody else has a file of the card open for longer than Engine tries: the Eject has to fail, and to say who it was."""
         self.unload()
@@ -586,9 +635,25 @@ class Eject(Bench):
         print("  backfill:", self.ask("POST", "/v1/enginex/trackgain/backfill")[:200], flush=True)
         time.sleep(4)
 
+    def new_card(self) -> None:
+        """The card as it was made: nobody has analysed its songs (--card kinds)."""
+        self.unload()
+        self.tell("pull")
+        wait_for(lambda: not self.mounted(), timeout=20, label="the card is out")
+        self.make_card()
+        self.plug()
+
+    def in_analysis(self, i):
+        """Engine analyses the songs that were just loaded."""
+        self.new_card()
+        for deck, song in zip(self.decks, (i % len(self.songs), (i + 3) % len(self.songs))):
+            self.load(song, deck)
+        self.play(self.decks[0])
+        time.sleep(0.5 * (i % 4))
+
     def in_analyze(self, i):
         """The Web Console analyses a folder of the card (--card kinds); the decks are empty."""
-        self.unload()
+        self.new_card()
         print("  analyze:", self.ask("POST", "/v1/enginex/library/analyze", {"path": f"/media/{VOLUME}/Contents"})[:200], flush=True)
         time.sleep(4)
 
@@ -616,7 +681,7 @@ class Eject(Bench):
         self.build = twin.prepare_build_source(local=True)
         self.sizes: dict[str, int] = {}
         # A player shows the linked one on its other decks (shadow decks): its own are 1 and 3 on the left one, 2 and 4 on the right one.
-        layers = twin.BOARD in ("JP07", "JP13") and not self.args.stock
+        layers = twin.BOARD in ("JP07", "JP13") and self.args.stock != "screens"
         self.decks, self.other = ((1, 3), 2) if layers else ((1, 2), 1)
         self.songs = self.songs_of_card() if self.args.attach else []
         if not self.args.attach:
@@ -640,6 +705,8 @@ class Eject(Bench):
             self.make_card()
         sampler = Sampler()
         sampler.start()
+        if self.args.slow_analyzer > 1:
+            threading.Thread(target=slow_analyzer, args=(self.args.slow_analyzer,), daemon=True).start()
         results = []
         for state in self.args.states.split(","):
             for i in range(self.args.times):
@@ -652,6 +719,8 @@ class Eject(Bench):
                     got = {"in": came, **self.eject(state)}
                 except (AssertionError, TimeoutError, RuntimeError) as e:
                     got = {"went": False, "error": f"{type(e).__name__}: {str(e)[:500]}"}
+                    with suppress(TimeoutError, RuntimeError):
+                        got["then"] = {"mounted": self.mounted(), "sources": [x["vals"][:3] for x in list_sources(SIDE)], "rows": browse_rows(SIDE)["n"], "decks": self.state()["decks"]}
                 got = {"state": state, "n": i, **got, "long": [x for x in sampler.long(since) if x[1] != "?"][:14]}
                 results.append(got)
                 print(json.dumps(got, ensure_ascii=False), flush=True)
@@ -681,10 +750,12 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=150.0, help="length of the songs")
     ap.add_argument("--fs", default="exfat", choices=("exfat", "vfat"))
     ap.add_argument("--card", default="demo", choices=("demo", "kinds", "rekordbox"), help="what is on the card (make_card)")
+    ap.add_argument("--demo", default="", help="the folder DemoDevice of another model's software (that of the first players has two songs, without Stems)")
+    ap.add_argument("--slow-analyzer", type=float, default=1.0, metavar="TIMES", help="Engine's analyzer so many times slower than on this host")
     ap.add_argument("--fresh", action="store_true", help="with --attach: a new copy of the card")
     ap.add_argument("--same-name", action="store_true", help="the drive is /dev/sda1 at every insert (with --up or --restart)")
     ap.add_argument("--pair", action="store_true", help="with --up: a second player, linked (states linked, ...)")
-    ap.add_argument("--stock", action="store_true", help="the official software (with --up or --restart)")
+    ap.add_argument("--stock", default="", choices=("program", "screens"), help="the official software (with --up or --restart)")
     ap.add_argument("--mount-hook", default="", help="a built mount hook to use instead of this tree's")
     ap.add_argument("--engine-env", default="")
     ap.add_argument("--up", action="store_true")

@@ -11,6 +11,7 @@ int hook_test_engine = 1;
 #define SC_DP_TEMP_DIR SC_DP_TEST_ROOT "/inMusicTempFiles"
 #define SC_DP_MEDIA SC_DP_TEST_ROOT "/media/"
 #define SC_DP_STEMS_WAIT_MS 400u
+#define SC_DP_LET_GO_MS 1000u
 static char stems_bundle_file[4096], stems_bin_file[4096];
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
 #define STEMS_BUNDLE_BIN_PROCESSOR stems_bin_file
@@ -18,6 +19,7 @@ static char stems_no_enginex[1];
 #define STEMS_ENGINEX_PROCESSOR stems_no_enginex
 #define STEMS_ENGINEX_BIN_PROCESSOR stems_no_enginex
 #include "engine_ui_hook.c"
+#include <uchar.h>
 #include <assert.h>
 #include <sys/mman.h>
 
@@ -407,7 +409,14 @@ static void test_eject_lets_go_of_the_stems(void) {
     assert(hook_eject_blocker(NULL, drive) == 0);
     assert(song.released && st.released == 1 && st2.released == 1 && !oth.released && !nx.released);
 
-    /* A deck that is not kept, and the Eject of a drive nothing was kept for: no file is let go of under anybody. */
+    /* What was still on its way follows as soon as it is complete, while Engine tries its unmounts. */
+    usleep(300 * 1000);
+    assert(!oth.released);
+    __atomic_store_n(&t_other.state, 4, __ATOMIC_RELEASE);
+    usleep(400 * 1000);
+    assert(__atomic_load_n(&oth.released, __ATOMIC_ACQUIRE) && !nx.released && !__atomic_load_n(&dp_leaving_threads, __ATOMIC_ACQUIRE));
+
+    /* A deck that is not kept: no file is let go of under anybody. */
     song.released = st.released = st2.released = 0;
     t_song.state = 3;
     assert(hook_eject_check_track_on_deck(capture, &deck, &s) == 1);
@@ -429,6 +438,22 @@ static void test_eject_lets_go_of_the_stems(void) {
     uint64_t took = (dp_now_ns() - from) / 1000000u;
     assert(took >= 350 && took < 2000);
     assert(hook_eject_blocker(NULL, drive) == 1 && !st.released);
+
+    /* No deck has a song of the drive; one was listened to in the list (the official software never lets go of that). */
+    static const char16_t card[] = u"" SC_DP_TEST_ROOT "/media/CARD";
+    static char job3[0x200];
+    struct oa_string at = {NULL, (const uint16_t *)card, (ssize_t)(sizeof card / 2 - 1)};
+    memcpy(job3 + DP_JOB_PATH_OFF, &at, sizeof at);
+    oth.released = nx.released = 0;
+    fake_blocked = 4; /* an analysis of the drive runs: the Eject has not come so far */
+    assert(hook_eject_blocker(NULL, job3 + DP_JOB_PATH_OFF) == 4 && !oth.released);
+    fake_blocked = 0;
+    __atomic_store_n(&drive_protect_enabled, 0, __ATOMIC_RELEASE); /* off: stock */
+    assert(hook_eject_blocker(NULL, job3 + DP_JOB_PATH_OFF) == 0 && !oth.released);
+    __atomic_store_n(&drive_protect_enabled, 1, __ATOMIC_RELEASE);
+    assert(hook_eject_blocker(NULL, job3 + DP_JOB_PATH_OFF) == 0 && oth.released && !nx.released);
+    for (int i = 0; i < 40 && __atomic_load_n(&dp_leaving_threads, __ATOMIC_ACQUIRE); i++) usleep(50 * 1000);
+    assert(!__atomic_load_n(&dp_leaving_threads, __ATOMIC_ACQUIRE)); /* Stems that never come (above) are not looked after for ever */
 
     close(copy_fd); unlink(copy_name); unlink(track);
     dp_eject_cb_orig = NULL; dp_eject_blocker_orig = NULL; dp_map_mutex = NULL; dp_map_header = NULL; dp_rb_increment = NULL;
