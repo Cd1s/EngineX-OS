@@ -514,7 +514,7 @@ def case_touch(names, ends):
         v = w.last()["decks"][0]
         tr("/Engine/Deck1/Track/SetSongPosition", max(0.0, 1 - 30.0 / max(31, v["len"])), "value")
         v = w.wait(lambda v: v["phase"] == "mix", 60)
-        if not check(v, "%s: a transition runs" % what, (w.last() or {}).get("why")):
+        if not check(v, "%s: a transition runs" % what, "" if v else [[q[n] for n in ("phase", "out", "into", "why")] + [(d["song"], round(d["pos"], 1), d["plays"]) for d in q["decks"]] for q in w.looks[-700::60]]):
             continue
         time.sleep(4)
         v = w.last()
