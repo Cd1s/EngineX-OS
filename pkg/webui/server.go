@@ -246,6 +246,7 @@ type Server struct {
 	prolinkExport   *prolink.Exporter
 	prolinkWake     chan struct{}
 	prolinkRetryWG  sync.WaitGroup
+	cdjStreams      *cdjStreams // the streaming songs for the CDJs on the link
 	closed          chan struct{}
 	closeOnce       sync.Once
 	dropStop        chan struct{} // closed when a server with an upload starts to shut down
@@ -412,6 +413,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 		go ensureSpotifyConnectService("/etc/avahi/services")
 	}
 	exportCfg := cfg.ProlinkExport
+	if exportCfg.Name == "" {
+		exportCfg.Name = linkName(s.board)
+	}
 	if exportCfg.MediaCache == nil {
 		// saveUI holds uiMu while disabling the exporter and waiting for
 		// observeLoop. The observer must not reacquire that lock. loadUI
@@ -436,6 +440,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 			}
 			return ips
 		}
+	}
+	if exportCfg.Streams == nil {
+		s.cdjStreams = newCDJStreams(s)
+		exportCfg.Streams = s.cdjStreams
 	}
 	s.prolinkExport = prolink.NewExporter(exportCfg)
 	s.applyShadowFlags(initUI)
@@ -746,6 +754,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 			log.Printf("stream-sync: HTTPS listener not started: %v", err)
 		}
 	}
+	if s.cdjStreams != nil {
+		s.cdjStreams.begin()
+	}
 	return s
 }
 
@@ -1033,6 +1044,9 @@ func (s *Server) Close() {
 	}
 	if s.prolinkExport != nil {
 		s.prolinkExport.Close()
+	}
+	if s.cdjStreams != nil {
+		s.cdjStreams.close()
 	}
 	s.closeTracklist()
 	s.closeBroadcaster()

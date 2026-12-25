@@ -685,6 +685,47 @@ __attribute__((destructor)) static void on_exit_flush(void) {
     if (audit_inited) flush_leak_log();
 }
 
+/* SBX_CLICKS=<file>: one line for every click that output 1 plays, "<ns since 1970 at which it is heard> <samples in the next 40 ms that are loud>": where it
+ * rises out of 40 ms of quiet and is loud within 3 ms. A period is heard one buffer after there was room for it, as on a unit's sound card
+ * (link-beat-check.py). */
+static void hear_clicks(const int32_t *data, unsigned long frames) {
+    enum { LOUD = 32212255, QUIET = 16106127 }; /* of 2^31: the master of a unit nobody touched plays 20 dB down */
+    static int fd = -2;
+    static uint64_t quiet;
+    static double at_ns;
+    static unsigned wait, loud, rising;
+    if (fd == -2) {
+        const char *path = getenv("SBX_CLICKS");
+        fd = path && *path ? open(path, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0644) : -1;
+    }
+    if (fd < 0 || !out_channels) return;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    const double real = (double)now.tv_sec * 1e9 + (double)now.tv_nsec - (double)mono_ns();
+    const double first = (double)stream_next_ns[0] + real + 1e9 * (double)(buffer_frames > period_frames ? buffer_frames - period_frames : 0u) / clock_hz;
+    for (unsigned long i = 0; i < frames; i++) {
+        const int32_t v = data[i * out_channels], a = v < 0 ? -(v + 1) : v;
+        if (wait) {
+            loud += a > LOUD;
+            if (--wait == 0u) {
+                char line[64];
+                const int n = snprintf(line, sizeof line, "%.0f %u\n", at_ns, loud);
+                if (write(fd, line, (size_t)n) < 0) fd = -1;
+            }
+        } else {
+            if (a > QUIET && quiet > clock_hz / 25u) {
+                at_ns = first + 1e9 * (double)i / clock_hz;
+                rising = clock_hz * 3u / 1000u;
+            }
+            if (rising) {
+                rising--;
+                if (a > LOUD) { wait = clock_hz / 25u; loud = 1u; rising = 0u; }
+            }
+        }
+        quiet = a > QUIET ? 0u : quiet + 1u;
+    }
+}
+
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
@@ -695,6 +736,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     if (buf && frames) { record_playback((const int32_t *)buf, frames); audit_tones((const int32_t *)buf, frames); }
     snapshot_dvs_status();
     pace_stream(0, frames);
+    if (buf && frames) hear_clicks((const int32_t *)buf, frames);
     return real_writei(pcm, buf, frames);
 }
 

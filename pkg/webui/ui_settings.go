@@ -1970,6 +1970,9 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 	if preparing, _ := s.usbPreparingState(now); preparing {
 		return true
 	}
+	if s.prolinkExport != nil && s.prolinkShareOn.Load() && s.prolinkExport.HasPlayers() { // a CDJ wants to know what our decks do (link_unit.go)
+		return true
+	}
 	if s.liveStemsReadyAndEnabled() || s.stemsMgr.computers.tells.Load() { // the drive is read with care while a deck plays (stems_disk.go)
 		return true
 	}

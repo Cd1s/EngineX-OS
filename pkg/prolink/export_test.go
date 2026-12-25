@@ -244,6 +244,10 @@ func dbResponse(t *testing.T, c net.Conn) dbMessage {
 	}
 	m := dbMessage{tx: binary.BigEndian.Uint32(h[6:]), kind: binary.BigEndian.Uint16(h[11:])}
 	for i := 0; i < count; i++ {
+		if tags[i] == 3 && i > 0 && m.args[i-1].n == 0 { // a player leaves an empty blob off the wire
+			m.args = append(m.args, dbField{tag: 0x14})
+			continue
+		}
 		f := make([]byte, 5)
 		if _, err := io.ReadFull(c, f); err != nil {
 			t.Fatal(err)
@@ -357,8 +361,8 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	tx := uint32(0)
 	query := func(kind uint16, args ...uint32) []dbMessage { t.Helper(); return dbMenu(t, c, &tx, kind, args...) }
 	items := query(0x1000, 0, 0x00ffffff)
-	if len(items) != 2 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 {
-		t.Fatal("root menu must offer playlists and tracks")
+	if len(items) != 5 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 || items[2].args[6].n != 0x81 || items[3].args[6].n != 0x82 || items[4].args[6].n != 0x91 {
+		t.Fatal("root menu must offer playlists, tracks, artists, albums and the search")
 	}
 	items = query(0x1105, 0, 0, 1)
 	if len(items) != 2 || items[0].args[1].n != 10 || items[1].args[1].n != 13 {
@@ -379,12 +383,19 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if items = query(0x1004, 0); len(items) != 5 {
 		t.Fatal("track list")
 	}
-	if len(items[0].args) != 16 || items[0].args[7].n != 0x01000000 || items[0].args[15].n == 0 {
-		t.Fatalf("CDJ-3000 track row: %+v", items[0].args)
+	// Twelve fields in the dialect of the CDJ-2000 series (S05); a CDJ-3000 gets sixteen (cdj3000_session_test.go).
+	if len(items[0].args) != 12 || items[0].args[7].n != 0x01000000 {
+		t.Fatalf("track row: %+v", items[0].args)
 	}
 	items = query(0x2102, 1)
-	if len(items) != 1 || fieldText(items[0].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[0].args[5]) != "" {
-		t.Fatal("track path reply must contain only the audio path")
+	// Six rows, as two CDJ-2000nexus answer each other (S06, S13): title, length, tempo, comment, the audio file, 0x2f.
+	if len(items) != 6 || fieldText(items[4].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[4].args[5]) != "" {
+		t.Fatal("track path reply must hold the audio path as its fifth row")
+	}
+	for i, kind := range []uint32{4, 0xb, 0xd, 0x23, 0, 0x2f} {
+		if items[i].args[6].n != kind {
+			t.Fatalf("track info row %d is kind %#x, a player's is %#x", i, items[i].args[6].n, kind)
+		}
 	}
 	_, _ = c.Write(dbRequest(103, 0x2204, 0x01080301, 1))
 	if m := dbResponse(t, c); m.kind != 0x4602 || len(m.args) < 4 || m.args[3].tag != 0x14 || len(m.args[3].data) == 0 {
@@ -408,7 +419,7 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if analysis != "/PIONEER/USBANLZ/P001/ANLZ0000.DAT" {
 		t.Fatal("ANLZ path from export.pdb")
 	}
-	for i, path := range []string{fieldText(items[0].args[3]), analysis} {
+	for i, path := range []string{fieldText(items[4].args[3]), analysis} {
 		got, _, err := nfs.Fetch(t.Context(), "/C/", path, 1<<26)
 		file := filepath.Join(root, filepath.FromSlash(path[1:]))
 		if i == 0 {
@@ -1087,7 +1098,7 @@ func TestExportStreamingWithoutUSB(t *testing.T) {
 	if all := query(0x1105, 0, ids["All Streaming"], 0); len(all) != 2 {
 		t.Fatalf("all streaming: %d tracks", len(all))
 	}
-	path := fieldText(query(0x2102, cloudID)[0].args[3])
+	path := fieldText(query(0x2102, cloudID)[4].args[3])
 	if path != "/EngineX_Stream/Artist A - Cloud Song.wav" {
 		t.Fatalf("track path %q", path)
 	}

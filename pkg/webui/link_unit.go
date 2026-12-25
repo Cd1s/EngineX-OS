@@ -1,0 +1,269 @@
+package webui
+
+// What another maker's player hears of this unit while its decks are not shown beside those of a second EngineX unit: a player in the
+// Stock layout, and every all-in-one. Engine's screen posts a light deck clock (deckClockPost) while somebody wants it, and a CDJ on
+// the link does (deckClockWanted). The unit is one player there: it speaks for the deck that leads, with its song, its place in it, its
+// tempo and MASTER (prolink.SetUnit). Without this a CDJ saw an idle player with a stick, "as if it is not linked to any player" (#579).
+//
+// With the four-deck layout each deck is a player of its own, fed by decksPost.
+
+import (
+	"cmp"
+	"context"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+)
+
+// linkUnit is under shadowState.mu.
+type linkUnit struct {
+	deck    int       // the deck the unit speaks for
+	presses [5]int    // MASTER presses on each deck as far as they were heeded; -1: not known yet
+	pressed int       // MASTER was pressed on this deck, and Engine makes it its master in a moment
+	until   time.Time // and no longer than that
+	files   [5]linkFile
+	lines   [5]linkLine
+}
+
+// linkLine is where a playing deck really is. The screen reads Engine's position ten times a second, and what it reads is up to 7 ms
+// old, now and then as old as the screen's last picture: 100 ms and more while it is busy, several times in a row after a hot cue. It
+// is never ahead by more than a few ms. Taken as it comes it sent a CDJ the same beat twice and beats up to 120 ms late. So the last
+// reports are carried on to now with the deck's speed and the second best counts: late ones do not, nor does a single one that is ahead.
+type linkLine struct {
+	song  string
+	speed float64
+	at    int64   // ms since 1970 of the last report
+	raw   float64 // and what it said
+	pos   []float64
+	need  int // reports before the place counts
+}
+
+const (
+	linkReports = 6     // a deck that falls behind (a hand on the platter) is followed after that many
+	linkMoved   = 30.0  // ms: a deck that is this far ahead was moved, one that is behind its last report as well
+	linkAgree   = 10.0  // ms: two fresh reports are never further apart
+	linkOnBeat  = 12.0  // ms: a jump that is so near to a number of whole beats is one, as a loop that starts again: the beats go on
+	linkSure    = 5     // reports before the place counts: up to four in a row can be from the last picture, all equally late
+	linkOld     = 400.0 // ms: no picture is older. A report that is less than this ahead of the others shows that those were old
+	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
+	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
+	linkSound = 9 * time.Millisecond
+)
+
+// put takes a report and returns how much later than it says the deck is, in ms of the song. beat is the length of one there, 0 when
+// the tempo is not known.
+func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, beat float64) float64 {
+	since, raw := float64(at-l.at), l.raw
+	l.raw = ms
+	if !playing || song != l.song || since < 0 || since > 2000 || speed <= 0 {
+		*l = linkLine{song: song, speed: speed, at: at, raw: ms, need: linkSure}
+		if playing {
+			l.pos = append(l.pos, ms)
+		}
+		return 0
+	}
+	for i := range l.pos {
+		l.pos[i] += since * (l.speed + speed) / 2
+	}
+	l.speed, l.at = speed, at
+	if ahead := ms - l.now(); len(l.pos) > 0 && beat > 0 && math.Abs(ahead) > beat/2 && math.Abs(ahead-math.Round(ahead/beat)*beat) <= linkOnBeat {
+		for i := range l.pos {
+			l.pos[i] += math.Round(ahead/beat) * beat
+		}
+	} else if len(l.pos) == 0 || ahead > linkMoved || ms < raw-1 {
+		l.need = linkSure
+		if len(l.pos) > 0 && ahead > linkMoved && ahead < linkOld {
+			l.need = 2 // a fresh one after old ones: the next one that agrees settles it
+		}
+		l.pos = l.pos[:0]
+	}
+	if n := len(l.pos); n >= linkReports {
+		l.pos = append(l.pos[:0], l.pos[n-linkReports+1:]...)
+	}
+	l.pos = append(l.pos, ms)
+	return l.now() - ms
+}
+
+// sure reports that the last reports agree on where the deck is. Until then a CDJ gets no beat and no place: after PLAY, a load, a jump and
+// when the first CDJ comes, for about half a second. A beat that is missing moves no player, a wrong one does.
+func (l *linkLine) sure() bool {
+	best, second := l.top()
+	return len(l.pos) >= max(2, l.need) && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
+}
+
+func (l *linkLine) now() float64 {
+	best, second := l.top()
+	if len(l.pos) < 3 || best-second > linkMoved { // no second one that is as fresh
+		return best
+	}
+	return second
+}
+
+// top are the two reports that put the deck furthest ahead.
+func (l *linkLine) top() (best, second float64) {
+	best, second = math.Inf(-1), math.Inf(-1)
+	for _, v := range l.pos {
+		if v > best {
+			best, second = v, best
+		} else if v > second {
+			second = v
+		}
+	}
+	return best, second
+}
+
+type linkFile struct {
+	net, file string
+	at        time.Time
+	looking   bool
+}
+
+const (
+	linkFileAgain  = 5 * time.Second // a song whose file was not found is looked for again
+	linkPressedFor = time.Second
+)
+
+// linkRank is how much a deck is the one the unit speaks for: the master that plays, one that plays, a loaded master, a loaded one.
+func linkRank(d deckState) int {
+	master := d.Master != nil && *d.Master
+	switch {
+	case d.Playing && master:
+		return 4
+	case d.Playing:
+		return 3
+	case linkSong(d) != "" && master:
+		return 2
+	case linkSong(d) != "":
+		return 1
+	}
+	return 0
+}
+
+// linkSong is what Engine calls the song on a deck: the address of a streamed one, else its path.
+func linkSong(d deckState) string { return cmp.Or(d.StreamURI, d.Net) }
+
+// feedLinkUnit tells the other players what this unit's decks do.
+func (s *Server) feedLinkUnit(decks []deckState) {
+	if s.prolinkExport == nil || !s.prolinkShareOn.Load() {
+		return
+	}
+	decks = slices.Clone(decks) // the clock that others read stays as it came
+	now := time.Now()
+	sh := s.shadow
+	sh.mu.Lock()
+	u := &sh.unit
+	var lead *deckState
+	for i := range decks {
+		d := &decks[i]
+		if d.Deck < 1 || d.Deck > 4 {
+			continue
+		}
+		if was := u.presses[d.Deck]; was >= 0 && d.MasterPress > was {
+			u.pressed, u.until = d.Deck, now.Add(linkPressedFor)
+		}
+		u.presses[d.Deck] = d.MasterPress
+		speed := 1.0
+		if d.BPM > 0 && d.CurrentBPM > 0 {
+			speed = d.CurrentBPM / d.BPM
+		}
+		beat := 0.0
+		if d.BPM > 0 {
+			beat = 60000 / d.BPM
+		}
+		if late := u.lines[d.Deck].put(linkSong(*d), d.Playing && !d.Scratch && !d.Loading, speed, d.At, d.PositionMS, beat); late != 0 {
+			d.PositionMS += late
+			if beat > 0 {
+				d.Beat += late / beat
+			}
+		}
+		if lead == nil || linkRank(*d) > linkRank(*lead) || linkRank(*d) == linkRank(*lead) && d.Deck == u.deck {
+			lead = d
+		}
+	}
+	pressed := false
+	if u.pressed != 0 {
+		for i := range decks {
+			if d := &decks[i]; d.Deck == u.pressed && d.Master != nil && *d.Master {
+				lead, pressed = d, true
+			}
+		}
+		if pressed || now.After(u.until) {
+			u.pressed = 0
+		}
+	}
+	ex := prolink.ExportDeck{At: now}
+	if lead != nil && linkRank(*lead) > 0 {
+		u.deck = lead.Deck
+		ex = prolink.ExportDeck{Playing: lead.Playing, Master: lead.Master != nil && *lead.Master, BPM: lead.BPM, Pitch: lead.Pitch, Beat: lead.Beat,
+			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS, Unsure: lead.Playing && !u.lines[lead.Deck].sure()}
+		if lead.Pitch == 0 && lead.BPM > 0 && lead.CurrentBPM > 0 {
+			ex.Pitch = (lead.CurrentBPM/lead.BPM - 1) * 100
+		}
+		if !lead.SongLoading && !lead.Loading {
+			ex.File = s.linkFileLocked(lead.Deck, linkSong(*lead), now)
+		}
+	}
+	sh.mu.Unlock()
+	s.prolinkExport.SetUnit(ex, pressed)
+}
+
+// linkFileLocked is the file behind what a deck has loaded, "" while it is not known. Looking for it can read a directory of a drive or
+// Engine's library, so it is done beside, once for each song. Caller holds s.shadow.mu.
+func (s *Server) linkFileLocked(deck int, net string, now time.Time) string {
+	f := &s.shadow.unit.files[deck]
+	if f.net == net && (f.file != "" || f.looking || now.Sub(f.at) < linkFileAgain) || net == "" {
+		if f.net == net {
+			return f.file
+		}
+		return ""
+	}
+	*f = linkFile{net: net, at: now, looking: true}
+	go func() {
+		file := s.linkFileOf(net)
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		if f := &s.shadow.unit.files[deck]; f.net == net {
+			f.file, f.looking, f.at = file, false, time.Now()
+		}
+	}()
+	return ""
+}
+
+// linkFileOf is the song's own file: the one on its drive also when Engine plays a copy of it, a download of ours for a streamed one.
+func (s *Server) linkFileOf(net string) string {
+	sh := s.shadow
+	f := resolveNetPathFile(net, sh.dataRoot, sh.mediaRoot, true)
+	if f == "" && s.tidal != nil {
+		f = s.tidal.streamedFile(net)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if f == "" && strings.HasPrefix(net, "streaming://") {
+		f = sh.streamingDownload(ctx, net).path
+	}
+	if orig, ok := inMusicTempOrig(f, sh.dataRoot); ok {
+		if st, err := os.Stat(f); err == nil {
+			if real := resolveInMusicTempPath(ctx, orig, st.Size(), sh.dataRoot); real != "" {
+				return real
+			}
+		}
+	}
+	return f
+}
+
+// linkNames is what a CDJ shows for each model, 19 letters at most with "EngineX " in front.
+var linkNames = map[string]string{"SC5000": "SC5000", "SC5000M": "SC5000M", "SC6000": "SC6000", "SC6000M": "SC6000M", "PRIMEGO": "PRIME GO", "PRIME4": "PRIME 4", "PRIME2": "PRIME 2",
+	"MIXSTREAMPRO": "MIXSTREAM", "SCLIVE4": "SC LIVE 4", "SCLIVE2": "SC LIVE 2", "PRIME4PLUS": "PRIME 4+", "PRIMEGOPLUS": "PRIME GO+", "MIXSTREAMPROPLUS": "MIXSTREAM+",
+	"MIXSTREAMPROGO": "MIXSTR. GO", "PRIME4G2": "PRIME 4 G2", "SYSTEMONE": "SYSTEM ONE"}
+
+// linkName is this unit's name on the link, "" for the exporter's own where the board is not known.
+func linkName(board string) string {
+	if n := linkNames[board]; n != "" {
+		return "EngineX " + n
+	}
+	return ""
+}
