@@ -3,8 +3,8 @@
 
 One player (side A of the twin) with the card of check_eject.py (the official demo library). A finger holds the pitch value of a deck's header for a
 good second. What is written down every 25 ms on the screen: the deck's speed and tempo. Checked: nothing with the switch off; every pitch value on every
-layout takes the finger; a constant rate per bar at every rate, in steps nobody hears, ending at exactly 0 %; a tap and another song stop it; the deck
-that others follow stays; a deck that follows lets go of Sync first; a deck under a control record stays.
+layout takes the finger; a constant rate per bar at every rate, in steps nobody hears, ending at exactly 0 %; a tap, another song and the pitch fader
+stop it; the deck that others follow stays; a deck that follows lets go of Sync first; a deck under a control record stays.
 
     SHADOW_TWIN_WORK=/var/tmp/gl SHADOW_TWIN_BOARD=JP21 python3 tools/shadow-twin/check_glide.py [--demo FOLDER] [--pictures]
 Exit code 1 when a line says FAIL."""
@@ -52,7 +52,8 @@ class Glide(Screen):
         return twin.evj(SIDE, DECK % {"d": d})
 
     def speed(self, d: int, value: float) -> dict:
-        twin.ev(SIDE, f"root.rtTr('/Engine/Deck{d}/Speed').value = {value}; 'speed'")
+        # The fader of the unit is there too: once something has set softValue, the glide's own steps no longer move it, as on a real one.
+        twin.ev(SIDE, f"(() => {{ const t = root.rtTr('/Engine/Deck{d}/Speed'); t.softValue = {value}; t.value = {value} }})(); 'speed'")
         time.sleep(0.6)
         return self.deck(d)
 
@@ -126,11 +127,15 @@ class Glide(Screen):
     def run(self) -> int:
         self.build = twin.prepare_build_source(local=True)
         self.sizes, self.songs = {}, []
-        self.up()
+        if not self.args.attach:
+            self.up()
         self.songs = self.songs_of_card()
         self.decks = (1, 3) if twin.BOARD in ("JP07", "JP13") else (1, 2)
         a, b = self.decks
-        self.plug()
+        if self.args.attach:
+            self.new_card()
+        else:
+            self.plug()
         self.loaded = self.decks if twin.BOARD in ("JP07", "JP13", "JP20", "JP11", "NH08", "NH10") else (1, 2, 3, 4)
         for i, d in enumerate(self.loaded):
             self.load(i, d)
@@ -174,6 +179,15 @@ class Glide(Screen):
         self.say(on["glides"] and not now["glides"], "another song on the deck: it is over", [on, now])
         self.play(a)
 
+        # the pitch fader: the DJ's hand wins, and the deck stays there
+        self.speed(a, 0.8)
+        self.hold_value(a)
+        time.sleep(0.8)
+        on = self.deck(a)
+        self.speed(a, 0.3)
+        now = self.deck(a)
+        self.say(on["glides"] and not now["glides"] and abs(now["speed"] - 0.3) < 1e-3, "the pitch fader stops it, the deck has the fader's tempo", [on, now])
+
         # Sync
         self.speed(a, 0.5)
         self.press(f"/Engine/Deck{a}/RequestMaster")
@@ -211,15 +225,17 @@ def main() -> int:
     ap.add_argument("--pictures", action="store_true")
     ap.add_argument("--demo", default="", help="the folder DemoDevice of another model's software")
     ap.add_argument("--reuse", action="store_true", help="take what an earlier run of this work directory built")
+    ap.add_argument("--attach", action="store_true", help="the unit is up already (check_track_screen.py --up) and stays so")
     args = ap.parse_args()
-    for name, value in {"card": "demo", "drive": [], "same_name": False, "pair": False, "stock": "", "mount_hook": "", "states": "", "seconds": 150.0, "fs": "exfat", "engine_env": "", "attach": False, "up": False}.items():
+    for name, value in {"card": "demo", "drive": [], "same_name": False, "pair": False, "stock": "", "mount_hook": "", "states": "", "seconds": 150.0, "fs": "exfat", "engine_env": "", "up": False}.items():
         setattr(args, name, value)
     assert os.environ.get("SHADOW_TWIN_WORK"), "set a fresh SHADOW_TWIN_WORK"
     b = Glide(args)
     try:
         return b.run()
     finally:
-        twin.cmd_down(argparse.Namespace(clean=False, purge=False))
+        if not args.attach:
+            twin.cmd_down(argparse.Namespace(clean=False, purge=False))
 
 
 if __name__ == "__main__":
