@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -470,4 +471,43 @@ func TestBeatsAndPlaceWaitUntilTheyAreKnown(t *testing.T) {
 			t.Fatalf("packets of kind %#x: %v", kind, all)
 		}
 	}
+}
+
+// The service has one Go processor on a unit. While a CDJ follows our beats it has three, so that a beat does not wait for a song that is
+// analysed; without a CDJ, and when the link is off, one again.
+func TestTheBeatsHaveRoomBesideOtherWork(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	e := NewExporter(testExportConfig(t.TempDir()))
+	e.cfg.Root, e.cfg.AllowLinkOnly, e.cfg.BeatAddr = "", true, "127.63.0.1:0"
+	old := mountedExports
+	defer func() { mountedExports = old }()
+	mountedExports = func() []string { return nil }
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 2*time.Second)
+	is := func(want int, when string) {
+		t.Helper()
+		for end := time.Now().Add(4 * time.Second); runtime.GOMAXPROCS(0) != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: %d Go processors, wanted %d", when, runtime.GOMAXPROCS(0), want)
+			}
+		}
+	}
+	is(1, "nobody on the link")
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 0, 78)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cdj.Close()
+	p := &linkPeer{cdj, e, 1}
+	p.keepalive(t, "CDJ-3000")
+	is(3, "a CDJ is there")
+	e.heardAt.Store(time.Now().Add(-time.Minute).UnixMilli())
+	is(1, "the CDJ is gone")
+	p.keepalive(t, "CDJ-3000")
+	is(3, "it is back")
+	e.Close()
+	is(1, "the link is off")
 }
