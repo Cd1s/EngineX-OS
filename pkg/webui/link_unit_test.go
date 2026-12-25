@@ -245,3 +245,30 @@ func TestTheBeatsGoOnInALoop(t *testing.T) {
 		t.Fatal("a jump to another place in the beat is believed at once")
 	}
 }
+
+// In the four-deck layout the place counts a moment after a jump, and at once when a loop goes round.
+func TestThePlaceOfAFourDeckDeckCountsWhenItHasSettled(t *testing.T) {
+	now := time.Now()
+	was := deckState{Deck: 1, Playing: true, rawNet: "a", BPM: 120, PositionMS: 60000, At: 1_700_000_000_000, Jumps: 3, knownFrom: now.Add(-time.Minute)}
+	for _, c := range []struct {
+		what  string
+		do    func(d *deckState)
+		holds bool
+	}{
+		{"it plays on", func(*deckState) {}, false},
+		{"a loop of four beats goes round", func(d *deckState) { d.Jumps++; d.PositionMS -= 2000 }, false},
+		{"a jump", func(d *deckState) { d.Jumps++; d.PositionMS = 30180 }, true},
+		{"it stops", func(d *deckState) { d.Playing = false }, true},
+		{"another song", func(d *deckState) { d.rawNet = "b" }, true},
+	} {
+		d := was
+		d.At, d.PositionMS = was.At+500, was.PositionMS+500
+		c.do(&d)
+		if got := placeKnownFrom(was, d, now); got.After(now) != c.holds {
+			t.Fatalf("%s: the place counts from %v on", c.what, got.Sub(now))
+		}
+	}
+	if placeKnownFrom(deckState{}, was, now) != now.Add(linkSettled) {
+		t.Fatal("the first word of a deck is believed")
+	}
+}

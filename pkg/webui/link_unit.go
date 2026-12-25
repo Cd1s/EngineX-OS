@@ -116,6 +116,23 @@ func (l *linkLine) top() (best, second float64) {
 	return best, second
 }
 
+// placeKnownFrom is from when on the place of a deck in the four-deck layout counts for a CDJ. The first one after PLAY, a load or a jump is
+// now and then the screen's last picture, and the next post puts it right. A loop goes back by whole beats, and the beats go on.
+func placeKnownFrom(was, d deckState, now time.Time) time.Time {
+	if was.Deck == d.Deck && was.Playing == d.Playing && was.rawNet == d.rawNet {
+		if was.Jumps == d.Jumps {
+			return was.knownFrom
+		}
+		if d.Playing && d.BPM > 0 {
+			beats := (d.PositionMS - was.PositionMS - float64(d.At-was.At)*(1+was.Pitch/100)) * d.BPM / 60000
+			if math.Abs(beats-math.Round(beats))*60000/d.BPM <= linkOnBeat {
+				return was.knownFrom
+			}
+		}
+	}
+	return now.Add(linkSettled)
+}
+
 type linkFile struct {
 	net, file string
 	at        time.Time
@@ -123,7 +140,9 @@ type linkFile struct {
 }
 
 const (
-	linkFileAgain  = 5 * time.Second // a song whose file was not found is looked for again
+	linkFileAgain  = 5 * time.Second        // a song whose file was not found is looked for again
+	linkWord       = 250 * time.Millisecond // without a report for that long the deck may have been moved meanwhile
+	linkSettled    = 400 * time.Millisecond // so long after a jump or PLAY the four-deck layout's place counts (decksPost)
 	linkPressedFor = time.Second
 )
 
@@ -199,7 +218,10 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	if lead != nil && linkRank(*lead) > 0 {
 		u.deck = lead.Deck
 		ex = prolink.ExportDeck{Playing: lead.Playing, Master: lead.Master != nil && *lead.Master, BPM: lead.BPM, Pitch: lead.Pitch, Beat: lead.Beat,
-			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS, Unsure: lead.Playing && !u.lines[lead.Deck].sure()}
+			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS}
+		if ex.KnownUntil = time.UnixMilli(lead.At).Add(linkWord); !u.lines[lead.Deck].sure() {
+			ex.KnownUntil = time.UnixMilli(1)
+		}
 		if lead.Pitch == 0 && lead.BPM > 0 && lead.CurrentBPM > 0 {
 			ex.Pitch = (lead.CurrentBPM/lead.BPM - 1) * 100
 		}
