@@ -2104,8 +2104,8 @@ SERVICES_MAIN = """
 		st.targetMs = to
 	}
 	function scDvsArrive(st, now, posMs, pitch) {
-		const t = st.trip, dt = now - t.seen, step = Math.abs(posMs - t.was)
-		const cameTo = place => step > 60 + 2.5 * dt && Math.abs(posMs - place) < Math.min(step, 150 + 3 * dt) // not one that the track just passes
+		const t = st.trip, dt = now - t.seen, step = Math.abs(posMs - t.was - pitch * dt) // beside the record's way
+		const cameTo = place => step > 100 + dt && Math.abs(posMs - place) < Math.min(step, 150 + 3 * dt) // not a place that the track just passes
 		if (cameTo(t.to)) {
 			// How far the record had gone on by then. This page stands still itself for a moment after a jump, and what the track did since its last look is known
 			// from the place alone: as far beyond the goal as it is now, it has played on from there.
@@ -2120,7 +2120,7 @@ SERVICES_MAIN = """
 			return
 		}
 		if (t.before.some(cameTo)) t.was = posMs // the jump before this one
-		if (Math.abs(posMs - t.was) > 300 + 3 * dt || now - t.at > 4000) {
+		if (Math.abs(posMs - t.was - pitch * dt) > 300 + 2 * dt || now - t.at > 4000) {
 			st.trip = null
 			return
 		}

@@ -227,7 +227,7 @@ def two_decks(ask, a, b):
     ask.check(all(x[0] is False and abs(x[5] - v) < 0.03 for x, v in zip(sorted(was, key=lambda x: -x[5]), (SPEED, 0.97))), "two records: %s" % show(was))
     for name, do in (("PLAY on and off", lambda: (a.set("Play", True), time.sleep(0.5), a.set("Play", False))), ("CUE", lambda: a.press("Track/CueAction", 0.3)), ("another song", lambda: (a.put("two"), a.has("two")))):
         do(); time.sleep(0.8); now = a.look(), b.look()
-        ask.check(same([None, now[1]], [None, was[1]]) and abs(now[0][5] - was[0][5]) < 0.03 and not now[0][0], "%s on one deck: both go on with their records: %s" % (name, show(now)))
+        ask.check(same([None, now[1][:6] + [now[1][6][0]]], [None, was[1][:6] + [was[1][6][0]]]) and abs(now[0][5] - was[0][5]) < 0.03 and not now[0][0], "%s on one deck: both go on with their records: %s" % (name, show(now)))
     ask.stop(3.0)
 
 

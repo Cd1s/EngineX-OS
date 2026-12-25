@@ -30752,7 +30752,7 @@ for (slow of [0, 30, 80, 150, 300, 400, 700, 1100, 1500]) for (speed of [1, 1.3,
     put(80000); on(100); skip(-1800); on(4500); stays(-10000, 60 + (slow <= 80 ? slow : 0), 'a hop before Engine is there');
 }
 // Engine is there at once, only the page stands still after each jump (real Engine: 10 ms and 160 ms): nothing to aim ahead for, and nothing to put right.
-for (still of [160, 400]) for (speed of [1, 1.3, -1]) {
+for (still of [160, 400, 900]) for (speed of [1, 1.3, -1]) {
     slow = 0; put(60000); on(3000); skip(-1800); on(3000); put(60000); on(3000);
     for (const by of [-1800, 3600, -5400]) { const was = asked; skip(by); on(3000); stays(-10000, 60, 'the page stood still for ' + still + ' ms'); assert.equal(asked - was, 1, 'one jump') }
     slow = 200; for (let i = 0; i < 3; i++) { skip(-1800); on(3000) } stays(-10000, 60, 'late as well, the page stood still for ' + still + ' ms');
