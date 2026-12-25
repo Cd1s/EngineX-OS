@@ -461,7 +461,7 @@ func checkModSize(modDir string, m *Manifest) error {
 
 // byPage says which file of a Mod each place of the interface gets. A Mod may name two for one place (the packer only advises
 // against it): the one whose name comes later is there.
-func (m *Manifest) byPage() map[string]string {
+func (m *Mod) byPage() map[string]string {
 	of := map[string]string{}
 	for _, files := range []map[string]string{m.QMLFiles, m.Assets} {
 		for _, src := range slices.Sorted(maps.Keys(files)) {
