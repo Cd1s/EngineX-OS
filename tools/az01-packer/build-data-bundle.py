@@ -675,6 +675,8 @@ convert_mounted() {
 # and the DJ cannot load a track in the stock UI that the restart then takes away (BH-F52-6).
 # Once per boot; a later restart finds the sticks converted by the hook at their mount.
 if [ "${1:-}" = "--convert-mounted" ]; then
+    # #571: this start is Computer Mode, no drive is in. The DJ software's start after it does this.
+    [ ! -e "${ENGINEX_COMPUTER_MODE_RUN:-/run/enginex/computer-mode}" ] || exit 0
     mark=${ENGINEX_CONVERT_MARK:-/run/enginex-boot-converted}
     [ ! -e "$mark" ] || exit 0
     : > "$mark" 2>/dev/null || :
