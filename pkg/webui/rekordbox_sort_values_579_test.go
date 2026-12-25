@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -191,9 +192,9 @@ func TestRekordboxMediumListsSortByDateGenreCommentYear_579(t *testing.T) {
 // columnRbxLink is a computer: its rows carry none of the values, and it names genre, comment and date in a sort order.
 type columnRbxLink struct {
 	fakeRbxLink
-	dates bool
-	mu    *sync.Mutex
-	asked *[]string
+	noDates *atomic.Bool // set while the analysis of a list that was just answered may still be read
+	mu      *sync.Mutex
+	asked   *[]string
 }
 
 func (l columnRbxLink) Tracks() ([]prolink.RekordboxTrack, error) { return l.PlaylistTracks(0) }
@@ -213,7 +214,7 @@ func (l columnRbxLink) Column(playlist uint32, collection bool, column string) (
 	values := map[uint32]string{}
 	for i, t := range sortValueTracks {
 		v := map[string]string{"genre": t.Genre, "comment": t.Comment}[column]
-		if column == "dateImported" && l.dates {
+		if column == "dateImported" && !l.noDates.Load() {
 			v = t.Added
 		}
 		if v != "" {
@@ -227,7 +228,8 @@ func (l columnRbxLink) Column(playlist uint32, collection bool, column string) (
 func TestRekordboxComputerListsAskForTheColumnTheySortBy_579(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
-	link := columnRbxLink{dates: true, mu: &mu, asked: &asked}
+	var noDates atomic.Bool
+	link := columnRbxLink{noDates: &noDates, mu: &mu, asked: &asked}
 	e := newRbxEnv(t, nil)
 	dialRekordbox = func(context.Context, net.IP, byte) (rbxLink, error) { return link, nil }
 	uuid := sortValueUUID(t, e.base, "Tracks")
@@ -258,7 +260,7 @@ func TestRekordboxComputerListsAskForTheColumnTheySortBy_579(t *testing.T) {
 		t.Error("a computer's list offers no year")
 	}
 	// A value the computer does not give leaves the list as it is, in both directions.
-	link.dates = false
+	noDates.Store(true)
 	for _, order := range []string{"asc", "desc"} {
 		sortValueChoose(t, e.base, "dateImported", order)
 		if got, _ := sortValueList(t, e.base, uuid, ""); got != "One Two Three Four Five Six" {
