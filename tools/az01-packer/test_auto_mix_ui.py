@@ -332,6 +332,24 @@ tap(2); r.scAutoMixMod = true; assert.deepEqual([mode(), on()], [1, false], "the
 r.scAutoMix = false; tap(2); assert.equal(r.scAutoMix, false)
 """)
 
+    def test_restore_bpm_on_sync_off_leaves_our_deck_alone(self):
+        # that setting (#289) brings the tempo back in one jump when SYNC goes off with the fader in the middle; here it would be heard
+        src = bp.SMART_SYNC_MAIN
+        at = src.index("function scUnsyncRestoreBpm(d) {")
+        fn = src[at:src.index("\n\t}\n", at) + 3]
+        script = """
+const assert = require("node:assert/strict"), speed = {value: 0.4, softValue: 0.5}
+const p = {"Track/SongLoaded": {state: true}, SyncMode: {string: "Off"}, DeckIsMaster: {state: false}, Speed: speed}
+var scRestoreBpmOnUnsync = true, scFourDeckRole = "", scBpmRestoreZone = 0.005
+const root = {scAmKeepSpeed: 2, scTr: path => p[path.replace("/Engine/Deck2/", "")]}
+""" + fn + """
+scUnsyncRestoreBpm(2); assert.equal(speed.value, 0.4, "the end of a transition: no jump"); assert.equal(root.scAmKeepSpeed, 0, "once")
+scUnsyncRestoreBpm(2); assert.equal(speed.value, 0.5, "the DJ's own SYNC off, as before")
+root.scAmKeepSpeed = 2; scRestoreBpmOnUnsync = false; scUnsyncRestoreBpm(2); assert.equal(root.scAmKeepSpeed, 0, "nothing is left of it when the setting is off")
+"""
+        run = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_where_the_choice_stands(self):
         edits = bp.edits(False)
         tab = next(v for k, v in edits.items() if k.endswith("ControlCenter/Tabs/ControlCenterTab.qml"))

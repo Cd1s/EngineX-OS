@@ -14649,8 +14649,8 @@ SMART_SYNC_MAIN = """
 	// (SpeedSlider.qml, scBpmRestoreZone there) uses the same zone.
 	readonly property real scBpmRestoreZone: 0.005
 	function scUnsyncRestoreBpm(d) {
-		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
 		if (root.scAmKeepSpeed === d) { root.scAmKeepSpeed = 0; return } // #578: Auto Mix has switched SYNC off, and brings the tempo back by itself or keeps it
+		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSync = root.scTr("/Engine/Deck" + d + "/SyncMode")
 		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		if (!pLoaded || !pSync || !pMaster || !pSpeed || !pLoaded.state || pSync.string !== "Off" || pMaster.state) return
