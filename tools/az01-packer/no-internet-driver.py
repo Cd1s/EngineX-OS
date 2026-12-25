@@ -19,7 +19,7 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        lost      the CDJ is open while the internet goes away and comes back
        first     the first tap of a finger on the CDJ's row of the SOURCE page, on a unit that has not been online since it was switched on
                  (OFFLINE_LOGIN says what sign-in Engine finds, OFFLINE_STATE what ConnMan says)
-       film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap
+       film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap; then a drive and the CDJ again
        back      from there to a drive and to the CDJ again
        later     OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit is on, then the CDJ's cable is plugged in
        account   OFFLINE_LOGIN=tidal: the CDJ without internet, then the DJ's own TIDAL with it, still signed in
@@ -168,6 +168,7 @@ def case_film():
     network(word)
     if first_tap("^rekordbox", CDJ, "the CDJ, Wi-Fi off again"):
         first_song("the CDJ, Wi-Fi off again", CDJ, "Cable Three")
+    drive_and_back()
 
 
 def case_later():
@@ -180,14 +181,18 @@ def case_later():
         first_song("the CDJ, plugged in later", CDJ, "Cable One")
 
 
-def case_back():
+def drive_and_back():
     """From the CDJ to a drive and back again, still without internet."""
-    case_first()
     check(finger_on("^STICK$"), "a tap on the drive")
     v = until(carrier, lambda v: v["category"] == "Planck" and not v["page"], 10)
     check(v["category"] == "Planck", "the browser is on the drive", v)
     if first_tap("^rekordbox", CDJ, "the CDJ, after the drive"):
         first_song("the CDJ, after the drive", CDJ, "Cable Two")
+
+
+def case_back():
+    case_first()
+    drive_and_back()
 
 
 def case_account():
