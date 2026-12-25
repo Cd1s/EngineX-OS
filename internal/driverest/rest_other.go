@@ -7,3 +7,6 @@ import "context"
 
 // Watch does nothing here.
 func Watch(context.Context, func(target string) bool) {}
+
+// Release does nothing here.
+func Release(context.Context, string) {}

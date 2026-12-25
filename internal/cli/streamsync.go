@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -216,7 +217,8 @@ func StreamSync(args []string) error {
 		}
 	}
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN"), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true}}, jobs)
-	defer ui.Close()
+	closeUI := sync.OnceFunc(ui.Close)
+	defer closeUI()
 
 	// 3-into-1 single resident daemon: manage embedded deemixd (start-on-first-use by default)
 	// and feature-gated Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
@@ -323,10 +325,17 @@ func StreamSync(args []string) error {
 			return err
 		}
 	case <-ctx.Done():
+		// The drives first: the screen is dark by now, and the DJ takes the card out.
+		letGo, enough := context.WithTimeout(context.Background(), 10*time.Second)
+		defer enough()
+		drives := make(chan struct{})
+		go func() { driverest.Release(letGo, "/media"); close(drives) }()
+		defer func() { <-drives }()
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
 		go forward.Shutdown(shutdown)
 		err = server.Shutdown(shutdown)
+		closeUI() // whoever still reads a song of a drive stops here; saving the log takes longer
 		// The last copy of the log is bounded by its own deadline (a few seconds).
 		select {
 		case <-logCopy:
