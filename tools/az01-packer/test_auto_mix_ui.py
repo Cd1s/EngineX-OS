@@ -145,6 +145,20 @@ for (const d of [1, 2]) {
 }
 """)
 
+    def test_the_units_own_sync_mode_is_there_again_when_it_is_switched_off(self):
+        # Engine writes its settings down at the end, and only then: "Beat" would have stayed the unit's Sync Mode.
+        at_the_end = re.search(r"Connections \{ target: root; function onIsQuittingChanged\(\) \{ (.*) \} \}", PAGE.read_text())
+        self.sim(self.LIST + "const end = root => new Function('root', `with (root) { %s }`)(root)\n" % at_the_end.group(1) + """
+for (const phase of ["ready", "armed", "mix"]) {
+  const u = make({list, syncMode: 2}); assert.equal(u.syncMode.string, "Tempo"); u.begin(1, 0)
+  u.until(s => s.root.scAm.phase === phase && (phase !== "ready" || s.root.scAm.soon) && (phase !== "armed" || s.root.scAm.set)); if (phase === "mix") u.run(3000)
+  assert.equal(u.syncMode.string, phase === "ready" ? "Tempo" : "Beat", phase); const gains = [u.deck[1].gain, u.deck[2].gain]
+  u.root.isQuitting = true; end(u.root); u.run(40); assert.equal(u.syncMode.string, "Tempo", phase); u.run(2500)
+  assert.equal(u.syncMode.string, "Tempo", phase + ": and nothing puts it on Beat again")
+  if (phase === "mix") assert.ok(u.deck[1].gain < gains[0], "no jump to the full level just before the end")
+}
+""")
+
     def test_after_a_hand_the_old_song_ends_and_continue_does_not_start_a_third(self):
         self.sim(self.LIST + """
 const u = make({list}); u.begin(1, 0)

@@ -29,6 +29,8 @@
 	}
 	readonly property var scAmSyncPref: { const p = Planck.getProperty("/Client/Preferences/Profile/Application/SyncMode"); return p ? p.translator : null } // Tempo, Beat, Bar
 	property int scAmSyncWas: -1 // the unit's own Sync Mode, while it stands on Beat for a transition
+	// Engine writes its settings down when the unit is switched off, and at no other time. The mix runs out with the sound.
+	Connections { target: root; function onIsQuittingChanged() { if (root.isQuitting) root.scAmSyncBack() } }
 	property var scAm: scAmFresh()
 	property int scAmTurn: 0 // goes up when the plan ends: answers of the service to an older one are nobody's
 	onScAutoMixOnChanged: scAmSwitched()
@@ -267,6 +269,7 @@
 		scAmPlanOf(scAm.out, a, v => { if (v && root.scAm.song === song && (root.scAm.phase === "wait" || root.scAm.phase === "ready")) root.scAm.plan = v })
 	}
 	function scAmTick(now) {
+		if (root.isQuitting) return
 		scAmNow = now
 		scAmFullAsk()
 		if (!scAutoMixOn) { scAmQuick = Object.keys(scAmOwed).length > 0; return } // switched off, and only that is still waited for
