@@ -25,7 +25,7 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        account   OFFLINE_LOGIN=tidal: the CDJ without internet, then the DJ's own TIDAL with it, still signed in
        tapped    a finger on Deezer and on TIDAL, which do need the internet: Engine's own message comes
        double    two taps in a row on the CDJ, and on Deezer: one message
-       omnitap   TIDAL_SETTINGS='omni_source=1' and the stick of `omni`: what stands on the screen, second by second, after a finger on TIDAL and Deezer
+       omnitap   TIDAL_SETTINGS='omni_source=1' and the stick of `omni`: TIDAL refuses, Deezer shows the drives' lists
        nas       as `first` for the WebDAV server (OFFLINE_NET=wifi)
 """
 import json
@@ -256,28 +256,27 @@ def case_double():
 
 
 def case_omnitap():
-    """OmniSource on (as for `omni`): what a DJ sees after a finger on a service without internet, second by second."""
-    for name in ("TIDAL", "Deezer"):
-        clear()
-        if not check(finger_on("^%s$" % name), "%s, OmniSource: the row is tapped" % name):
-            continue
-        t, last, drives, slowest = time.time(), None, None, 0
-        while time.time() - t < 20:
-            asked_at = time.time()
-            seen = on_screen()
-            slowest = max(slowest, time.time() - asked_at)
-            at = time.time() - t
-            drives = drives if drives is not None or not any(x.startswith("[USB") for x in seen) else at
-            now = [x for i, x in enumerate(seen) if x not in seen[:i] and not re.match(r"\d\d:\d\d|Layer|Deck", x)]
-            if now != last:
-                say("INFO", "%s, OmniSource: %.1f s" % (name, at), now)
-                last = now
-            time.sleep(0.3)
-        shot("%s-%s-omnitap-%s" % (a.board, NET, name))
-        say("INFO", "%s, OmniSource: after 20 s" % name, dict(carrier(), slowest_answer="%.1f s" % slowest))
-        check(drives is not None and drives < 5, "%s, OmniSource: the drive's lists are there after %s" % (name, "20 s: never" if drives is None else "%.1f s" % drives))
-        clear()
-        check(finger_on("^STICK$") and until(carrier, lambda v: v["category"] == "Planck", 10)["category"] == "Planck", "%s, OmniSource: back to the drive" % name)
+    """OmniSource on (as for `omni`): a finger on a service without internet. TIDAL has no drives in it and says so; the others show the drives' lists."""
+    refused("^TIDAL$", "TIDAL, OmniSource")
+    if not check(finger_on("^Deezer$"), "Deezer, OmniSource: the row is tapped"):
+        return
+    t, last, drives, slowest = time.time(), None, None, 0
+    while time.time() - t < 15:
+        asked_at = time.time()
+        seen = on_screen()
+        slowest = max(slowest, time.time() - asked_at)
+        at = time.time() - t
+        drives = drives if drives is not None or not any(x.startswith("[USB") for x in seen) else at
+        now = [x for i, x in enumerate(seen) if x not in seen[:i] and not re.match(r"\d\d:\d\d|Layer|Deck", x)]
+        if now != last:
+            say("INFO", "Deezer, OmniSource: %.1f s" % at, now)
+            last = now
+        time.sleep(0.3)
+    shot("%s-%s-omnitap-Deezer" % (a.board, NET))
+    limit = 5 if NET == "cable" else 13  # on dead Wi-Fi Deezer's name is looked for first, 10 s
+    check(drives is not None and drives < limit and slowest < 2, "Deezer, OmniSource: the drive's lists are there after %s, slowest answer %.1f s"
+          % ("15 s: never" if drives is None else "%.1f s" % drives, slowest), carrier())
+    refused("^TIDAL$", "TIDAL from there, OmniSource")
 
 
 def case_cdj():
