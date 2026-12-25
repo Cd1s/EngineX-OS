@@ -489,7 +489,15 @@ func (s *DBServer) list(m dbMessage, wide bool) ([]dbItem, error) {
 		}
 		if m.kind == 0x2102 {
 			if med.slot == slotSD {
-				s.Streams.Loading(t.ID)
+				if !s.Streams.Loading(t.ID, streamLoadWait) {
+					return nil, fmt.Errorf("prolink: a song did not come from its source")
+				}
+				if med = s.medium(slotSD); med == nil {
+					return nil, fmt.Errorf("prolink: the songs are gone")
+				}
+				if t, ok = med.tracks[t.ID]; !ok {
+					return nil, fmt.Errorf("prolink: the song is gone")
+				}
 			}
 			return med.fileInfo(t, wide), nil
 		}
@@ -523,7 +531,10 @@ func (s *DBServer) playlist(med *dbMedium, id, by uint32, folder, wide bool) ([]
 		return items, nil // nothing in it, or it is gone: an empty list, which a player shows as such
 	}
 	if s.Streams != nil && med.slot == slotSD {
-		s.Streams.Opened(id)
+		s.Streams.Opened(id, streamListWait)
+		if med = s.medium(slotSD); med == nil {
+			return items, nil
+		}
 	}
 	for _, p := range med.lib.Playlists {
 		if p.ID == id && !p.Folder {

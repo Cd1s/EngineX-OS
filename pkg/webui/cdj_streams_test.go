@@ -221,7 +221,7 @@ func TestCDJGetsACompleteStreamingSong(t *testing.T) {
 	if a := b.c.Analysis(id, 0); a != nil {
 		t.Fatal("something is there before anything was made")
 	}
-	b.c.Loading(id)
+	b.c.Loading(id, 0)
 	var a *rekordbox.Analysis
 	for end := time.Now().Add(20 * time.Second); (a == nil || len(cdjWaveData(a)) == 0) && time.Now().Before(end); {
 		a = b.c.Analysis(id, 700*time.Millisecond)
@@ -306,8 +306,8 @@ func TestTheSongsAreNotLookedForInAHalfBuiltService(t *testing.T) {
 		if c.Library() != nil || c.SongOf("/data/a.mp3") != 0 || c.Cover(1) != nil || c.Analysis(1, 0) != nil {
 			t.Fatal("a song before there is one")
 		}
-		c.Opened(1)
-		c.Loading(1)
+		c.Opened(1, 0)
+		c.Loading(1, 0)
 		if _, err := c.Open(1); err == nil {
 			t.Fatal("a file before there is one")
 		}
@@ -344,7 +344,7 @@ func TestTurnOffDoesNotWaitForACardThatDoesNotAnswer(t *testing.T) {
 	b.c.mu.Lock()
 	b.c.looked = time.Now().Add(time.Hour)
 	b.c.mu.Unlock()
-	b.c.Loading(id)
+	b.c.Loading(id, 0)
 	time.Sleep(200 * time.Millisecond)
 	b.c.mu.Lock()
 	busy := b.c.active == id
@@ -428,7 +428,7 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 			}
 		}
 	}
-	go b.c.Loading(id)
+	go b.c.Loading(id, 0)
 	time.Sleep(150 * time.Millisecond) // the worker is at the card again, and the service ends all the same
 	ended := make(chan struct{})
 	go func() { b.s.Close(); close(ended) }()

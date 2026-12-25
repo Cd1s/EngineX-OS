@@ -707,7 +707,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	// The same flat hashed name as WebDAV, Plex and SMB: the cache budget evicts only those,
 	// and two IDs or two servers never share a file.
 	filename := nasCacheFilename(baseU, strings.TrimRight(baseU.Path, "/")+"\x00subsonic\x00"+trackID, ext)
-	return saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
+	return saveStreamComing(ctx, resp.ContentLength, destDir, filename, resp.Body, maxBytes)
 }
 
 // ----------------------------------------------------------------------------
@@ -1270,7 +1270,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 		}
 	}
 	filename := nasCacheFilename(targetU, targetU.Path+"\x00"+targetU.RawQuery, ext)
-	saved, err := saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
+	saved, err := saveStreamComing(ctx, resp.ContentLength, destDir, filename, resp.Body, maxBytes)
 	if err != nil {
 		return "", fmt.Errorf("webdav: download %w", redactURLError(err))
 	}
@@ -1583,7 +1583,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 		}
 	}
 	filename := nasCacheFilename(baseU, strings.TrimRight(baseU.Path, "/")+partKey, ext)
-	return saveStreamToFileLimited(destDir, filename, resp.Body, maxBytes)
+	return saveStreamComing(ctx, resp.ContentLength, destDir, filename, resp.Body, maxBytes)
 }
 
 // ----------------------------------------------------------------------------
@@ -1647,6 +1647,11 @@ func extFromContentType(ct string) string {
 // maxBytes > 0 a longer stream is refused with ErrDownloadTooLarge and nothing is
 // left behind; maxBytes <= 0 means no limit.
 func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int64) (string, error) {
+	return saveStreamComing(context.Background(), 0, destDir, filename, r, maxBytes)
+}
+
+// saveStreamComing is saveStreamToFileLimited for a file of a known size (0: not known), which can be read while it comes in (Incoming).
+func saveStreamComing(ctx context.Context, size int64, destDir, filename string, r io.Reader, maxBytes int64) (string, error) {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return "", err
 	}
@@ -1666,6 +1671,7 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 	if maxBytes > 0 {
 		src = io.LimitReader(r, maxBytes+1)
 	}
+	Incoming(ctx, tmpName, size)
 	n, err := io.Copy(tmp, src)
 	if err == nil && n == 0 {
 		err = io.ErrUnexpectedEOF

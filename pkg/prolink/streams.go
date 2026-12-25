@@ -27,10 +27,12 @@ type Streams interface {
 	Analysis(id uint32, wait time.Duration) *rekordbox.Analysis
 	// Cover is the picture with this artwork id, nil without one.
 	Cover(id uint32) []byte
-	// Opened says that a player looks at a list, Loading that it takes a song: what it takes goes before everything else.
-	Opened(list uint32)
-	Loading(id uint32)
-	// Open is a song's audio. It answers at once, with the size the whole file will have.
+	// Opened says that a player looks at a list. It may take that long to get the songs of a list that nobody opened before.
+	Opened(list uint32, wait time.Duration)
+	// Loading says that a player takes a song: what it takes goes before everything else. It waits, no longer than that, until the kind
+	// and the size of the file are known, and reports whether the song can be read. Its Path in Library is right from then on.
+	Loading(id uint32, wait time.Duration) bool
+	// Open is a song's audio. It answers at once, with the size the whole file will have, or ErrNotYet.
 	Open(id uint32) (StreamAudio, error)
 }
 
@@ -429,6 +431,12 @@ func (f *streamFiles) stat(p string, anew bool, wait time.Duration) (streamInfo,
 	}
 	if n.kind == 'a' {
 		a, err := f.audio(p, n.id)
+		if errors.Is(err, ErrNotYet) && wait > 0 && f.Loading(n.id, wait) {
+			a, err = f.audio(p, n.id)
+		}
+		if errors.Is(err, ErrNotYet) {
+			return streamInfo{}, nfsNoEnt, ErrNotYet
+		}
 		if err != nil {
 			return streamInfo{}, nfsNoEnt, nil
 		}
