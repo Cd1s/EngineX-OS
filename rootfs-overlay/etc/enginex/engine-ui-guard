@@ -255,7 +255,18 @@ quarantine() {
 # levels), a CUE that Engine chooses by itself and a new start of Engine reach only one, and from then on the light is the wrong way round on LINE. Engine's
 # own files ask the hardware how CUE stands and write the answer to a path that Engine does not have (5.4.0). The copies bound here take it over at the start,
 # ask again after every change, and press once where two answers in a row say something else than Engine; if that does not help twice, Engine takes over what
-# the hardware has. Both files or none; only what the official ones use.
+# the hardware has. Both files or none; only what the official ones use. And only from the files we know, by their SHA-256: a PRIME 4+ keeps the official system
+# of whatever version its owner put on it, and a file that is new around the places we change is left alone, with a line in the log.
+mixer_cue_known() { # board, Device or Assignments, sum
+    case " ${ENGINEX_MIXER_CUE_KNOWN:-} " in *" $3 "*) return 0 ;; esac # the tests' own files
+    case $1:$2:$3 in
+        JC11:Device:9570c54b8387095970fc1c93fe16a4faa732b3f1d36baed85e29396d07b3767d) ;; # 5.3.0, 5.4.0
+        JC11S:Device:fab244d16d7e22a5cfea32b1c2da6680f338a13cab6a1ad31d3d9131fcf6fe2c) ;; # the same two
+        JC11:Assignments:1f489d6653e4772bc79ad822a36bbe7080fb94868b6609ffe2a7efce10e702fb|\
+        JC11S:Assignments:1f489d6653e4772bc79ad822a36bbe7080fb94868b6609ffe2a7efce10e702fb) ;; # the same
+        *) return 1 ;;
+    esac
+}
 mixer_cue_files() {
     [ -r "${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}" ] || return 0
     cm_board_read
@@ -266,6 +277,14 @@ mixer_cue_files() {
     for f in $_mc_files; do
         [ -f "$f" ] || return 0
         ! mountpoint -q "$f" || umount "$f" || return 0
+    done
+    for f in $_mc_files; do
+        _mc_kind=${f##*_Mixer_}
+        _mc_sum=$(sha256sum < "$f" 2>/dev/null) || _mc_sum=
+        mixer_cue_known "$cm_board" "${_mc_kind%.qml}" "${_mc_sum%% *}" && continue
+        echo "engine-ui-guard: ${f##*/} is not the one we know: the CUE lights stay as they are officially" >&2
+        rm -f "$patched/${cm_board}"_Mixer_*.qml 2>/dev/null
+        return 0
     done
     mkdir -p "$patched" || return 0
     for f in $_mc_files; do

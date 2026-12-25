@@ -1398,7 +1398,8 @@ ok 'short writes preserve Planck state, and both state edits retry cleanly'
 cue_code=$TMP/jc11-code cue_dir=$TMP/assign-cue; printf 'JC11\0' > "$cue_code"; mkdir -p "$cue_dir/JC11"
 printf '    function sysExToIntList(x) {\n    }\n                Planck.getProperty("/Engine/Deck%%1/PFL".arg(j + 1)).translator.state = state\n' > "$cue_dir/JC11/JC11_Mixer_Device.qml"
 printf '                    Planck.getProperty("/Engine/Deck%%1/PFL".arg(index + 1)).translator.state = Boolean(value)\n    Component.onCompleted: {\n    }\n' > "$cue_dir/JC11/JC11_Mixer_Assignments.qml"
-cue_pre() { ENGINEX_PRODUCT_CODE_FILE=$cue_code ENGINEX_ASSIGNMENT_DIR=$cue_dir ENGINEX_ASSIGNMENT_PATCHED=$TMP/cue-patched ENGINEX_UI_DIR=$1 PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre; }
+cue_known=$(cat "$cue_dir/JC11/JC11_Mixer_Device.qml" | sha256sum | cut -d' ' -f1)" "$(cat "$cue_dir/JC11/JC11_Mixer_Assignments.qml" | sha256sum | cut -d' ' -f1)
+cue_pre() { ENGINEX_MIXER_CUE_KNOWN=$cue_known ENGINEX_PRODUCT_CODE_FILE=$cue_code ENGINEX_ASSIGNMENT_DIR=$cue_dir ENGINEX_ASSIGNMENT_PATCHED=$TMP/cue-patched ENGINEX_UI_DIR=$1 PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre; }
 mkdir -p "$TMP/ui-cue" "$TMP/ui-cue-safe"; : > "$TMP/ui-cue-safe/safe-mode"
 : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
 cue_pre "$TMP/ui-cue"
@@ -1407,7 +1408,12 @@ has 'scCueAnswer(cueInfo)' "$TMP/cue-patched/JC11_Mixer_Device.qml"
 : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
 cue_pre "$TMP/ui-cue-safe"
 lacks 'JC11_Mixer_' "$GUARD_LOG"
-ok '#506: the CUE lights of a PRIME 4: both mixer files are bound at a start, none in safe mode'
+printf '// a later official version\n' >> "$cue_dir/JC11/JC11_Mixer_Assignments.qml"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue" 2> "$TMP/cue.err"
+lacks 'JC11_Mixer_' "$GUARD_LOG"
+[[ $(grep -c 'is not the one we know' "$TMP/cue.err") == 1 ]] || fail '#506: a mixer file we do not know is left alone, and that is said once'
+ok '#506: the CUE lights of a PRIME 4: both mixer files are bound at a start, none in safe mode, none where one is not a file we know'
 
 unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK_STATE
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
