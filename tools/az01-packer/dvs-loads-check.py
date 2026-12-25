@@ -37,9 +37,10 @@ def run(ask):
     before, pid = words(), ask.engine()[0]
     if os.environ.get("SBX_PRELOAD"):
         ask.check("/tmp/first.so" in open("/proc/%d/maps" % pid).read(), "the heap guard is in the running Engine")
-    slip, speed = os.environ.get("SBX_SLIP") == "1", steady(1.04, 55 + 3 * ROUNDS)
+    slip = os.environ.get("SBX_SLIP") == "1"
+    busy = (7 if slip else 3) * ROUNDS; speed = steady(1.04, 55 + busy)  # s; with pads held a round takes twice as long
     if slip:
-        for t in range(6, 3 * ROUNDS, 4):
+        for t in range(6, busy, 4):
             speed[t * RATE:t * RATE + RATE // 2] = 0.0
     ask.record("serato_2a", [(20.0, speed)]); ask.start(); ask.at(3.0)
     ways = {
@@ -63,8 +64,9 @@ def run(ask):
         songs += s[0]; names += s[0] and s[2] != last; last = s[2]
     ask.say("     " + ", ".join("%s %d times" % x for x in done.items()) + "; a song on the deck after %d of them, another one after %d" % (songs, names))
     ask.check(names > ROUNDS // 3, "songs came and went")
+    ask.check(ask.heard() < busy + 10, "while the record turned: it is at %.0f s of %d" % (ask.heard(), 55 + busy))
     if slip:
-        ask.js('tr("%s/Track/SlipMode").state = false' % p); ask.at(3 * ROUNDS, 300)
+        ask.js('tr("%s/Track/SlipMode").state = false' % p); ask.at(busy, 600)
         ask.say("     a pad was held in %d rounds; after the song had gone something still went on underneath in %d of them" % (ROUNDS // 2, under))
     ask.js('tr("%s/Play").state = false' % p)  # Instant Double of a deck that plays leaves PLAY on
     put(d, "one"); ask.until(ready % (d, d) + ' && String(opt("%s/Track/FileName").string).indexOf("one") >= 0' % p, 30)
