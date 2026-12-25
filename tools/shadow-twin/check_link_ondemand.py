@@ -529,7 +529,7 @@ def wait_ui_pack_ready(
     *,
     sdir: Path | None = None,
     stall_timeout: float = 60.0,
-    max_wait: float = 180.0,
+    max_wait: float = float(os.environ.get("SHADOW_TWIN_UI_WAIT_S", "180")),  # drawn in software on a busy host: more
     poll_interval: float = 0.25,
     evj_fn=None,
     alive_fn=None,
