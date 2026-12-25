@@ -555,32 +555,52 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r6 的新内容", "t": "{v} r6 的新內容", "e": "New in {v} r6" },
+    "title": { "s": "{v} r7 的新内容", "t": "{v} r7 的新內容", "e": "New in {v} r7" },
     "items": [
       {
-        "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
-        "t": "**唱盤變速，音調不變**：用時間碼唱片控制碟軌時，Key Lock 現在也有效：推動唱盤的變速推桿，歌曲的音調保持不變。",
-        "e": "**Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable."
+        "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",
+        "t": "**唱盤也能用 SLIP 和 Loop Roll**：放手後，歌曲就在它本來該到的位置，和沒有唱片的碟軌一樣。",
+        "e": "**SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record."
       },
       {
-        "s": "**电脑给整个曲库制作 Stems**：把 U 盘插到电脑上，不需要碟机；或让网络里的所有电脑同时工作。",
-        "t": "**電腦為整個曲庫製作 Stems**：把隨身碟插到電腦上，不需要播放機；或讓網路裡的所有電腦同時工作。",
-        "e": "**Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time."
+        "s": "**存储卡和 U 盘可以干净地拔出**：碟轨上有带 Stems 的歌曲时也能弹出；关机后 Windows 不再提示修复存储卡。",
+        "t": "**記憶卡和隨身碟可以乾淨地拔出**：碟軌上有帶 Stems 的歌曲時也能退出；關機後 Windows 不再提示修復記憶卡。",
+        "e": "**Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card."
       },
       {
-        "s": "**自定义打击垫模式**：每个打击垫都有自己的功能，例如 Cue、循环、Roll、跳拍或某个分轨，在手机上设置。",
-        "t": "**自訂打擊墊模式**：每個打擊墊都有自己的功能，例如 Cue、循環、Roll、跳拍或某個分軌，在手機上設定。",
-        "e": "**A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone."
+        "s": "**网页控制台记得你的手机**：保持登录，可以用自己的 PIN 打开，还能把碟机的设置存成手机上的一个文件。",
+        "t": "**網頁主控台記得你的手機**：保持登入，可以用自己的 PIN 開啟，還能把播放機的設定存成手機上的一個檔案。",
+        "e": "**The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone."
       },
       {
-        "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
-        "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
-        "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
+        "s": "**PRIME 4 G2 与 SYSTEM ONE：麦克风 Echo 跟拍**：按主导碟轨的 1/4、1/2、3/4 或 1 拍重复。",
+        "t": "**PRIME 4 G2 與 SYSTEM ONE：麥克風 Echo 跟拍**：按主導碟軌的 1/4、1/2、3/4 或 1 拍重複。",
+        "e": "**PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads."
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2 至 r5 的新内容", "t": "{v}、r2 至 r5 的新內容", "e": "New in {v} and r2 to r5" },
+      "title": { "s": "{v}、r2 至 r6 的新内容", "t": "{v}、r2 至 r6 的新內容", "e": "New in {v} and r2 to r6" },
       "items": [
+        {
+          "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
+          "t": "**唱盤變速，音調不變**：用時間碼唱片控制碟軌時，Key Lock 現在也有效：推動唱盤的變速推桿，歌曲的音調保持不變。",
+          "e": "**Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable."
+        },
+        {
+          "s": "**电脑给整个曲库制作 Stems**：把 U 盘插到电脑上，不需要碟机；或让网络里的所有电脑同时工作。",
+          "t": "**電腦為整個曲庫製作 Stems**：把隨身碟插到電腦上，不需要播放機；或讓網路裡的所有電腦同時工作。",
+          "e": "**Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time."
+        },
+        {
+          "s": "**自定义打击垫模式**：每个打击垫都有自己的功能，例如 Cue、循环、Roll、跳拍或某个分轨，在手机上设置。",
+          "t": "**自訂打擊墊模式**：每個打擊墊都有自己的功能，例如 Cue、循環、Roll、跳拍或某個分軌，在手機上設定。",
+          "e": "**A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone."
+        },
+        {
+          "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
+          "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
+          "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
+        },
         {
           "s": "**大文件夹几秒打开**：卡上文件夹很多时，开机后第一次打开大文件夹可能要近两分钟。现在插入磁盘时就会提前读好。",
           "t": "**大資料夾幾秒開啟**：卡上資料夾很多時，開機後第一次開啟大資料夾可能要近兩分鐘。現在插入磁碟時就會提前讀好。",
@@ -600,26 +620,6 @@ window.ENGINEX_INTRO = {
           "s": "**电脑分轨更可靠**：短歌曲的 Stems 完整了，电脑工作时不会睡眠；电脑不在时，列表会等它回来。",
           "t": "**電腦分軌更可靠**：短歌曲的 Stems 完整了，電腦工作時不會睡眠；電腦不在時，清單會等它回來。",
           "e": "**Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away."
-        },
-        {
-          "s": "**连按两次 LOAD，不开 SYNC 也是同一个声音**：两个碟轨从同一个采样开始。官方软件中，第二个碟轨会晚一个采样，两轨叠加时高音变薄。",
-          "t": "**連按兩次 LOAD，不開 SYNC 也是同一個聲音**：兩個碟軌從同一個取樣開始。官方軟體中，第二個碟軌會晚一個取樣，兩軌疊加時高音變薄。",
-          "e": "**LOAD pressed twice: one sound, without SYNC too**: both decks play the very same sample. In the official software the second deck is one sample behind, and the highs of the two together are thinner."
-        },
-        {
-          "s": "**EQ 旋钮上的 Stems 更顺手**：选择 **只留这一轨** 时，第二个分轨随旋钮逐渐回来；带 Stems 的新歌不再沿用上一首歌的 EQ。",
-          "t": "**EQ 旋鈕上的 Stems 更順手**：選擇 **只留這一軌** 時，第二個分軌隨旋鈕逐漸回來；帶 Stems 的新歌不再沿用上一首歌的 EQ。",
-          "e": "**Stems on the EQ knobs, smoother**: with **Only this part** a second part comes back by how far you turn its knob, and a song with Stems no longer keeps the EQ of the song before it."
-        },
-        {
-          "s": "**PRIME GO 自动接歌**：Loris Linic 的社区 Mod `Automix DJ`，在 Mod 社区可以下载。",
-          "t": "**PRIME GO 自動接歌**：Loris Linic 的社群 Mod `Automix DJ`，在 Mod 社群可以下載。",
-          "e": "**Automix on the PRIME GO**: `Automix DJ`, a community Mod by Loris Linic, is in the Mod Hub."
-        },
-        {
-          "s": "**同一首歌放在两个同步的碟轨上，不再像开了 Flanger**：两个碟轨现在在同一时刻发出完全相同的声音，Key Lock 开或关都一样。",
-          "t": "**同一首歌放在兩個同步的碟軌上，不再像開了 Flanger**：兩個碟軌現在在同一時刻發出完全相同的聲音，Key Lock 開或關都一樣。",
-          "e": "**The same song on two synced decks no longer sounds like a flanger**: both decks now make the same sound at the same moment, with Key Lock on and off."
         }
       ]
     },
