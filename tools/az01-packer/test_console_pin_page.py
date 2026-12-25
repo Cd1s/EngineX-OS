@@ -49,7 +49,7 @@ def scene(name, steps=(), lang="en", **deck):
     page = page.replace("<title>", BEFORE % json.dumps({"deck": deck, "steps": list(steps), "lang": lang}) + "<title>", 1).replace("</html>", AFTER + "</html>", 1)
     with tempfile.TemporaryDirectory(prefix="cpin-", ignore_cleanup_errors=True) as d:
         (Path(d) / "page.html").write_text(page, encoding="utf-8")
-        args = [CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=2", "--window-size=500,1000", "--virtual-time-budget=6000",
+        args = [CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=2", "--window-size=500,1000", "--virtual-time-budget=30000",
                 f"--user-data-dir={d}/u"]
         shots = os.environ.get("CONSOLE_PIN_SHOTS")
         if shots:

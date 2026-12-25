@@ -98,8 +98,12 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 // PRIME 4). So does 48 kHz Direct (#464): 5.4.0.4 refuses the whole copy over a value it does not know, and nobody should
 // get an output mode that no real unit has run without choosing it. The deck's own undo keeps using copyUIExport.
 func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
+	return copyUIForBoard(v, imagePrefix(deviceCompatible()))
+}
+
+// copyUIForBoard is that for the settings of a unit of the model board.
+func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	all := copyUIExport(v)
-	board := imagePrefix(deviceCompatible())
 	for key := range all {
 		if board != "" && !copyUISupported(key, board) { // a model that cannot be told sends all
 			delete(all, key)

@@ -504,6 +504,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /peer/servers/{kind}/{id}/search", s.handlePeerServerSearch)
 	s.mux.HandleFunc("GET /peer/servers/{kind}/{id}/track", s.handlePeerServerTrack)
 	s.mux.HandleFunc("GET /api/console-qr", s.consoleQR)
+	s.mux.HandleFunc("GET /api/settings-file", s.settingsFileGet)
+	s.mux.HandleFunc("POST /api/settings-file", s.settingsFilePost)
 	s.mux.HandleFunc("GET /api/signin", s.handleSignIn)
 	s.mux.HandleFunc("POST /api/signin", s.handleSignIn)
 	s.mux.HandleFunc("POST /api/sessions", s.createSession)
