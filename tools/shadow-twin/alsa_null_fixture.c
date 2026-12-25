@@ -322,6 +322,31 @@ static void pace_stream(int stream, snd_pcm_uframes_t frames) {
     }
 }
 
+/* SBX_MIC=<file>: what somebody says into the first input channel (S32_LE, one channel). It begins with the block after the file appears, and the file is
+ * called <file>.said when it has been heard to its end; then the next one can come. */
+static void microphone(snd_pcm_t *pcm, int32_t *buf, snd_pcm_uframes_t frames, size_t frame_bytes) {
+    static const char *path;
+    static char said[512];
+    static int fd = -1, asked;
+    if (!asked) asked = 1, path = getenv("SBX_MIC");
+    if (!path || !*path || pcm == usb_pcm[1] || frame_bytes < 4) return;
+    if (fd < 0 && (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return;
+    int32_t block[1024];
+    const size_t step = frame_bytes / 4;
+    for (snd_pcm_uframes_t at = 0; at < frames;) {
+        const size_t want = frames - at < 1024 ? frames - at : 1024;
+        const ssize_t n = read(fd, block, want * 4) / 4;
+        for (ssize_t i = 0; i < n; i++) buf[(at + (size_t)i) * step] = block[i];
+        if (n < (ssize_t)want) {
+            close(fd);
+            fd = -1;
+            if (snprintf(said, sizeof said, "%s.said", path) < (int)sizeof said) (void)rename(path, said);
+            return;
+        }
+        at += want;
+    }
+}
+
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t frames) {
     static snd_pcm_sframes_t (*real_readi)(snd_pcm_t *, void *, snd_pcm_uframes_t);
     static unsigned long n;
@@ -336,7 +361,10 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
      * last, headphones included, and Engine put it on Main (2026-12-24: the cue seemed to reach the audience). Nobody speaks here: silence. */
     static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
     if (!to_bytes) to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
-    if (got > 0 && buf && to_bytes) memset(buf, 0, (size_t)to_bytes(pcm, got));
+    if (got > 0 && buf && to_bytes) {
+        memset(buf, 0, (size_t)to_bytes(pcm, got));
+        microphone(pcm, buf, (snd_pcm_uframes_t)got, (size_t)to_bytes(pcm, 1));
+    }
     return got;
 }
 
