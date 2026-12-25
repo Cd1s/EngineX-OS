@@ -124,7 +124,8 @@ func newCDJStreams(s *Server) *cdjStreams {
 
 func (c *cdjStreams) close() { c.wg.Wait() }
 
-// idOf is a song's track id: the same after a restart, unlike a number handed out in turn, because a CDJ remembers songs by it.
+// idOf is a song's track id, or a list's: the same after a restart and whatever else comes and goes, unlike a number handed out in turn. A
+// CDJ remembers songs by it, and asks for the list on its screen by it again when it scrolls.
 // Caller holds c.mu.
 func (c *cdjStreams) idOf(key string) uint32 {
 	if id := c.ids[key]; id != 0 {
@@ -155,25 +156,17 @@ func (c *cdjStreams) stampOf() string {
 	return fmt.Sprintf("%x", h.Sum64())
 }
 
-// Library is the songs and lists. It never waits for anything but the first look.
+// Library is the songs and lists as they were a moment ago. It never waits: the exporter asks while it holds up its packets.
 func (c *cdjStreams) Library() *rekordbox.Library {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now := time.Now(); !c.looking && now.Sub(c.looked) >= cdjLookEvery && c.ctx.Err() == nil {
 		c.looked, c.looking = now, true
-		first := c.lib == nil && c.stamp == ""
 		c.wg.Add(1)
-		done := make(chan struct{})
 		go func() {
 			defer c.wg.Done()
-			defer close(done)
 			c.look()
 		}()
-		if first {
-			c.mu.Unlock()
-			<-done
-			c.mu.Lock()
-		}
 	}
 	return c.lib
 }
@@ -202,13 +195,12 @@ func (c *cdjStreams) look() {
 		mod time.Time
 	}
 	var all []row
-	next := uint32(0)
-	list := func(parent uint32, name string, folder bool, tracks []uint32) uint32 {
-		next++
-		lib.Playlists = append(lib.Playlists, rekordbox.Playlist{ID: next, ParentID: parent, SortOrder: next, Name: name, Folder: folder, Tracks: tracks})
-		return next
+	list := func(key string, parent uint32, name string, folder bool, tracks []uint32) uint32 {
+		id := c.idOf("list " + key)
+		lib.Playlists = append(lib.Playlists, rekordbox.Playlist{ID: id, ParentID: parent, SortOrder: uint32(len(lib.Playlists) + 1), Name: name, Folder: folder, Tracks: tracks})
+		return id
 	}
-	everything := list(0, "All songs on this unit", false, nil)
+	everything := list("all", 0, "All songs on this unit", false, nil)
 	for _, svc := range offlineServiceDefs {
 		var here []uint32
 		for _, tv := range snap.ByService[svc.ID] {
@@ -270,13 +262,13 @@ func (c *cdjStreams) look() {
 				continue
 			}
 			if folder == 0 {
-				folder = list(0, svc.Name, true, nil)
-				list(folder, "All on this unit", false, here)
+				folder = list("folder "+svc.ID, 0, svc.Name, true, nil)
+				list("here "+svc.ID, folder, "All on this unit", false, here)
 			}
-			list(folder, cmp.Or(names[pl.ID], pl.Name, pl.ID), false, tracks)
+			list(offlinePlaylistKey(pl.Service, pl.ID), folder, cmp.Or(names[pl.ID], pl.Name, pl.ID), false, tracks)
 		}
 		if folder == 0 {
-			list(0, svc.Name, false, here)
+			list("here "+svc.ID, 0, svc.Name, false, here)
 		}
 	}
 	slices.SortStableFunc(all, func(a, b row) int { return b.mod.Compare(a.mod) }) // what came last is at the top

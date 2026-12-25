@@ -7,6 +7,7 @@ software sits behind a network cable of its own (a veth pair and a network names
     SBX_CLICKS=/tmp/clicks SBX_ASK=tools/az01-packer/link-beat-check.py enginex-run exclusive -- bash tools/az01-packer/dvs-sandbox.sh <work dir> serato_cd
 
 LINK_SONGS=128,90,150: the tempos. LINK_LONG=<seconds>: how long the first one plays on by itself.
+LINK_SETTINGS=four_deck_waveform=1,four_deck_role=13: more lines for settings.conf, here a player with the four-deck layout (SBX_BOARD=JP13).
 With --cdj it is that player (it is started by the check).
 """
 import json
@@ -193,7 +194,11 @@ def run(ask):
         return ask.check(False, what)
 
     with open(ask.conf + ".new", "w") as f:
-        f.write("lang=en\nprolink_share=1\n")
+        f.write("lang=en\nprolink_share=1\n" + os.environ.get("LINK_SETTINGS", "").replace(",", "\n") + "\n")
+    role = [v.split("=")[1] for v in os.environ.get("LINK_SETTINGS", "").split(",") if v.startswith("four_deck_role=")]
+    if role:  # what engine-ui-guard writes when it gives a player its decks
+        os.makedirs(ask.root + "/run/enginex-assignments", exist_ok=True)
+        open(ask.root + "/run/enginex-assignments/role", "w").write(role[0] + "\n")
     os.rename(ask.conf + ".new", ask.conf)
     songs = [float(v) for v in os.environ.get("LINK_SONGS", "128,90,150").split(",")]
     for d, bpm in enumerate(songs, 1):

@@ -170,11 +170,22 @@ func TestCDJListsTheStreamingSongsOfTheUnit(t *testing.T) {
 		t.Fatal(n, err, a.Size())
 	}
 	a.(*cdjFile).Close()
+	ids := func(lib *rekordbox.Library) map[string]uint32 {
+		out := map[string]uint32{}
+		for _, p := range lib.Playlists {
+			out[p.Name] = p.ID
+		}
+		return out
+	}
+	before := ids(lib)
 	if err := os.Remove(filepath.Join(stream, "netease-5.wav")); err != nil {
 		t.Fatal(err)
 	}
 	if lib = b.library(); len(lib.Tracks) != 1 || lib.Tracks[0].ID != low.ID {
 		t.Fatalf("a song that is gone stays in the list: %+v", lib.Tracks)
+	}
+	if now := ids(lib); now["Friday"] != before["Friday"] || now["SoundCloud"] != before["SoundCloud"] || now["Friday"] == 0 {
+		t.Fatalf("the CDJ has a list open and gets another one when it scrolls: %v, before %v", now, before)
 	}
 	// After a restart the song has the same number: a CDJ remembers songs by it.
 	other := newCDJBench(t, state, stream)
