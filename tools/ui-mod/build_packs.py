@@ -7573,10 +7573,15 @@ SERVICES_MAIN = """
 	property var scSortWant: ({})
 	property var scSortXhr: null
 	property var scSortCollection: null
+	// #579: the choice that orders the streamed lists, as GET /v1/enginex/ui says it and as the DJ makes it here.
+	property string scStreamSortRole: ""
+	property string scStreamSortOrder: "asc"
 	function scQueueSortSave(role, order, reload, collection) {
 		const want = scSortWant
 		if (role) want.streamSortRole = role === "playOrder" ? "default" : role
 		if (order) want.streamSortOrder = order === "desc" ? "desc" : "asc"
+		if (role && typeof scStreamSortRole !== "undefined") scStreamSortRole = want.streamSortRole
+		if (order && typeof scStreamSortOrder !== "undefined") scStreamSortOrder = want.streamSortOrder
 		if (reload) {
 			scSortReload = true
 			if (collection) scSortCollection = collection
@@ -7639,6 +7644,50 @@ SERVICES_MAIN = """
 		// Engine asks for the list itself when it is told to sort, and the save may be answered before that list is here.
 		if (ctrl.isTrackListUpdating) scSortAgain.wait(cc)
 		else ctrl.refreshStreamingTracklist()
+	}
+	// #579: what the sort menu and the column beside a title need of the linked player's list on show: whether it has a play order
+	// and years, and the values of the rows on screen ("column:id" -> text; scRbxValuesRev moves when they do).
+	property var scRbxList: ({playOrder: false, year: false})
+	property var scRbxValues: ({})
+	property int scRbxValuesRev: 0
+	property var scRbxWanted: ({})
+	property string scRbxColumn: ""
+	property var scRbxXhr: null
+	function scRbxAsk(column, id) {
+		if (column) {
+			if (column !== scRbxColumn) scRbxWanted = ({})
+			scRbxColumn = column
+			scRbxWanted[id] = true
+		}
+		Qt.callLater(scRbxFetch)
+	}
+	function scRbxFetch() {
+		if (scRbxXhr) return // its answer asks for what was wanted meanwhile
+		const column = scRbxColumn
+		const ids = Object.keys(scRbxWanted).slice(0, 200)
+		for (const id of ids) delete scRbxWanted[id]
+		const x = new XMLHttpRequest()
+		scRbxXhr = x
+		x.open("GET", "http://127.0.0.1:8080/v1/enginex/rekordbox/list?column=" + encodeURIComponent(column) + "&ids=" + ids.join(","), true)
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			scRbxXhr = null
+			if (x.status === 200) scRbxReply(column, x.responseText)
+			if (Object.keys(scRbxWanted).length) Qt.callLater(scRbxFetch)
+		}
+		x.send()
+	}
+	function scRbxReply(column, body) {
+		let v = null
+		try { v = JSON.parse(body) } catch (e) { return }
+		if (!!v.playOrder !== scRbxList.playOrder || !!v.year !== scRbxList.year) scRbxList = {playOrder: !!v.playOrder, year: !!v.year}
+		let changed = false
+		for (const id in v.values) {
+			if (scRbxValues[column + ":" + id] === v.values[id]) continue
+			scRbxValues[column + ":" + id] = v.values[id]
+			changed = true
+		}
+		if (changed) scRbxValuesRev++
 	}
 	Timer {
 		id: scSortAgain
@@ -9367,6 +9416,11 @@ SERVICES_MAIN = """
 		scTidalSynthetic = !!v.tidalSynthetic
 		if (v.scope !== undefined) scScope = v.scope
 		scRekordboxName = v.rekordboxName || ""
+		// #579: not while a choice made here is on its way to the gateway: this answer may be from before it.
+		if (v.streamSortRole !== undefined && typeof scStreamSortRole !== "undefined" && typeof scSortWant !== "undefined" && !Object.keys(scSortWant).length) {
+			scStreamSortRole = v.streamSortRole
+			scStreamSortOrder = v.streamSortOrder === "desc" ? "desc" : "asc"
+		}
 		scWebdavOn = !!v.webdavOn
 		scNasOn = !!v.nasOn
 		if (JSON.stringify(v.webdav || []) !== JSON.stringify(scWebdav)) scWebdav = v.webdav || []
@@ -19967,6 +20021,9 @@ def edits(dev: bool):
                     "            const scCtrl = Planck.librarianController && Planck.librarianController.streamingInterfaceController\n"
                     '            const scProv = String((scCtrl && scCtrl.selectedProviderDisplayName) || "")\n'
                     '            if (isStreamingProviderWithSort && (scProv === "Engine Remote Library" || scProv === "EngineRemoteLibrary")) return showPlayOrderRole ? ["song", "bpm", "artist", "key", "rating", "length", "dateImported", "playOrder"] : ["song", "bpm", "artist", "key", "rating", "length", "dateImported"]\n'
+                    # #579: a linked player's list has what a stick in the unit has. Its year only where the library says it (a player's medium,
+                    # not rekordbox on a computer), Play Order only for a playlist: root.scRbxList is the gateway's word on the list shown.
+                    '            if (isStreamingProviderWithSort && typeof root !== "undefined" && root && root.scScope === "rekordbox") return ["song", "bpm", "artist", "key", "rating", "length"].concat(root.scRbxList.year ? ["year"] : [], ["dateImported", "genre", "comment"], root.scRbxList.playOrder ? ["playOrder"] : [])\n'
                     '            if (isStreamingProviderWithSort) return showPlayOrderRole ? ["song", "bpm", "artist", "key", "rating", "length", "playOrder"] : ["song", "bpm", "artist", "key", "rating", "length"]\n'
                     "            var result = [\n",
                 )
@@ -19985,10 +20042,26 @@ def edits(dev: bool):
                 "            dialog.sortRole = sortRole\n"
                 "        }\n"
                 "        responsiveBrowseView.sortRole = sortRole\n"
-                "        scPostSortSettings()\n"
                 "    }\n"
-                "    onSortOrderChanged: {\n"
-                "        scPostSortSettings()\n"
+                # #579: a streamed list is ordered by EngineX's setting. Its controller says "bpm" whatever was chosen, and a list of the
+                # unit's own drive that was open before leaves its role behind: the menu marked the wrong entry after a restart, and
+                # "bpm" was saved over the DJ's choice on the way to a drive (sortRole is bound to the controller, so another list on show
+                # changes it). So the menu, the arrow and the column take the setting, and only a sort is saved: an entry, the arrow, or
+                # Engine saying that it sorted (below) - never the value of a property.
+                "    readonly property string scSavedSort: typeof root !== \"undefined\" && root && root.scStreamSortRole ? root.scStreamSortRole + \" \" + root.scStreamSortOrder : \"\"\n"
+                "    onScSavedSortChanged: scTakeSavedSort()\n"
+                "    onScSortReadyChanged: scTakeSavedSort()\n"
+                "    onMenuRolesChanged: Qt.callLater(scTakeSavedSort)\n"
+                # True for a streamed list: Engine's own value of it is not taken then.
+                "    function scTakeSavedSort() {\n"
+                "        if (!collectionController || !collectionController.isCurrentCollectionStreaming) return false\n"
+                "        if (typeof root === \"undefined\" || !root || !root.scStreamSortRole) return true\n"
+                "        var role = root.scStreamSortRole === \"default\" ? \"playOrder\" : root.scStreamSortRole\n"
+                # A choice this list does not offer shows as the list's own order, and stays the choice of the lists that have it.
+                "        if (menuRoles.indexOf(role) < 0) role = \"playOrder\"\n"
+                "        sortRole = role\n"
+                "        sortOrder = root.scStreamSortOrder === \"desc\" ? Qt.DescendingOrder : Qt.AscendingOrder\n"
+                "        return true\n"
                 "    }\n"
                 # #438: this menu only queues its choice. The save is root's (scQueueSortSave in the services main), which
                 # merges what is queued in one turn of the event loop, so the role and the order that Engine's own handlers
@@ -19999,9 +20072,24 @@ def edits(dev: bool):
                 "    function scQueueSortChoice(reload) {\n"
                 "        if (!scSortReady || !isStreamingProviderWithSort) return\n"
                 '        if (typeof root === "undefined" || !root || typeof root.scQueueSortSave !== "function") return\n'
-                '        root.scQueueSortSave(sortRole, sortOrder === Qt.DescendingOrder ? "desc" : "asc", reload, collectionController)\n'
+                # Only an entry this list offers is a choice (the arrow of a list without it changes the order alone).
+                '        root.scQueueSortSave(typeof menuRoles === "undefined" || menuRoles.indexOf(sortRole) >= 0 ? sortRole : "", sortOrder === Qt.DescendingOrder ? "desc" : "asc", reload, collectionController)\n'
                 "    }\n",
             ),
+            # #579: of a streamed list, the saved choice, not the controller's.
+            ("    onIsHistoryListChanged: {\n", "    onIsHistoryListChanged: {\n        if (scTakeSavedSort()) return\n"),
+            ("    onIsFolderChanged: {\n", "    onIsFolderChanged: {\n        if (scTakeSavedSort()) return\n"),
+            ("    onIsStemsListChanged: {\n", "    onIsStemsListChanged: {\n        if (scTakeSavedSort()) return\n"),
+            # (Once more afterwards: the property's binding to the controller may be read after this handler.)
+            ("    onCollectionControllerChanged: {\n", "    onCollectionControllerChanged: {\n        if (scTakeSavedSort()) { Qt.callLater(scTakeSavedSort); return }\n"),
+            ("                sortRow.sortRole = role\n                sortRow.sortOrder = sortOrder\n",
+             "                sortRow.sortRole = role\n                sortRow.sortOrder = sortOrder\n"
+             "                if (collectionController.isCurrentCollectionStreaming) sortRow.scPostSortSettings()\n"),
+            ("    function showMenu() {\n",
+             "    function showMenu() {\n"
+             "        scTakeSavedSort()\n"
+             "        if (typeof root !== \"undefined\" && root && root.scScope === \"rekordbox\") root.scRbxAsk(\"\", \"\")\n"),
+            ("        dialog.roles = menuRoles\n", "        dialog.roles = Qt.binding(function() { return sortRow.menuRoles })\n"),
             (
                 "        dialog.collectionController = sortRow.collectionController\n",
                 "        dialog.collectionController = sortRow.collectionController\n"
@@ -20046,7 +20134,21 @@ def edits(dev: bool):
         # comment (rolesToShow), in Rating's place. With the switch on it shows for every sort: the sort field for
         # those four (stock), else Genre, on a row that has one (a row without keeps its Rating). BPM and Key always
         # show in stock, so they stay as they are; Prepare, file lists and downloading or rendering rows stay stock.
-        v + "BrowseView/Components/Components/SortRole.qml": [("import QtQuick 2.0\n", "import QtQuick 2.15\n"), (  # TextMetrics came with 2.4
+        v + "BrowseView/Components/Components/SortRole.qml": [("import QtQuick 2.0\n", "import QtQuick 2.15\n"), (
+            # #579: a row of a linked player's list carries no date, genre, comment or year: the column asks the gateway, for the rows
+            # that are there (root.scRbxAsk puts one turn's rows in one request).
+            "    readonly property string displayData: {\n        switch (role) {\n",
+            "    readonly property string scRbxId: {\n"
+            "        const m = typeof root !== \"undefined\" && root && root.scScope === \"rekordbox\" && trackList.isStreamingCollection\n"
+            "            ? /^streaming:\\/\\/TIDAL\\/Track\\/(\\d+)$/.exec(String(row.modelData.uri || \"\")) : null\n"
+            "        return m ? m[1] : \"\"\n"
+            "    }\n"
+            "    readonly property string scRbxWant: scRbxId && rolesToShow.indexOf(role) >= 0 ? role + \":\" + scRbxId : \"\"\n"
+            "    onScRbxWantChanged: if (scRbxWant) root.scRbxAsk(role, scRbxId)\n"
+            "    Component.onCompleted: if (scRbxWant) root.scRbxAsk(role, scRbxId)\n"
+            "    readonly property string scRbxText: scRbxWant && root.scRbxValuesRev >= 0 ? root.scRbxValues[scRbxWant] || \"\" : \"\"\n"
+            "    readonly property string displayData: {\n        if (scRbxWant) {\n            scRbxText\n        } else switch (role) {\n",
+        ), (  # TextMetrics came with 2.4
             '            default:\n                ""\n                break\n',
             '            default:\n                root.scDualColumn && !trackList.isFileSystemList ? row.modelData.genre || "" : ""\n'
             '                break\n',
