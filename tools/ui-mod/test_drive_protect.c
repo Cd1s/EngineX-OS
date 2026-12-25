@@ -439,7 +439,7 @@ static void test_eject_lets_go_of_the_stems(void) {
     assert(took >= 350 && took < 2000);
     assert(hook_eject_blocker(NULL, drive) == 1 && !st.released);
 
-    /* No deck has a song of the drive any more; one was being listened to in the list meanwhile (the official software does not let go of that). */
+    /* No deck has a song of the drive; one is being listened to in the list (the official software does not let go of that). */
     static const char16_t card[] = u"" SC_DP_TEST_ROOT "/media/CARD";
     static char job3[0x200];
     struct oa_string at = {NULL, (const uint16_t *)card, (ssize_t)(sizeof card / 2 - 1)};

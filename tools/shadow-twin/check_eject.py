@@ -735,7 +735,10 @@ class Eject(Bench):
                 print("UP", flush=True)
                 return 0
         elif self.args.restart:
-            self.tell("pull")
+            try:
+                self.tell("pull")
+            except subprocess.CalledProcessError:  # the drive service went with a run that was cut off
+                self.in_ns("umount", "-l", str(twin.WORK / SIDE / "root/media" / VOLUME), check=False)
             time.sleep(1)
             self.stop()
             subprocess.run(["pkill", "-f", f"[-]-drive-service {twin.WORK}/{SIDE}/root "], check=False)

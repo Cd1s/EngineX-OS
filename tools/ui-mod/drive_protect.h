@@ -34,10 +34,9 @@
  *      of their own: one that stayed open refused all 30 unmounts, "Failed to eject", until the deck
  *      was unloaded (discussion 554). A Stems copy that is still on its way is waited for, not longer
  *      than SC_DP_STEMS_WAIT_MS; then the deck unloads as in stock.
- *      The same for a song that is being listened to in the list while others are on the decks: it stays
- *      open after the decks were unloaded, in the official software too, and every unmount was refused
- *      (with empty decks Engine lets go of it by itself). A copy that is not complete yet is let go of
- *      as soon as it is (hook_eject_let_go), while Engine still tries.
+ *      The same for a song that is being listened to in the list, with empty decks too: while the preview
+ *      runs its file stays open, in the official software as well, and every unmount was refused. A copy
+ *      that is not complete yet is let go of as soon as it is (hook_eject_let_go), while Engine still tries.
  *
  * Off (drive_protect=0, hook feature drive-protect off, a build without the three sites, or any
  * site's code not as expected): every path above is stock. Nothing here runs on the audio thread.
