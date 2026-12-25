@@ -125,6 +125,23 @@ func TestAnOldTunnelProgramIsFetchedAnew(t *testing.T) {
 	os.Chtimes(path, old, old)
 	there = false
 	get("program 2", 3) // nobody answers: the old one may still do
+
+	there = true
+	if runtime.GOOS == "windows" {
+		return
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	os.WriteFile(other, []byte("something else"), 0o755)
+	os.Remove(path)
+	if err := os.Symlink(other, path); err != nil {
+		t.Fatal(err)
+	}
+	get("program 4", 4) // a link is replaced, and what it led to stays
+	if b, _ := os.ReadFile(other); string(b) != "something else" {
+		t.Fatalf("%q", b)
+	}
+	os.Chmod(path, 0o644)
+	get("program 5", 5)
 }
 
 func TestThePasswordStaysTheSame(t *testing.T) {

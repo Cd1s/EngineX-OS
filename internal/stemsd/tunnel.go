@@ -60,8 +60,8 @@ func tunnelProgram(ctx context.Context, dir string, log io.Writer) (string, erro
 		name += ".exe"
 	}
 	path := filepath.Join(dir, "bin", name)
-	st, err := os.Stat(path)
-	there := err == nil && st.Mode().IsRegular() && st.Size() > 0
+	st, err := os.Lstat(path) // a link leads to a program that nobody fetched
+	there := err == nil && st.Mode().IsRegular() && st.Size() > 0 && (runtime.GOOS == "windows" || st.Mode().Perm()&0o100 != 0)
 	if there && time.Since(st.ModTime()) < tunnelOld {
 		return path, nil
 	}
@@ -118,6 +118,9 @@ func fetchTunnel(ctx context.Context, asset, path string) error {
 	defer os.Remove(f.Name())
 	const most = 256 << 20
 	n, err := io.Copy(f, io.LimitReader(in, most+1))
+	if err == nil {
+		err = f.Sync() // the name comes when all of it is on the disk
+	}
 	if e := f.Close(); err == nil {
 		err = e
 	}
