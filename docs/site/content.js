@@ -1227,7 +1227,7 @@
           "Everything feels like stock Engine OS, with quick toggles in Control Center and live switching between English, Simplified Chinese, Traditional Chinese, and Spanish."
         ) },
         { k: "shots", items: [
-          { name: "08-control-center.png", cap: L("下拉控制中心：波形样式、智能同步、量化与蓝牙", "下拉控制中心：波形樣式、智慧同步、量化與藍牙", "Control Center: Waveform Style, Smart Sync, Quantize") },
+          { name: "08-control-center.png", cap: L("下拉控制中心：连续播放旁的自动混音、波形样式与智能同步", "下拉控制中心：連續播放旁的自動混音、波形樣式與智慧同步", "Control Center: Auto Mix beside Continue, Waveform Style, Smart Sync") },
           { name: "06b-preferences-device.png", cap: L("设置 → 设备：语言切换、打击垫亮度与复制设置", "設定 → 裝置：語言切換、打擊墊亮度與複製設定", "Settings → Device: Language, Pad Brightness & Copy Settings") },
         ] },
         { k: "h", id: "cues", x: L("Cue、Loop 与 Sync 操控", "Cue、Loop 與 Sync 操控", "Cues, Loops & Sync") },
@@ -1249,6 +1249,9 @@
           L("**平滑回到原速**：在 `配置 → 播放` 打开 `平滑回到原速`，然后按住屏幕上方碟轨的速度百分比约 1 秒：Sync 关闭，速度按 `回速速率（每小节 BPM）`（0.5 / 1 / 2 / 5）平滑回到 0 %，期间数值闪烁。再点一下即停止，移动变速推子则由推子接管。",
             "**平滑回到原速**：在 `設定檔 → 播放` 開啟 `平滑回到原速`，然後按住螢幕上方碟軌的速度百分比約 1 秒：Sync 關閉，速度按 `回速速率（每小節 BPM）`（0.5 / 1 / 2 / 5）平滑回到 0 %，期間數值閃爍。再點一下即停止，移動變速推桿則由推桿接管。",
             "**Glide to Original Tempo**: switch it on under `Profile → Playback`, then hold the pitch % in the deck header for about a second: Sync turns off, and the tempo glides back to 0 % at the `Glide Rate (BPM per bar)` (0.5 / 1 / 2 / 5) while the value blinks. Tap again to stop; the pitch fader takes over when you move it."),
+        ] },
+        { k: "shots", items: [
+          { name: "44-profile-auto-mix.png", cap: L("配置 → 播放：自动混音与平滑回到原速", "設定檔 → 播放：自動混音與平滑回到原速", "Profile → Playback: Auto Mix and Glide to Original Tempo") },
         ] },
         { k: "shots", items: [
           { name: "24-profile-cues-loops.png", cap: L("配置 → Cue / Loop 设置", "設定檔 → Cue / Loop 設定", "Profile → Cues / Loops settings") },
