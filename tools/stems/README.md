@@ -11,10 +11,12 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
      - MLX HTDemucs: `./stems/run-home-worker.sh --engine mlx`
      - Automatic selection: `./stems/run-home-worker.sh --engine auto`
    - **Linux**: `./stems/run-home-worker.sh`
-   - **Windows (PowerShell)**: `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`
+   - **Windows**: double-click `stems\run-home-worker.bat` (or run `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1` in PowerShell)
    - *(Optional lightweight spectral mode without PyTorch)*: pass `hpss` at the end of the command. It is basic quality, not a neural network. Decks on EngineX OS 5.3.0.5 or later do not use it: their own separator scored higher in our tests, so they separate the track themselves and say so on the Stems status line.
 3. A GPU is recommended for `htdemucs` (NVIDIA CUDA or Apple Silicon); without one it runs on the CPU and takes longer. `--engine mlx` requires Apple Silicon macOS and the `demucs-mlx` and `mlx` packages.
 4. While it makes Stems the computer does not go to sleep by itself; the screen may go dark. A closed lid, an empty battery and your own *Sleep* still stop it. The songs of a list from the Stems Manager then wait for it, up to 12 hours, and go on where they stopped: with `LAN Computer` or `Server` chosen, or with High quality. With `Auto` and standard quality the deck makes them itself after three minutes. To have the deck make the rest at once, choose `On Deck`.
+5. **A stick or card in the computer:** plug the drive into this computer and start the service. It asks whether to make the Stems of that drive here. This needs neither the deck nor the network, and is the fastest way for a whole library. Stop with Ctrl+C whenever you like; the next start goes on from there. Eject the drive before you unplug it. **Update your decks first:** these Stems play on decks with the EngineX version of this service or a newer one, not with an older EngineX, the official software or Engine DJ.
+   - Two computers: copy the drive, start one with `--drive <drive> --part 1/2` and the other with `--part 2/2`, then bring them together with `--drive <first> --join <second>` (Windows: `-Drive`, `-Part`, `-Join`).
 
 ---
 
@@ -29,10 +31,12 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
      - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
      - 自动选择：`./stems/run-home-worker.sh --engine auto`
    - **Linux**：`./stems/run-home-worker.sh`
-   - **Windows（PowerShell）**：`powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`
+   - **Windows**：双击 `stems\run-home-worker.bat`（或在 PowerShell 运行 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`）
    - *（可选轻量频谱模式，免装 PyTorch）*：在命令末尾加 `hpss`。它是基础音质，不是神经网络。EngineX OS 5.3.0.5 及以后的碟机不会使用它：碟机自己的分离在我们的测试里得分更高，所以改由碟机本机分轨，并在 Stems 状态行写明。
 3. `htdemucs` 建议使用显卡（NVIDIA CUDA 或 Apple Silicon）；没有显卡时用 CPU 运行，耗时更长。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 软件包。
 4. 制作 Stems 时电脑不会自动睡眠，屏幕可以变暗。合上盖子、电量耗尽或手动选择睡眠仍会中断。选择了 `局域网电脑` 或 `服务器`，或使用高音质时，Stems 管理器列表里的歌曲会等它恢复，最长 12 小时，并从中断处继续。选择 `自动` 且为标准音质时，三分钟后由碟机自己制作。想让碟机立即完成剩下的歌曲，请选择 `本机分轨`。
+5. **把 U 盘或 SD 卡插在电脑上：** 插好磁盘再启动本服务，它会询问是否在这里为该磁盘制作 Stems。这不需要碟机，也不需要网络，整理整个曲库时最快。随时可以按 Ctrl+C 停止，下次从中断处继续。拔出前请先弹出磁盘。**请先升级碟机：** 这些 Stems 只能在装有与本服务相同或更新版本 EngineX 的碟机上播放，旧版 EngineX、官方系统和 Engine DJ 都不能播放。
+   - 两台电脑：先复制磁盘，一台用 `--drive <磁盘> --part 1/2`，另一台用 `--part 2/2`，再用 `--drive <第一个> --join <第二个>` 合并（Windows 上是 `-Drive`、`-Part`、`-Join`）。
 
 ---
 
@@ -47,10 +51,12 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
      - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
      - 自動選擇：`./stems/run-home-worker.sh --engine auto`
    - **Linux**：`./stems/run-home-worker.sh`
-   - **Windows（PowerShell）**：`powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`
+   - **Windows**：雙擊 `stems\run-home-worker.bat`（或在 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`）
    - *（可選輕量頻譜模式，免裝 PyTorch）*：在指令末尾加上 `hpss`。它是基礎音質，不是神經網路。EngineX OS 5.3.0.5 及以後的播放機不會使用它：播放機自己的分離在我們的測試裡得分更高，所以改由播放機本機分軌，並在 Stems 狀態列寫明。
 3. `htdemucs` 建議使用顯示卡（NVIDIA CUDA 或 Apple Silicon）；沒有顯示卡時以 CPU 執行，耗時更長。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 套件。
 4. 製作 Stems 時電腦不會自動睡眠，螢幕可以變暗。闔上上蓋、電量耗盡或手動選擇睡眠仍會中斷。選擇了 `區域網路電腦` 或 `伺服器`，或使用高音質時，Stems 管理器清單裡的歌曲會等它恢復，最長 12 小時，並從中斷處繼續。選擇 `自動` 且為標準音質時，三分鐘後由播放機自己製作。想讓播放機立即完成剩下的歌曲，請選擇 `本機分軌`。
+5. **把隨身碟或 SD 卡插在電腦上：** 插好磁碟再啟動本服務，它會詢問是否在這裡為該磁碟製作 Stems。這不需要播放機，也不需要網路，整理整個曲庫時最快。隨時可以按 Ctrl+C 停止，下次從中斷處繼續。拔出前請先退出磁碟。**請先升級播放機：** 這些 Stems 只能在裝有與本服務相同或更新版本 EngineX 的播放機上播放，舊版 EngineX、官方系統和 Engine DJ 都不能播放。
+   - 兩台電腦：先複製磁碟，一台用 `--drive <磁碟> --part 1/2`，另一台用 `--part 2/2`，再用 `--drive <第一個> --join <第二個>` 合併（Windows 上是 `-Drive`、`-Part`、`-Join`）。
 
 ## Official Engine DJ Stems (bring your own)
 

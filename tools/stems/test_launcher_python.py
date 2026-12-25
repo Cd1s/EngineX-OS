@@ -79,15 +79,15 @@ class LauncherPython(unittest.TestCase):
     def test_a_python_that_everything_is_ready_made_for(self):
         r, did = self.launch({'3.14': []}, start='3.14')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(did, ['3.14 venv venv', '3.14 pip numpy scipy', '3.14 pip av', '3.14 pip --only-binary sphn,lameenc demucs', '3.14 model venv', '3.14 program venv'])
+        self.assertEqual(did, ['3.14 venv venv', '3.14 pip numpy scipy', '3.14 pip av', '3.14 pip demucs --only-binary sphn,lameenc', '3.14 model venv', '3.14 program venv'])
         self.assertEqual(self.launch({'3.14': []}, keep=True)[1], ['3.14 model venv', '3.14 program venv'], 'and nothing is installed twice')
 
     def test_the_newest_python_does_without_the_two_packages(self):
         # python.org's 3.15 of the end of 2026: one of them was built from its sources, which failed, and there was no helper at all.
         r, did = self.launch({'3.15': ['sphn'], '3.13': []})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(did[3:], ['3.15 pip --only-binary sphn,lameenc demucs', '3.15 pip torch einops huggingface-hub julius pyyaml safetensors tqdm',
-                                   '3.15 pip --no-deps demucs', '3.15 model venv', '3.15 program venv'])
+        self.assertEqual(did[3:], ['3.15 pip demucs --only-binary sphn,lameenc', '3.15 pip torch einops huggingface-hub julius pyyaml safetensors tqdm',
+                                   '3.15 pip demucs --no-deps', '3.15 model venv', '3.15 program venv'])
 
     def test_another_python_that_is_there_when_the_newest_one_cannot(self):
         r, did = self.launch({'3.16': ['sphn', 'torch'], '3.13': ['sphn'], '3.12': []}, start='3.16')

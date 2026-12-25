@@ -208,11 +208,10 @@ prepare_mlx() {
 install_torch() {
   ! "$py" -c 'import demucs, torch, julius' 2>/dev/null || return 0
   first_start
-  "$py" -m pip install -q --only-binary sphn,lameenc demucs 2>/dev/null || {
+  "$py" -m pip install -q demucs --only-binary sphn,lameenc 2>/dev/null || {
     "$py" -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm &&
-      "$py" -m pip install -q --no-deps demucs || return 1
+      "$py" -m pip install -q demucs --no-deps
   }
-  "$py" -c 'import demucs, torch, julius'
 }
 # The newest Python is not always one that the model's packages exist for (and PyTorch for an Intel Mac ends with 3.12): another one that
 # is installed here may do. What is there stays until the other one is ready.

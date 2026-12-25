@@ -12657,8 +12657,9 @@ setTimeout(dump, 25000);
             ):
                 with zipfile.ZipFile(out_dir / zname) as zf:
                     znames = set(zf.namelist())
-                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/drive_stems.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/README.md"):
+                    for req in (stems_bin, "stems/worker.py", "stems/engine_aac.py", "stems/drive_stems.py", "stems/official.py", "stems/run-home-worker.sh", "stems/run-home-worker.ps1", "stems/run-home-worker.bat", "stems/README.md"):
                         self.assertIn(req, znames)
+                    self.assertEqual(zf.read("stems/run-home-worker.bat").count(b"\n"), zf.read("stems/run-home-worker.bat").count(b"\r\n"))  # as Windows writes it
                     sh_mode = (zf.getinfo("stems/run-home-worker.sh").external_attr >> 16) & 0o777
                     self.assertEqual(sh_mode & 0o111, 0o111)
                     if "macos" in zname:

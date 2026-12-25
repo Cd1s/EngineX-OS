@@ -41,7 +41,7 @@ jobs:
         run: python -m pip install -q numpy pywinpty && python tools\stems\real_run.py stick S:\
       - name: What there is to do (Windows PowerShell 5.1; installs what is needed)
         shell: cmd
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive S:\ -List
+        run: tools\stems\run-home-worker.bat -Drive S:\ -List
       - name: Make their Stems
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive S:\
@@ -50,7 +50,7 @@ jobs:
         run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3'
       - name: The question, and somebody presses Enter
         shell: cmd
-        run: python tools\stems\real_run.py ask S:\ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1
+        run: python tools\stems\real_run.py ask S:\ cmd.exe /c tools\stems\run-home-worker.bat
       - name: The files once more, and the program's own tests
         shell: cmd
         run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3 && cd tools\stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -m unittest test_drive_stems'

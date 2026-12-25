@@ -110,12 +110,11 @@ function Add-Demucs {
         & $py -m pip install -q torch torchaudio --index-url "https://download.pytorch.org/whl/$index" 2>$null | Out-Host
         if (-not $LASTEXITCODE) { break }
     }
-    & $py -m pip install -q --only-binary sphn,lameenc demucs 2>$null | Out-Host
+    & $py -m pip install -q demucs --only-binary sphn,lameenc 2>$null | Out-Host
     if ($LASTEXITCODE) {
         & $py -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm | Out-Host
-        if (-not $LASTEXITCODE) { & $py -m pip install -q --no-deps demucs | Out-Host }
+        if (-not $LASTEXITCODE) { & $py -m pip install -q demucs --no-deps | Out-Host }
     }
-    & $py -c 'import demucs, torch, julius' 2>$null
     return (-not $LASTEXITCODE)
 }
 
