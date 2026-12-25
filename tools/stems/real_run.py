@@ -6,6 +6,7 @@ what is needed, the real model, and the finished files. No test of the suites: i
   real_run.py ask DRIVE COMMAND...  takes one away again, starts COMMAND at a keyboard and presses Enter at its question
   real_run.py twice COMMAND...      two windows at once: one installs, the other one waits for it
   real_run.py network DRIVE HOST:PORT COMMAND...  starts the helper with COMMAND and sends it two songs at once, as a unit does
+  real_run.py somewhere COMMAND...  starts the helper with its tunnel and reaches it over the internet, as a unit somewhere else does
   real_run.py file STEMS NUMBER     this file is the Stems of the stick's song with that number
 """
 import os
@@ -174,5 +175,74 @@ def network(root, address, *command):
     print('NETWORK OK')
 
 
+def somewhere(*command):
+    """COMMAND is the helper with its tunnel: a unit somewhere else reaches it with the address and the password that stand in the window, and only with
+    both. What it asks goes inside a WebSocket, as a unit sends its songs: an ordinary request is held back until it is complete."""
+    import base64
+    import re
+    import socket
+    import ssl
+    import struct
+    try:
+        import certifi
+        trusted = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        trusted = ssl.create_default_context()
+    with tempfile.TemporaryDirectory() as d:
+        log = open(os.path.join(d, 'helper.txt'), 'w+b')
+        helper = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+        said = lambda: Path(log.name).read_text('utf-8', 'replace')
+        try:
+            end, block = time.time() + 900, None
+            while not block:
+                block = re.search(r'https://([a-z0-9-]+\.trycloudflare\.com)\s+Password\s+([0-9a-f]{24,})\s', said())
+                if 'it starts again in' in said():
+                    print('SKIPPED: Cloudflare gave no address\n' + said()[-1500:])
+                    return
+                assert time.time() < end and helper.poll() is None, 'no address in the window'
+                time.sleep(1)
+            host, password = block.groups()
+            assert 'Live > Cloud login relay' in said() and 'Stems Processing' in said()
+
+            def ask(word):
+                s = trusted.wrap_socket(socket.create_connection((host, 443), 30), server_hostname=host)
+                s.sendall(('GET /v1/stream HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                           'Sec-WebSocket-Key: %s\r\n\r\n' % (host, word, base64.b64encode(os.urandom(16)).decode())).encode())
+                got = b''
+                while b'\r\n\r\n' not in got:
+                    got += s.recv(4096) or b'\r\n\r\n'
+                head, got = got.split(b'\r\n\r\n', 1)
+                if b' 101 ' not in head.split(b'\r\n')[0]:
+                    return head.split(b'\r\n')[0].decode()
+                inside = ('GET /healthz HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n' % word).encode()
+                mask = os.urandom(4)
+                s.sendall(struct.pack('>BBH', 0x82, 0x80 | 126, len(inside)) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(inside)))
+                while b'}' not in got:
+                    more = s.recv(4096)
+                    assert more, got
+                    got += more
+                return got.decode('utf-8', 'replace')
+            for n in range(6):  # the name is new, and not every server of Cloudflare has it at once
+                try:
+                    answer = ask(password)
+                    break
+                except OSError as why:
+                    print('try %d: %s' % (n + 1, why))
+                    time.sleep(10)
+            assert 'HTTP/1.1 200' in answer and '"backend":"htdemucs"' in answer, answer
+            for wrong in ('', password[1:], password + '0'):
+                assert ' 401 ' in ask(wrong), wrong
+            print(answer[answer.index('{'):].strip())
+        finally:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(helper.pid)], capture_output=True)
+            else:
+                os.killpg(helper.pid, signal.SIGTERM)
+            helper.wait(60)
+            print('--- the helper:\n' + re.sub(r'(?m)^( +)[0-9a-f]{24,}$', r'\1(password)', said())[-3000:])
+            log.close()
+    print('SOMEWHERE OK')
+
+
 if __name__ == '__main__':
-    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure, 'network': network}[sys.argv[1]](*sys.argv[2:])
+    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure, 'network': network, 'somewhere': somewhere}[sys.argv[1]](*sys.argv[2:])
