@@ -672,6 +672,56 @@ static void test_master_limiter(void)
 }
 
 /* #64 Auto-Gain into the #58 limiter, the way hook_master_output runs them. */
+/* Numbers next to 0 become 0, as in many programs' audio threads. Returns what was set before. */
+static unsigned long flush_to_zero(int on, unsigned long before)
+{
+    unsigned long was = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, fpcr" : "=r"(was));
+    __asm__ volatile("msr fpcr, %0" : : "r"(on ? was | 1ul << 24 : before));
+#elif defined(__arm__)
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(was));
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(on ? was | 1ul << 24 : before));
+#elif defined(__SSE__)
+    unsigned v;
+    __asm__ volatile("stmxcsr %0" : "=m"(v));
+    was = v;
+    v = on ? v | 0x8040u : (unsigned)before;
+    __asm__ volatile("ldmxcsr %0" : : "m"(v));
+#endif
+    return was;
+}
+
+/* #506, second reader: one broken sample, as great as a number can be. The gain went to 0, which read as "not started": full level at once. Or it stayed next
+ * to 0 and took six minutes to come back. */
+static void test_room_broken_sample(void)
+{
+    enum { B = 225 };
+    static float l[B], r[B];
+    static const unsigned rates[] = {44100, 48000, 96000};
+    static const float broken[] = {3.0e38f, -3.0e38f, 1.0e20f, 11.0f};
+    for (unsigned k = 0; k < 3 * 4 * 2; k++) {
+        const unsigned rate = rates[k % 3], second = rate / B;
+        const unsigned long was = k >= 12 ? flush_to_zero(1, 0) : 0;
+        struct sc_room s = {0};
+        float last = 1.0f;
+        const float step = 1.0f + 1.05f * SC_ROOM_UP * (float)B / (float)rate; /* 2 dB a second, for one block; a float's own steps are 2 % of it */
+        for (unsigned b = 0; b < 17u * second; b++) {
+            for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.9f;
+            if (b == second) l[100] = broken[k / 3 % 4];
+            sc_room_planar(&s, l, r, B, rate);
+            const float g = r[B - 1] / 0.9f;
+            CHECK(s.gain >= SC_ROOM_LEAST && sc_room_gain(&s) == s.gain && g <= last * step);
+            for (unsigned i = 0; i < B; i++) CHECK(r[i] <= 0.9f && (l[i] == r[i] || (b == second && i == 100)));
+            if (b == second + second / 10u) CHECK(g < 0.105f); /* 0.1 s later it is down */
+            if (b == 4u * second) CHECK(g < 0.105f);           /* and stays there, with nothing but music since */
+            if (b == 17u * second - 1u) CHECK(g > 0.9999f && s.gain == 1.0f);
+            last = g;
+        }
+        if (k >= 12) flush_to_zero(0, was);
+    }
+}
+
 /* #506 sc_room: a mix that is too loud is turned down as a whole. */
 static void test_room(void)
 {
@@ -1326,6 +1376,7 @@ int main(void)
     test_master_limiter();
     test_master_limiter_rate();
     test_room();
+    test_room_broken_sample();
     test_auto_gain();
     test_auto_gain_pumping();
     test_pioneer_fx();
