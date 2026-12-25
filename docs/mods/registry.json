@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-24",
+  "updatedAt": "2026-12-25",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -447,7 +447,7 @@
     },
     {
       "id": "usb-4ch-mixer",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "category": "audio",
       "issueNumber": 381,
       "author": "EngineX Official",
@@ -475,9 +475,9 @@
       },
       "initialComments": [],
       "official": true,
-      "downloadUrl": "mods/packages/usb-4ch-mixer-1.2.0.tar.gz",
-      "sha256": "ce4fe281fe9041e915b49649ce28007a170daba1ac0f63294e92ea3f34f14edd",
-      "size": 4360723,
+      "downloadUrl": "mods/packages/usb-4ch-mixer-1.2.1.tar.gz",
+      "sha256": "0a830cea721e6d8aae332a05436fd8f12a2040e3179eb68bd199c3e1ed5bb8e8",
+      "size": 4360727,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
