@@ -241,6 +241,14 @@
 		return {known: false, lengthMs: look.len, fromMs: from, toMs: to, beat: false, bpm: bpm, inMs: -1, inBeat: false, inBpm: 0, cue: false} // inMs -1: where Engine has put it
 	}
 
+	// The library did not know the song that plays: it is played for the first time and still analysed, or the drive was busy. Asked again now and then,
+	// until shortly before the place that was made up without it.
+	function scAmAskAgain(a, now) {
+		if (!scAm.plan || scAm.plan.known || scAm.plan.late || now - scAm.askedAt < 8000 || (scAm.plan.fromMs - a.pos) / a.rate < 5000) return
+		scAm.askedAt = now
+		const song = a.song
+		scAmPlanOf(scAm.out, a, v => { if (v && root.scAm.song === song && (root.scAm.phase === "wait" || root.scAm.phase === "ready")) root.scAm.plan = v })
+	}
 	function scAmTick(now) {
 		const looks = [null, null, null, null, null]
 		for (let d = 1; d <= 4; d++) if (scAmUsable(d) || d === scAm.out || d === scAm.into) looks[d] = scAmLook(d)
@@ -277,6 +285,7 @@
 			scAmPlanOf(d, a, v => { if (root.scAm.out === d && root.scAm.song === song && root.scAm.phase === "wait") root.scAm.plan = v || root.scAmPlanWithout(a) })
 			return
 		}
+		scAmAskAgain(a, now)
 		const left = scAmUntil(a, now)
 		if (left === null) { scAm.none = true; scAm.why = "too late"; return } // plain Continue
 		if (left > scAmLeadMs || (left > scAmRowLeftMs && scAmScrolls(now))) return
@@ -304,7 +313,7 @@
 		if (a.pos <= p.fromMs + 250 * a.rate) return (p.fromMs - a.pos) / a.rate
 		const from = a.pos + scAmLateMs * a.rate
 		if ((p.toMs - from) / a.rate < scAmShortestMs) return null
-		scAm.plan = {known: p.known, lengthMs: p.lengthMs, fromMs: from, toMs: p.toMs, beat: false, bpm: p.bpm, inMs: p.inMs, inBeat: false, inBpm: 0, cue: p.cue}
+		scAm.plan = {known: p.known, lengthMs: p.lengthMs, fromMs: from, toMs: p.toMs, beat: false, bpm: p.bpm, inMs: p.inMs, inBeat: false, inBpm: 0, cue: p.cue, late: true}
 		return scAmLateMs
 	}
 	// Before the transition the DJ may do on the playing deck what they like. Another song on it, a stop, a second deck that plays: this plan is over.
@@ -359,6 +368,7 @@
 			scAm.nextAsked = true; scAm.nextAt = now
 			scAmPlanOf(scAm.into, b, v => { if (v && root.scAm.phase === "ready") root.scAm.next = v })
 		}
+		scAmAskAgain(a, now)
 		const left = scAmUntil(a, now)
 		if (left === null) { scAmLeave("too late"); return }
 		scAm.soon = left < scAmArmMs + 1000

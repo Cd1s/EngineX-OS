@@ -210,6 +210,19 @@ u.root.scPress("/Engine/Deck2/Unload"); u.until(s => s.starts.length === 2); u.r
 assert.deepEqual(u.starts.map(s => s[3]), ["continue", "by itself"]); assert.equal(u.deck[2].plays, false); assert.ok(!(u.blip > 300), "heard for " + u.blip)
 """)
 
+    def test_a_song_that_is_analysed_while_it_plays(self):
+        self.sim("""
+// played for the first time: its bars and the end of its sound are known 15 s after it began, or only when the next song is on its deck already
+for (const at of [15000, 45000]) {
+  const list = [song(1, 120, 80000, {end: 70000, knownAt: 1e6 + at}), song(2, 124, 75000), song(3, 118, 90000)]
+  const u = make({list}); u.begin(1, 0); u.until(s => s.starts.length === 1)
+  assert.equal(u.root.scAm.inTime, true, at + ""); assert.ok(u.deck[1].pos < 63000, "with the end of the sound, not of the file: " + u.deck[1].pos)
+}
+// never known: it is asked for now and then, not all the time
+const list = [song(1, 120, 80000, {unknown: true}), song(2, 124, 75000)], u = make({list}); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.equal(u.root.scAm.inTime, false); const n = u.requests.filter(r => r[1] === "song").length; assert.ok(n > 3 && n < 14, n + " requests")
+""")
+
     def test_our_own_stop_is_no_hand(self):
         self.sim(self.LIST + """
 // two decks: the one whose song has just gone out is free at once, also with its pitch put back. The DJ skips to near the end of the new song right away
