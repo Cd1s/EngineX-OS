@@ -30,7 +30,7 @@ enum {
     SC_AM_LONGEST_MS = 180000,
     SC_AM_STOOD = 24,       /* output blocks (about 0.2 s) without a read: the deck stood, and starts at the gain of the moment */
     SC_AM_EDGE = 96,        /* the whole way from 0 to 1 takes at least so many frames, however short a read is */
-    SC_AM_BLOCK = 128,      /* frames of an output block until the first one has been counted */
+    SC_AM_BLOCK = 128,      /* frames of an output block until the first one has been counted; no way is shorter in a piece */
 };
 enum { SC_AM_FREE, SC_AM_SILENT, SC_AM_IN, SC_AM_OUT, SC_AM_KINDS };
 
@@ -60,7 +60,8 @@ struct sc_am_deck {
     /* from there to the deck's render thread: the gain at the end of this block */
     uint32_t to_bits, blocks;
     /* the render thread */
-    float cur, step;
+    float cur, step, goal;  /* goal: sc_am_to in the last block that was read */
+    int rests;              /* it has not moved since */
     uint32_t seen, frames, last; /* the block of the last read; output frames counted in it, and in the one before */
     int known;
 };
@@ -74,7 +75,8 @@ static inline float sc_am_curve(float x)
 {
     if (!(x > 0.0f)) return 0.0f;
     if (x >= 1.0f) return 1.0f;
-    return 0.46f * sc_am_sin(x) + 0.54f * x;
+    const float g = 0.46f * sc_am_sin(x) + 0.54f * x;
+    return g < 1.0f ? g : 1.0f; /* the sine is a millionth too long at its end */
 }
 
 /* The gain of a kind, so long after it began; *over: it is through, and the deck is free. */
@@ -165,15 +167,20 @@ static inline int sc_am_reads(struct sc_am_deck *d, uint32_t frames)
     if (gone) {
         d->last = d->frames ? d->frames : d->last;
         d->frames = 0;
+        d->rests = d->goal == to;
+        d->goal = to;
     }
     d->seen = block;
+    /* The sum of the steps ends a rounding beside a goal that stands, and from there no step is large enough to change the number any more. -90 dB. */
+    if (d->rests && d->cur - to < 3e-5f && to - d->cur < 3e-5f) d->cur = to;
     if (d->cur == to) {
         d->step = 0.0f;
         return to != 1.0f;
     }
     if (gone || frames || d->step == 0.0f) {
         const float most = 1.0f / (float)SC_AM_EDGE;
-        d->step = (to - d->cur) / (float)(frames ? frames : d->last);
+        const uint32_t way = !frames ? d->last : frames > SC_AM_BLOCK ? frames : SC_AM_BLOCK; /* a short piece goes a part of the way */
+        d->step = (to - d->cur) / (float)way;
         if (d->step > most) d->step = most;
         if (d->step < -most) d->step = -most;
     }

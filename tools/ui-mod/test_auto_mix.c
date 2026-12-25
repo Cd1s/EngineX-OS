@@ -4,7 +4,7 @@
  *   - nothing asked: the sound is the same to the last bit;
  *   - a fade: no step anywhere, also not at the edge of a piece, at every block length; it ends at exactly 1 or 0, in the time it was given;
  *   - two songs together: 1.5 dB at the most away from one alone, whether they are alike or have nothing in common;
- *   - let go in the middle: back at 1 within 80 ms, without a step;
+ *   - let go in the middle: back within 90 ms, without a step, and then at exactly 1;
  *   - nothing lasts for ever, a record that is being written is not taken, and one of an earlier Engine neither. */
 #include <assert.h>
 #include <math.h>
@@ -115,21 +115,22 @@ static void test_fades(void)
             const uint64_t begin = now;
             while (now - begin < (uint64_t)ms * MS / 2) block(&in, 0, f, rate, how);
             assert(fabsf(told(0) - sc_am_curve(0.5f)) < 0.01f);
-            while (now - begin < (uint64_t)ms * MS + (uint64_t)(5 * b * MS)) block(&in, 0, f, rate, how);
-            /* the steepest part of the curve is 1.27 / length; a step from one sample to the next is no more than four times that (reads come in bursts) */
+            while (now - begin < (uint64_t)ms * MS + (uint64_t)(12 * b * MS)) block(&in, 0, f, rate, how);
+            /* the steepest part of the curve is 1.27 / length; a step from one sample to the next is no more than four times that (reads come in bursts),
+             * and -90 dB where a sum of steps is set on its goal */
             const float steep = 1.27f / ((float)ms * 0.001f * (float)rate);
-            if (!(in.step < 5.5f * steep)) { printf("frames %u how %d ms %u: a step of %g, steep %g\n", f, how, ms, in.step, steep); assert(0); }
+            if (!(in.step < 5.5f * steep + 3e-5f)) { printf("frames %u how %d ms %u: a step of %g, steep %g\n", f, how, ms, in.step, steep); assert(0); }
             assert(in.last == 1.0f);
 
             memset(&out, 0, sizeof out);
             ask(0, SC_AM_OUT, ms, 3000);
             const uint64_t from = now;
-            while (now - from < (uint64_t)ms * MS + (uint64_t)(5 * b * MS)) block(&out, 0, f, rate, how);
-            assert(out.last == 0.0f && out.step < 5.5f * steep);
+            while (now - from < (uint64_t)ms * MS + (uint64_t)(12 * b * MS)) block(&out, 0, f, rate, how);
+            if (out.last != 0.0f || !(out.step < 5.5f * steep + 3e-5f)) { printf("frames %u how %d ms %u: out to %.9g, a step of %g, steep %g\n", f, how, ms, out.last, out.step, steep); assert(0); }
             while (now - from < (uint64_t)(ms + 2800) * MS) block(&out, 0, f, rate, how);
             assert(out.last == 0.0f);
             while (now - from < (uint64_t)(ms + 3200) * MS) block(&out, 0, f, rate, how);
-            assert(out.last == 1.0f); /* nobody asked for it any more */
+            if (out.last != 1.0f) { printf("frames %u how %d ms %u: still at %.9g, to %.9g\n", f, how, ms, out.last, sc_am_to(&deck[0])); assert(0); } /* nobody asked for it any more */
         }
     puts("auto mix: fades without a step, to the end: PASS");
 }
@@ -168,6 +169,8 @@ static void test_let_go(void)
                 ask(2, SC_AM_FREE, 0, 0);
                 const uint64_t from = now;
                 while (now - from < 90 * MS) block(&e, 2, 256, 44100, hows[k]);
+                assert(e.last > 0.99f);
+                while (now - from < 150 * MS) block(&e, 2, 256, 44100, hows[k]);
                 assert(e.last == 1.0f);
                 assert(e.step <= 1.0f / SC_AM_EDGE + 1e-6f && e.step < 0.0035f); /* -49 dB at the most from one sample to the next */
             }
@@ -212,6 +215,7 @@ static void test_records(void)
 int main(void)
 {
     srand(578);
+    setvbuf(stdout, NULL, _IOLBF, 0);
     test_nothing_asked();
     test_fades();
     test_level();
