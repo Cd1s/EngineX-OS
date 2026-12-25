@@ -8,6 +8,7 @@ Cases (AM_CASES, default "list"):
   list    ten short songs one after the other: the beats of both songs in every transition (5 ms), the level (1.5 dB), clipping, the order, the end
   tempo   the same with the official Sync Mode on Tempo and with Beat, for three songs each: the beats fall together, and the setting stays
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
+  rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   night   AM_NIGHT songs (default 60) with Engine's memory before and after
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
 import os
@@ -470,6 +471,64 @@ def case_touch(names, ends):
         time.sleep(1)
     w.stop = True
     quiet_decks()
+
+
+ROW = "find(o => o.objectName === 'EngineX_Continue')"
+
+
+def playback_page():
+    """Profile, Playback, with our rows in the middle of the screen."""
+    def look():
+        return js("""(function(){const cc=PlanckGUI.views.controlCenter,bar=find(o=>o.objectName==='ControlCenter_SubTabBar')[0];
+            if(!cc.isOpen||!bar){cc.openTab(ControlCenterTabNameUserProfile);return -1}
+            if(%s.length)return 1;bar.currentIndex=(bar.currentIndex+1)%%8;return 0})()""" % ROW)
+    if until(look, lambda v: v == 1, 30, 1) != 1:
+        return False
+    js("(function(){const f=PlanckGUI.views.controlCenter.currentFlickable,y=%s[0].mapToItem(scene,0,0).y;"
+       "f.contentY=Math.max(0,Math.min(f.contentHeight-f.height,f.contentY+y-scene.height*0.3));return 1})()" % ROW)
+    time.sleep(1)
+    return True
+
+
+def shut_center():
+    js("(PlanckGUI.views.controlCenter.close(), 1)")
+    time.sleep(1)
+
+
+def case_rows(names, ends):
+    texts = ("Auto Mix in Time", "Auto Mix Length", "Back to Own BPM")
+    mode(0)
+    for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+        ui("lang=" + lang)
+        check(until(lambda: js("root.scLang"), lambda v: v == lang, 15) == lang, "%s: the language" % lang)
+        js("(PlanckGUI.views.controlCenter.openTab(ControlCenterTabNameControlCenter), 1)")
+        time.sleep(1.5)
+        seen_ = []
+        for k in (1, 2, 0, 2):  # a finger on each of the three
+            js("tap(find(o => o.objectName === 'ControlCenter_Continue_%d')[0])" % k)
+            seen_.append(until(lambda: js("root.scContinueMode"), lambda v: v == k, 8))
+        check(seen_ == [1, 2, 0, 2], "%s: a finger on Continue, Auto Mix, Off, Auto Mix" % lang, seen_)
+        cut = js("find(o=>String(o.objectName).startsWith('ControlCenter_Continue_')).map(b=>find(o=>typeof o.text==='string'&&'font' in o,b)[0])"
+                 ".map(t=>[t.text,Math.round(t.paintedWidth),Math.round(t.width),t.fontInfo.pixelSize])")
+        check(cut and all(c[1] <= c[2] + 1 for c in cut), "%s: the words fit on the three buttons" % lang, cut)
+        js("shot('tile-%s')" % lang)
+        time.sleep(1.5)
+        shut_center()
+        if check(playback_page(), "%s: Profile, Playback has the rows" % lang):
+            words = js("[%s].map(t=>root.scT(t))" % ",".join(map(json.dumps, texts)))
+            have = js("[%s].map(t=>find(o=>o.text===t&&'font' in o&&shown(o)).length)" % ",".join(map(json.dumps, words)))
+            check(have == [1, 1, 1], "%s: the three settings under it" % lang, list(zip(words, have)))
+            js("shot('rows-%s')" % lang)
+            time.sleep(1.5)
+            row = js("(function(){const r=%s[0];return find(o=>typeof o.text==='string'&&o.text!==''&&'font' in o&&shown(o),r).map(o=>{const b=box(o);return [o.text,b.x,b.w,Math.round(o.paintedWidth||0)]})})()" % ROW)
+            say("INFO", "%s: the row Continue" % lang, row)
+            mode(1)
+            time.sleep(1)
+            have = js("[%s].map(t=>find(o=>o.text===t&&'font' in o&&shown(o)).length)" % ",".join(map(json.dumps, words)))
+            check(have == [0, 0, 0], "%s: with Continue alone they are gone" % lang, have)
+        shut_center()
+    ui("lang=en")
+    mode(0)
 
 
 def memory():
