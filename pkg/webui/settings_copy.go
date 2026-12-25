@@ -17,6 +17,7 @@ var copyUIBools = []string{
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
+	"autoMix", "autoMixSync", "autoMixReturn",
 }
 
 var copyUIEnums = map[string][]string{
@@ -31,7 +32,7 @@ var copyUIEnums = map[string][]string{
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types, "micEchoBeats": uiMicEchoBeats,
-	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers, "autoMixBars": uiAutoMixBars,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -122,6 +123,11 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	}
 	if v.MicEchoBeats == "off" { // the same for #547
 		delete(all, "micEchoBeats")
+	}
+	for key, usual := range map[string]bool{"autoMix": !v.AutoMix, "autoMixSync": v.AutoMixSync, "autoMixBars": v.AutoMixBars == "4", "autoMixReturn": v.AutoMixReturn} { // and for #578
+		if usual {
+			delete(all, key)
+		}
 	}
 	if v.StemsEqPast != "only" { // and for #541
 		delete(all, "stemsEqPast")
@@ -249,6 +255,11 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	// Every version sends Auto-Gain.
 	if _, ok := values["trackSound"]; !ok && values["autoGain"] != nil {
 		merged["trackSound"] = json.RawMessage(`"clean"`)
+	}
+	for key, usual := range map[string]string{"autoMix": "false", "autoMixSync": "true", "autoMixBars": `"4"`, "autoMixReturn": "true"} { // #578: the same
+		if _, ok := values[key]; !ok && values["autoGain"] != nil {
+			merged[key] = json.RawMessage(usual)
+		}
 	}
 	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
 		merged["stemsHome"] = json.RawMessage(`"library"`)

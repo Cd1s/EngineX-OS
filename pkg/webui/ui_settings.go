@@ -601,6 +601,12 @@ type uiSettings struct {
 	// MicEchoBeats (#547): the part of a beat of the lead deck after which the official microphone echo of PRIME 4 G2 and SYSTEM ONE repeats
 	// (mic_echo_beats=, engine_ui_hook.c); "off" (the default) is the speed chosen on the unit.
 	MicEchoBeats string `json:"micEchoBeats"`
+	// AutoMix (#578, auto_mix.go): while the official Continue is on, the next song comes in on a free deck before the last one has ended. In time with
+	// it or not, over 2, 4 or 8 bars, and back to its own BPM afterwards or not. auto_mix=1, auto_mix_sync=0, auto_mix_bars=, auto_mix_return=0.
+	AutoMix       bool   `json:"autoMix"`
+	AutoMixSync   bool   `json:"autoMixSync"`
+	AutoMixBars   string `json:"autoMixBars"`
+	AutoMixReturn bool   `json:"autoMixReturn"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -819,8 +825,10 @@ type uiSettings struct {
 	// means the setting was Off when Engine started: turning it on takes an Engine restart (the hook patches nothing while
 	// the setting is Off).
 	TrackGainLive bool `json:"trackGainLive"`
-	ConsoleHTTPS  bool `json:"consoleHttps"`
-	HTTPSPort     int  `json:"httpsPort,omitempty"`
+	// Status only: the community Mod Automix DJ is on, so our Auto Mix stays off (#578).
+	AutoMixMod   bool `json:"autoMixMod,omitempty"`
+	ConsoleHTTPS bool `json:"consoleHttps"`
+	HTTPSPort    int  `json:"httpsPort,omitempty"`
 
 	// WebDAV and NAS (status only): the servers of each kind, without passwords,
 	// with their Sources IDs; WebDAVOn and NASOn are the two rows in Settings ->
@@ -940,7 +948,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1276,6 +1284,8 @@ func (s *Server) loadUI() uiSettings {
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "stems_fx":
 			v.StemsFX = val == "1"
+		case "auto_mix", "auto_mix_sync", "auto_mix_bars", "auto_mix_return":
+			v.loadAutoMix(key, val)
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
 		case "pitch_bend_beat_jump":
@@ -1600,6 +1610,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		text += "auto_gain=1\n"
 	}
 	text += v.soundText()
+	text += v.autoMixText()
 	if !v.AIBeatgrid {
 		// Read only by 5.4.0.2 and older, which turn AI Beatgrid on only for ai_beatgrid=1; this build ignores
 		// the line. No ai_beatgrid=1 is written for BeatGridX either, so a downgrade never switches it on (#10).
@@ -2267,6 +2278,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	v.TrackGainWatch = s.trackGainBackfillActive()
 	v.TrackGainLive = trackGainHookLive()
+	v.AutoMixMod = s.modsManager().IsModEnabled("automix-go")
 	v.Mic2Aux = mic2Aux(v.Capabilities)
 	if !v.Capabilities.TrackGain {
 		v.TrackGain, v.TrackGainWatch = uiTrackGainDefault, false // not available on this model: whatever settings.conf says
@@ -3334,6 +3346,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		v.AutoGain = on == "1"
 	}
 	if err := v.updateSound(q); err != nil {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, err)
+		return
+	}
+	if err := v.updateAutoMix(q); err != nil {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, err)
 		return
