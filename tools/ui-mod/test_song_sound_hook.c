@@ -350,14 +350,15 @@ static void test_ends(void) {
 
 /* The unit has too much to do: the short filter, then Engine's curve, and all of it back with a load after the wait. No step is heard. */
 static double master_at;
-static unsigned master_spin; /* microseconds the block takes on top */
+static unsigned master_spin; /* microseconds the block takes at least */
+static int master_most = 1 << 30; /* frames of a block that are read; the rest is silence and costs nothing */
 static uint32_t slow_master(void *host, void *context, int in_channels, const float *const *in, int out_channels, float *const *out, int frames) {
     (void)host; (void)context; (void)in_channels; (void)in; (void)out_channels;
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
     for (int i = 0; i < frames; i++, master_at += 0.91875) {
-        float f[2];
-        frame(0, master_at, 2, f);
+        float f[2] = {0, 0};
+        if (i < master_most) frame(0, master_at, 2, f);
         out[0][i] = f[0];
         out[1][i] = f[1];
     }
@@ -519,8 +520,8 @@ static void test_guard(void) {
     song_sound_poll();
 
     /* #506: a PRIME 4, whose sound card's rate the hook did not know: it said 96 kHz, and the unit runs at 44.1. Four tenths of a block's time are well;
-     * at 96 kHz they would be nine. Long blocks, a tenth of a second each: what else this computer has to do, and the address checker, which makes the
-     * filter itself take a quarter of one, do not make it late. */
+     * at 96 kHz they would be nine. Long blocks, a tenth of a second each, of which only the beginning is read: what else this computer has to do, and the
+     * address checker, with which the filter for a whole one took 86 ms, do not make it late. */
     enum { LONG = 4410 };
     static float longer[2][LONG];
     float *to[2] = {longer[0], longer[1]};
@@ -531,6 +532,7 @@ static void test_guard(void) {
     song_step = 0;
     master_rate = 96000;
     master_spin = 42000;
+    master_most = 225;
     master_at = 20000.3;
     for (unsigned i = 0; i < 8; i++) {
         bt_render = 44100; /* as it is measured on a unit; here the blocks come one after the other */
@@ -543,6 +545,7 @@ static void test_guard(void) {
     bt_m_ns = bt_last_ns = 0;
     master_rate = 48000;
     master_spin = 0;
+    master_most = 1 << 30;
 }
 
 /* ---- the real programs ---- */
