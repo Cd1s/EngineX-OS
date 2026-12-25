@@ -1749,3 +1749,77 @@ No real unit has run r6 before its release. Regression checklist walk: every row
 ### 11.6 Issues
 
 Closed with the release, each with an answer to its reporter: `#576`, `#548`, `#573`, `#333`. Answered and open until their reporters have tried it on a real unit: `#570`, `#577`, `#571`. Answered and open: `#506` (Slip, and loop rolls that go on under a record), `#547` (the microphone echo of PRIME 4 G2 and SYSTEM ONE in time with the song), `#578` (auto mix), `#534` (the sound of a Mod in the headphones or on a mixer channel). Answered, closed before: `#493`, `#553`.
+
+## 12. Re-release `v5.4.0.5-r7`
+
+- **Published**: 2026-12-25 14:22 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r7>, titled "EngineX OS 5.4.0.5 r7", Latest; tag `v5.4.0.5-r7` = commit `dba8c158d284fd4eb210c59728a2623f5c58a670`. 23 assets; every digest equals the build output; the list downloaded from the Release verifies with the release key and is refused under another tag; `releases/latest` answers `v5.4.0.5-r7`. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` to `v5.4.0.5-r6` keep their own files.
+- **Why**: the reports of the hours after r6 and what r6 had left open. A real SC LIVE 4 (discussion 554): a card could not be ejected after a set, Windows offered to repair it every time, the Web Console asked for its access code every time (`#470`), and the wish to keep the settings on the phone. Lists of a CDJ that did not follow the sort menu and jumped (`#579`); found on the way that no streamed list did (`#438`). SLIP and loop rolls on a deck that a record drives, and a needle that hops twice (`#506`). The official microphone echo of PRIME 4 G2 and SYSTEM ONE in time with the song (`#547`). The Stems FX pads in Engine's own colour (`#511`).
+- **Release tag**: `v5.4.0.5-r7` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `-r2` to `-r6` sees `v5.4.0.5-r7` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `dba8c158d284fd4eb210c59728a2623f5c58a670`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r7` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r6`, tag commit `e51b2c3400d2efc67011c9fe045764dc553c4355` and its images as published on 2026-12-25.
+- **Not in r7**: the jump after a fast backspin with a real needle (`#333`, reported on 2026-12-25 13:45Z from a PRIME 4+ with r5: above three to four times the speed the needle reads noise and lands some grooves further out, and the r5 repair only knew a tone too high to be heard), auto mix (`#578`), the sound of a Mod in the headphones or on a mixer channel (`#534`).
+
+### 12.1 Scope
+
+Rows marked "r7:" in section 1 and checklist rows 1227 to 1245.
+
+### 12.2 Verification
+
+- **Every change in this version was read by a second reader** who had not written it. Drives: the unmounts at Turn Off were asked for one after the other, so a slow drive kept the next one (side by side now, and one with a folder mounted in it is left to systemd); that a card's owner and masks survive the reconfigure had no test (every setting has one now). Found while his questions were checked: after an Eject that failed, rekordbox songs came without cues and linked players had lost the drive until it was put in again (taken). Console and lists: the cookie of a sign-in that came by HTTPS was not marked for HTTPS only (taken); that the wait for a list ends had no test (it has). Sound: no fault found; that the place of the pointer to the second position is asked for in the official program was missing in a test (added). Not taken, because the lines say otherwise: a list asked for without end, a clock that jumps in the middle of an Eject, a library call in the sound thread (the compiler makes one register move of it).
+- **Eject** (discussion 554): the real Engine of SC LIVE 4, an exFAT card with songs and Stems, a sampler of open files ten times a second. r6 with Stems songs on the decks: 0 of 9, all 270 unmounts refused. r7: 123 of 123 in seven states (playing, paused, right after the loads, a preview, listened to only, empty, analysis), no try refused, 0.2 to 1.4 s after the last tap, the decks play on; FAT32 15 of 15, a rekordbox stick 10 of 10, a write-protected card 2 of 2, Stems being made 3 of 3, PRIME 4 G2 22 of 22, two linked SC5000 20 of 20. With an analyzer as slow as on a unit the card comes after 13 to 15 s (before 30 to 32). These runs had the same code in a hook built without `#506` and `#547`.
+- **SLIP on a record** (`#506`): a song whose ticks code the place, recorded at the output of the real Engine of PRIME 4, SC LIVE 4 (32 bit) and PRIME 4 G2 (64 bit), records with wow 0.10 % and flutter 0.06 %, at -6, 0 and +8 %, Key Lock on and off: 28 of 28 points each. Loop rolls of all lengths, a slicer pad, a held hot cue with SLIP 0.0 to 0.2 ms from where the song would have been, a scratch 0.3, a hand that holds the record 0.6. The yardstick is the same deck without a record: there a plain loop does not slip either. The base: 12 of these points failed (rolls lose 1.0 to 2.0 s, the scratch 1.6 s). Fifty loads with SLIP on under the heap guard: nothing.
+- **The microphone echo** (`#547`): the real Engine of PRIME 4 G2 and SYSTEM ONE, a click into MIC 1, the repeats in what the sound card was given: 24 combinations at most 0.06 ms beside the beat; the official speeds 1000.00, 500.00 and 250.00 ms at 90 and at 128 BPM; never touched: 207,542 and 206,318 samples in a row equal to the official software; the tempo changes while somebody speaks: no steeper bend than a tap on another official speed.
+- **Lists** (`#579`, `#438`): real taps and the knob's own bytes in the real Engine of SC6000, SC LIVE 4 and SYSTEM ONE: 12 of 12 each, search results 11 of 11. A computed CDJ-3000 on the SC6000, title, BPM and its own order both ways: r6 0 of 5 choices, r7 6 of 6.
+- **Stems FX pads** (`#511`): the panel's bytes of SC LIVE 4 (59 of 59), Mixstream Pro (40 of 40) and PRIME 4 (58 of 59, the last one asks for mixer hardware the bench does not have); with the setting off 424 presses, no difference to r6.
+- **Sign-in, PIN, settings file** (`#470`, discussion 554): the Go tests with the race detector, the console's pages in Chrome at the width of a phone.
+- **Turn Off** (discussion 554): the image's own systemd with an exFAT drive, from the end of Engine to the end of the mount: official 0.10 s, r6 0.62 and 0.58 s, r7 0.05 to 0.18 s (the higher ones on a host with load 10); the volume is clean at power-off in all three. Also a restart while Engine runs, a write that goes on, a card that came with the mark, and a program that ignores the end (90 s, as before: systemd ends it).
+- **The mark at rest**: Linux 6.18.57 with the real-time patches in a virtual machine, an exFAT card behind the kernel's SD host: a write, `fsync`, `syncfs` and seven seconds leave the mark on; the reconfigure takes it off in about 5 ms, `/proc/mounts` reads the same before and after, open files go on, a mark that was there at the mount stays, `fsck.exfat` finds the volume clean.
+- **Tests**: GitHub's machines on the build commit, x86 in six parts and ARM in three, all green (runs 51790352735 and 51790352778); on an ARM machine with the official programs and the lab's files 207 units, 2,464 tests passed, 20 skipped, 0 failed; `rt-callback` and `rt-budget`, 32 and 64 bit, once more alone on their host: 4 of 4.
+
+### 12.3 Upgrade gates (`v5.4.0.5-r6` images -> `v5.4.0.5-r7`)
+
+Old images: `v5.4.0.5-r6`; `GATE_RELEASE_TAG=v5.4.0.5-r7`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 349 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 346 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 393 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 409 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 398 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 417 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 352 s |
+
+### 12.4 Artifacts SHA-256 (`v5.4.0.5-r7`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `1a7df2d35b8e1f8b18873ffbe8651de59307fed7e22089b7b37a34fac6ce7e15` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `5112e9e3fdd35037d6f82e445b5b87d3fea55cae13a083a475a4fabba737a288` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `53e49e629de0a825a883ddcfa2884cafb1dad8d5cbe3d990f951aae6bf6f9412` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `1a7df2d35b8e1f8b18873ffbe8651de59307fed7e22089b7b37a34fac6ce7e15` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `1a7df2d35b8e1f8b18873ffbe8651de59307fed7e22089b7b37a34fac6ce7e15` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `28680dcfe8cd76051e17afcf4301d934b7b0fe69616d7fa2be2d1ee468c78402` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `82cc0d19e8fe151b402907d182b00df113a54b4dc36fec12a3b27a38992644c5` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `f1d296685254c4a720b07bc73d5bb6206e7a6008efec253bde8033b759e1d2f7` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `baebe8e2a7f2533d4a7e92f573e0bf957601f8a4d3f3e51565a4ae5e2f976860` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `f1d296685254c4a720b07bc73d5bb6206e7a6008efec253bde8033b759e1d2f7` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `f1d296685254c4a720b07bc73d5bb6206e7a6008efec253bde8033b759e1d2f7` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `8942b1801a729be059ff207bf05c5d18010c55a50f30f5c02dd69d897b629e99` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `8942b1801a729be059ff207bf05c5d18010c55a50f30f5c02dd69d897b629e99` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `304167246d8f405fe0b9c909abb86cdc4995d900696d1c9f7124bc09059d885e` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `1c10f1448e2d997a228c80852252a31b1c9f3eeb4415362a08d0ad2038ae9f84` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `96156717fa4da691b448fae4e29021cbaa39ad9a10ff64c476855feddadabae6` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `611465f71945d96975fa130fcf85e234e9143ab3e93edbf5abe6e340dd1f07b1` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `33f1db8297b809fda1e621ab7f4f36590221298c0a6ecec5dc292659dac87f3c` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `85eb9e6ce0ba2d6d475640eb7ec26dd627e7dce887ae256710b5d3bec29102b7` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `7386ffd29c6f00946449718aa76ca6b654f98d3307d14628a46ebdc5f9aa96c1` |
+| `RELEASE-TAG.txt` | `02d23683c48e79923b4a7a1cd4282b5057464f9b5164d3b7553fc486579deafb` |
+
+### 12.5 Real-deck impact and regression checklist walk
+
+No real unit has run r7 before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: a card out of an SC LIVE 4 after a set, by Eject and by Turn Off, into a Windows PC (discussion 554), a scratch with SLIP on a real turntable (`#506`), the echo with a real microphone (`#547`), a CDJ-3000's playlists (`#579`).
+
+### 12.6 Issues
+
+Closed with the release, each with an answer to its reporter: `#579`, `#506`, `#547`. Answered, closed before: `#470` (sign-in and PIN), `#511` (colour of the Stems FX pads). Answered in the SC LIVE 4 thread (discussion 554): Eject, the card in Windows, the settings on the phone, "Loading…". Open: `#333` (reopened: the jump after a fast backspin, next version), `#578` (auto mix, in work for the next version), `#571` and `#577` (wait for a first word from a real unit), `#534` (the sound of a Mod in the headphones or on a mixer channel).
