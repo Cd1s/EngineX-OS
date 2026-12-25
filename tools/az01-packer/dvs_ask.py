@@ -213,6 +213,8 @@ class Ask:
             return 0.0
 
     def start(self):
+        if os.environ.get("SBX_SLIP") == "1":  # any check once more with SLIP on: a needle that is put down elsewhere stays there (#506)
+            self.js('tr("/Engine/Deck%d/Track/SlipMode").state = true' % self.deck)
         open(self.trigger, "w").close()
         self.at(0.01)
 

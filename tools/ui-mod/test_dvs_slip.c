@@ -89,6 +89,17 @@ int main(void) {
                     const double late = (k.song - k.alone - apart) * 1000.0;
                     CHECK(fabs(late) < 4.0 + 4000.0 * wows[w], "%u: wow %.3f, speed %.2f, %d: the song is %.1f ms from where it would have been", block_size, k.wow, v, what, late);
                 }
+                /* Slow strokes whose top is just as fast as the record was: the hand is still on it. */
+                static const double strokes[] = {0.8, 1.0, 1.6};
+                for (int what = 0; what < 3 && w != 1 && p == 0; what++)
+                    for (double top = 0.96; top < 1.07; top += 0.01) {
+                        play(&k, v, 0.0, 0.05, 0.4, 0, 0, v);
+                        CHECK(k.s.hand, "%u: stopped", block_size);
+                        play(&k, 0, 0, 0, 2.0 / strokes[what], strokes[what], top * v, v);
+                        CHECK(k.hands == 0, "%u: wow %.3f, strokes of %.1f Hz, %.2f times as fast as the record ran: let go %d times", block_size, k.wow, strokes[what], top, (k.hands + 1) / 2);
+                        play(&k, 0.0, v, 0.25, 3.0, 0, 0, v);
+                        CHECK(!k.s.hand, "%u: let go", block_size);
+                    }
                 /* The hand moves the slider as well: another speed, and that counts. */
                 play(&k, v, 0.0, 0.05, 1.0, 0, 0, v);
                 play(&k, 0.0, v + 0.06, 0.25, 2.0, 0, 0, v);

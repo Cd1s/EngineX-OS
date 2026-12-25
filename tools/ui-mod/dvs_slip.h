@@ -8,7 +8,7 @@
  *
  *   no hand -> a hand    the record had run evenly, and is 7 % away from its speed over 1.5 ms, as in dvs_run.h: no slider and no finger that pushes the record along
  *                        to match two songs is that quick
- *   a hand -> no hand    the record is back at the speed it had, for 60 ms; or it runs evenly at another one for half a second
+ *   a hand -> no hand    the record is back at the speed it had and stays there, for 70 ms; or it runs evenly at another one for half a second
  *
  * Audio thread: no allocation, lock, wait, I/O or libc call. Original EngineX code.
  *
@@ -21,21 +21,22 @@
 #include "dvs_run.h"
 
 #define DVS_SLIP_NEAR 0.03            /* this near the old speed the record is back, */
-#define DVS_SLIP_BACK 0.06            /* s of it */
+#define DVS_SLIP_BACK 0.07            /* s of it, */
+#define DVS_SLIP_CALM 0.006           /* in which it changes by no more than this: a slow stroke of the hand that is just as fast at its top is no record that runs */
 #define DVS_SLIP_TURN 1.5             /* s: the mean speed over about a turn. No record runs evenly, and a scratch of some seconds has to end in time */
 #define DVS_SLIP_MOVED 0.005          /* so far from the last quarter of a second that mean is old: the slider was moved */
 
 struct dvs_slip {
     int ran, hand;                    /* the record has run evenly since the needle came down; a hand is on it */
     double fast, slow, mean;          /* its speed over 20 ms, 0.25 s and a turn; 1 = as it was cut. While a hand is on it slow and mean stand */
-    double other, even, near;         /* a hand: its speed over 0.25 s. s for which it runs evenly, and is back */
+    double other, even, near, back;   /* a hand: its speed over 0.25 s. s for which it runs evenly, and is back; and the speed with which that began */
     double speed;                     /* how fast the song goes on underneath */
 };
 
 /* The deck is not on the record any more. */
 static inline void dvs_slip_reset(struct dvs_slip *s) {
     s->ran = s->hand = 0;
-    s->fast = s->slow = s->mean = s->other = s->even = s->near = s->speed = 0.0;
+    s->fast = s->slow = s->mean = s->other = s->even = s->near = s->back = s->speed = 0.0;
 }
 
 static inline double dvs_slip_size(double x) { return x < 0.0 ? -x : x; }
@@ -65,6 +66,10 @@ static inline int dvs_slip_block(struct dvs_slip *s, const double *v, uint32_t n
     if (dvs_slip_size(s->fast - *at) > 0.05) *at = s->fast; /* not even: begin anew */
     s->even = *at > DVS_RUN_SLOWEST && *at < DVS_RUN_FASTEST && dvs_slip_size(s->fast - *at) < DVS_RUN_EVEN * *at ? s->even + dt : 0.0;
     if (s->hand) {
+        if (dvs_slip_size(s->fast - s->back) > DVS_SLIP_CALM * s->slow) {
+            s->back = s->fast;
+            s->near = 0.0;
+        }
         s->near = dvs_slip_size(s->fast - s->slow) < DVS_SLIP_NEAR * s->slow ? s->near + dt : 0.0;
         if (s->even >= DVS_RUN_AFTER) { /* the slider was moved meanwhile */
             s->slow = s->mean = s->other;

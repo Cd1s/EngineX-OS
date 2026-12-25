@@ -30,16 +30,15 @@ class Moved:
     """What a press did to the place of the track: by how much against the record, and where it would have been without the time since the press. A beat jump is
     the same by the first, a hot cue by the second: how long after the start of a round a button is pressed is the host's affair, and so is how often a loop
     goes round before the next press."""
-    def __init__(self, before, after, held=0.0, loop=0.0):
-        self.by, self.loop = after[0] - before[0] + SPEED * held, loop
+    def __init__(self, before, after, loop=0.0):
+        self.by, self.loop = after[0] - before[0], loop
         self.to = self.by + before[1]
-        self.within = 0.6 if held else NEAR  # a loop roll of half a second goes round one time more or less
 
     def near(self, other):
         if not isinstance(other, Moved):
             return False
         by, to = self.by - other.by, self.to - other.to
-        return min(abs(by - self.loop * round(by / self.loop) if self.loop else by), abs(to)) < self.within
+        return min(abs(by - self.loop * round(by / self.loop) if self.loop else by), abs(to)) < NEAR
 
     def __repr__(self):
         return "by %+.2f s to %.1f s" % (self.by, self.to)
@@ -136,8 +135,11 @@ def loop_buttons(ask, k, o):
     def pad(view, n, hold):
         def f():
             ask.js('tr("%s/Pads/View").string = "%s"' % (k.p, view)); time.sleep(0.3)
-            k.set("Pads/Pad%d/Action" % n, True); was = k.last; time.sleep(hold); loops = ask.state(k.d)["loop"]; k.set("Pads/Pad%d/Action" % n, False); till = k.last[2]; time.sleep(0.4)
-            return [str(ask.js('String(opt("%s/Pads/View").string)' % k.p)), loops, Moved(was, k.place(), till - was[2] if view == "ROLL" else 0.0)]
+            k.set("Pads/Pad%d/Action" % n, True); was = k.last; time.sleep(hold); loops = ask.state(k.d)["loop"]; k.set("Pads/Pad%d/Action" % n, False); time.sleep(0.4)
+            now = k.place()
+            if view == "ROLL":  # it leaves the song where it would have been (#506)
+                ask.check(abs(now[0] - was[0]) < NEAR, "a loop roll by pad %d for %.1f s: the song is %+.2f s from where it would have been" % (n, hold, now[0] - was[0]))
+            return [str(ask.js('String(opt("%s/Pads/View").string)' % k.p)), loops, Moved(was, now)]
         return f
     out = {
         "beat jump forward": (lambda: k.press("Track/BeatJump/JumpForward"), None), "beat jump back": (lambda: k.press("Track/BeatJump/JumpBack"), None),
@@ -228,6 +230,11 @@ def two_decks(ask, a, b):
     for name, do in (("PLAY on and off", lambda: (a.set("Play", True), time.sleep(0.5), a.set("Play", False))), ("CUE", lambda: a.press("Track/CueAction", 0.3)), ("another song", lambda: (a.put("two"), a.has("two")))):
         do(); time.sleep(0.8); now = a.look(), b.look()
         ask.check(same([None, now[1][:6] + [apart(now[1])]], [None, was[1][:6] + [apart(was[1])]]) and abs(now[0][5] - was[0][5]) < 0.06 and not now[0][0], "%s on one deck: both go on with their records: %s" % (name, show(now)))
+    # What goes on underneath belongs to one deck: a loop roll and, with SLIP on, a held hot cue. Afterwards both songs are where they would have been (#506).
+    ask.js('tr("%s/Pads/View").string = "ROLL"' % a.p); a.set("Track/SlipMode", True); a.press("Track/QuickCue1"); time.sleep(1.5)  # the new song has no hot cue yet: this sets it
+    for name, what in (("a loop roll", "Pads/Pad5/Action"), ("SLIP, a held hot cue", "Track/QuickCue1")):
+        was = a.place(), b.place(); a.set(what, True); time.sleep(1.3); under = [ask.js('!!(opt("%s/Track/SlipModeActive") || {}).state' % x.p) for x in (a, b)]; a.set(what, False); time.sleep(0.5); now = a.place(), b.place()
+        ask.check(under == [True, False] and all(abs(x[0] - y[0]) < NEAR for x, y in zip(was, now)), "%s on one deck: both songs are where they would have been: %s" % (name, show([y[0] - x[0] for x, y in zip(was, now)])))
     ask.stop(3.0)
 
 
