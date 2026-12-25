@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-24"
+DATE = "2026-12-25"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -102,7 +102,7 @@ MODS = [
          description=tri("通过状态栏 TimeIndicator.qml 叠加层与轻量级 loopback Go helper（读取 /proc/stat 与 /proc/meminfo），在顶部时间旁每 2 秒刷新显示 CPU 与内存占用百分比。未启用或 helper 未运行时自动隐藏，不影响原生时钟显示。", "透過狀態列 TimeIndicator.qml 疊加層與輕量級 loopback Go helper（讀取 /proc/stat 與 /proc/meminfo），於頂部時間旁每 2 秒重新整理顯示 CPU 與記憶體佔用百分比。未啟用或 helper 未執行時自動隱藏，不影響原生時鐘顯示。", "Overlays TimeIndicator.qml in the top status bar and pairs it with a lightweight loopback Go helper reading /proc/stat and /proc/meminfo to display live CPU and RAM usage next to the clock every 2 seconds. Automatically hides the load readout if the helper is not running."),
          initialComments=[comment("Djpd66", "display CPU and RAM load at the top, next to the time", 296, "", "2026-11-17")],
          ),
-    dict(id="usb-4ch-mixer", version="1.2.0", category="audio", issueNumber=381,
+    dict(id="usb-4ch-mixer", version="1.2.1", category="audio", issueNumber=381,
          author="EngineX Official", tags=["USB Audio", "DJM-450", "8ch", "24-bit", "Dual Layer"],
          name=tri("USB 四轨混音输出 (DJM-450)", "USB 四軌混音輸出 (DJM-450)", "USB 4-Channel Mixer (DJM-450)"),
          summary=tri("自动识别 DJM-450 插在左机或右机，导出双 SC5000 四层独立立体声（8 声道 48 kHz 24-bit PCM）并附独立 EXQM 节拍元数据通道。", "自動辨識 DJM-450 插在左機或右機，匯出雙 SC5000 四層獨立立體聲（8 聲道 48 kHz 24-bit PCM）並附獨立 EXQM 節拍中繼資料通道。", "Auto-detects DJM-450 on either Left or Right SC5000 and exports dual-deck 4-layer audio as an 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."),

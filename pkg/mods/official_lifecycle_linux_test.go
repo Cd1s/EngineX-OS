@@ -81,7 +81,7 @@ func TestOfficialModStartsCleanAndStopsFromANewLauncherWithoutOrphans(t *testing
 	} else {
 		ln.Close()
 	}
-	pkg, err := os.ReadFile("../../docs/mods/packages/usb-4ch-mixer-1.2.0.tar.gz")
+	pkg, err := os.ReadFile("../../docs/mods/packages/usb-4ch-mixer-1.2.1.tar.gz")
 	if err != nil {
 		t.Fatal(err)
 	}

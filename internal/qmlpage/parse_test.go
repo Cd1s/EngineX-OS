@@ -1,6 +1,10 @@
 package qmlpage
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -163,5 +167,62 @@ func checkComplete(t *testing.T, path string, p *page, n *node) {
 	}
 	if next != n.close {
 		t.Errorf("%s: before the end of %s: %v", path, n.typ, p.fail(next, p.word(next)))
+	}
+}
+
+// Every page of every Mod that we offer: Engine does not load a page with a mistake in it, and the Mod says nothing about it.
+func TestEveryPageOfOurModsIsReadable(t *testing.T) {
+	mods, pages := "../../docs/mods", 0
+	read := func(where, src string) {
+		pages++
+		if _, err := parse(src); err != nil {
+			t.Errorf("%s: %v", where, err)
+		}
+	}
+	if err := filepath.WalkDir(filepath.Join(mods, "src"), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".qml") {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			read(path, string(raw))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	packages, err := filepath.Glob(filepath.Join(mods, "packages", "*.tar.gz"))
+	if err != nil || len(packages) == 0 {
+		t.Fatal("no packages", err)
+	}
+	for _, path := range packages {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		for in := tar.NewReader(gz); ; {
+			h, err := in.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(path, err)
+			}
+			if strings.HasSuffix(h.Name, ".qml") {
+				raw, err := io.ReadAll(in)
+				if err != nil {
+					t.Fatal(path, err)
+				}
+				read(filepath.Base(path)+" "+h.Name, string(raw))
+			}
+		}
+	}
+	if pages < 50 {
+		t.Errorf("only %d pages found", pages)
 	}
 }

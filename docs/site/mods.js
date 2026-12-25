@@ -48,11 +48,11 @@
     { id: "cpu-ram-monitor", name: "CPU & RAM Load", version: "1.0.0", author: "EngineX OS", category: "system", issues: [296],
       description: L("在顶部状态栏时间旁实时显示 CPU 与内存占用。", "於頂部狀態列時間旁即時顯示 CPU 與記憶體佔用。", "Display live CPU and RAM load in the top status bar next to the clock."),
       models: ALL16, packages: [pkg("cpu-ram-monitor", "1.0.0")] },
-    { id: "usb-4ch-mixer", name: "USB 4-Channel Mixer (DJM-450)", version: "1.2.0", author: "EngineX OS", category: "audio", issues: [381],
+    { id: "usb-4ch-mixer", name: "USB 4-Channel Mixer (DJM-450)", version: "1.2.1", author: "EngineX OS", category: "audio", issues: [381],
       description: L("自动识别 DJM-450 插在左机或右机，导出双 SC5000 四层独立立体声（CH1 Left A · CH2 Right A · CH3 Left B · CH4 Right B）8 声道 48 kHz 24-bit USB 音频输出。",
         "自動辨識 DJM-450 插在左機或右機，匯出雙 SC5000 四層獨立立體聲（CH1 Left A · CH2 Right A · CH3 Left B · CH4 Right B）8 聲道 48 kHz 24-bit USB 音訊輸出。",
         "Auto-detects DJM-450 on either Left or Right SC5000 and streams 8-channel 48 kHz 24-bit PCM (CH1 Left A · CH2 Right A · CH3 Left B · CH4 Right B) over USB."),
-      models: ALL16, packages: [pkg("usb-4ch-mixer", "1.2.0")] },
+      models: ALL16, packages: [pkg("usb-4ch-mixer", "1.2.1")] },
   ].map((m) => ({ ...m, official: true }));
 
   const UI = {
