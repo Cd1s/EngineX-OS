@@ -150,8 +150,8 @@ tap4-hook arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_tap4_ho
 tap4-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_tap4_hook.c $LIBS -o $O && $O
 sclive-aux-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_sclive_aux.c $LIBS && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 mixstream-hook-armhf arm32 $A32 -O2 -o $O tools/ui-mod/test_mixstream_hook.c $LIBS && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
-local-sources arm gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_AZ04
-local-sources-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+local-sources arm gcc -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_AZ04
+local-sources-armhf arm32 $A32 -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 stagelinq-wlan-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stagelinq_wlan.c $LIBS && $O $ENGINE_SCLIVE4
 battery-brightness-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_battery_brightness.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 rest-hidden-waveforms arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_rest_hidden_waveforms.c $LIBS -o $O && $O
