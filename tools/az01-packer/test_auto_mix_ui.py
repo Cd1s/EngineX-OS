@@ -162,6 +162,10 @@ for (const [side, x, kind] of [["SendRight", 0.02, "continue"], ["SendRight", 0.
   u = make({decks: 2, list}); u.touchMixer(0, "x", x); u.mixer["2Crossfader/" + side] = true; u.begin(1, 0); u.until(s => s.starts.length === 1)
   assert.equal(u.starts[0][3], kind, side + " " + x)
 }
+// a unit that can turn its faders round (SYSTEM ONE): down is loud there
+for (const [level, kind] of [[1, "continue"], [0, "mix"]]) {
+  u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", level); u.mixer["2Volume/Reverse"] = true; u.begin(1, 0); u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], kind, "turned round, " + level)
+}
 // it is pulled down when the song is on the deck already: that song is taken off again, and Continue plays it and not the one after it
 u = make({decks: 2, list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "ready"); u.run(3000); u.touchMixer(2, "Volume/Level", 0)
 u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(mixes(u), 0)

@@ -10,6 +10,7 @@ Cases (AM_CASES, default "list"):
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
+  open    a unit that mixes in Engine: what the page says about a deck (it can be heard) against what comes out, for faders, crossfader, sides, reverse
   emptied deck 2 was emptied while it played: Engine would start the next song there by itself. It is not heard before the transition
   fresh   a song that has never been played: it is analysed while it plays, and still goes out with its sound and its bars
   mod     the Mod Automix DJ is on (JP11, installed by SFX_BEFORE, with auto_mix=1 in SFX_SETTINGS): ours keeps out of the way, and the Mod mixes
@@ -579,6 +580,42 @@ def case_shut(names, ends):
         w.stop = True
         check(v and v["decks"][0]["song"] == names[3], "%s: the next song plays on the same deck" % what, v and [(d["song"], d["plays"]) for d in v["decks"]])
         check(not any(q["phase"] == "mix" for q in w.looks), "%s: no transition" % what, sorted({(q["phase"], q["why"]) for q in w.looks}))
+    quiet_decks()
+    console()
+
+
+def case_open(names, ends):
+    if PLAYER:
+        return
+    mode(0)
+    quiet_decks()
+    console()
+    begin(names[7], 2)
+    tr("/Engine/Deck2/Track/SetSongPosition", 0.1, "value")
+    ch = "/Engine/Mixer/Channel2/"
+    was = [tr(ch + "Crossfader/" + k) for k in ("SendLeft", "SendRight")]
+    say("INFO", "channel 2 stands on", ["left", was[0], "right", was[1], "reverse", js("(function(){const t=tr('%sVolume/Reverse');return t?!!t.state:null})()" % ch)])
+    wrong, loudest = [], 0.0
+    for side in ("Left", "Right", ""):
+        for k in ("Left", "Right"):
+            tr(ch + "Crossfader/Send" + k, k == side)
+        for reverse in (False, True):
+            tr(ch + "Volume/Reverse", reverse)
+            for cross in (False, True):
+                tr("/Engine/Mixer/CrossfaderReverse", cross)
+                for level, x_ in ((1.0, 0.5), (0.0, 0.5), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)):
+                    tr(ch + "Volume/Level", level, "value")
+                    tr("/Engine/Mixer/CrossfaderPosition", x_, "value")
+                    time.sleep(0.45)
+                    y, _ = heard(frames() - int(0.3 * RATE), int(0.3 * RATE))
+                    rms, says = float(np.sqrt(np.mean(y ** 2))), js("root.scAmOpen(2)")
+                    loudest = max(loudest, rms)
+                    wrong.append((side or "neither", "reverse" if reverse else "", "cross reverse" if cross else "", level, x_, round(rms, 5), says))
+    bad = [w for w in wrong if (w[5] > 0.05 * loudest) != w[6]]
+    check(loudest > 0.001 and not bad, "a deck that the page calls open is heard, and no other", bad or "%d positions" % len(wrong))
+    tr(ch + "Volume/Reverse", False), tr("/Engine/Mixer/CrossfaderReverse", False)
+    for k, v in zip(("SendLeft", "SendRight"), was):
+        tr(ch + "Crossfader/" + k, bool(v))
     quiet_decks()
     console()
 
