@@ -74,6 +74,9 @@ def run(cmd, **how):
     if plain is None or set(how) - {"capture_output", "text", "check", "stdout", "stderr"}:
         return subprocess.run(cmd, **how)
     rest, qrc, out = plain
+    if out.resolve().parent == Path(tempfile.gettempdir()).resolve():
+        # The archive is written beside the packs, where no temporary folder's end removes it (17 MB a run).
+        raise ValueError(f"{out}: build into a folder below your own temporary folder, or the archive stays behind")
     build_env = [os.environ.get(k, "") for k in ("ENGINEX_RELEASE", "ENGINEX_BUILD_TAG", "ENGINEX_BUILD_TRACK")]
     key = hashlib.sha256(json.dumps([sources(), rest, str(qrc), build_env]).encode()).hexdigest()[:24]
     kept = place() / key

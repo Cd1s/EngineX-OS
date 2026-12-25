@@ -58,6 +58,12 @@ class PacksOnceTest(unittest.TestCase):
         self.assertEqual((self.tmp / "three/en/a.qml").read_text(), "stock release")
         self.assertEqual(self.builds(), 2)
 
+    def test_no_archive_is_left_beside_a_temporary_folder(self):
+        with mock.patch.object(packs_once.tempfile, "gettempdir", lambda: str(self.tmp)):
+            with self.assertRaisesRegex(ValueError, "stays behind"):
+                self.build(self.tmp / "lab/qrc", "one")
+        self.assertFalse((self.tmp / "one.tar.gz").exists())
+
     def test_other_sources_are_another_build(self):
         self.build(self.tmp / "lab/qrc", "one")
         with mock.patch.object(packs_once, "sources", lambda: "v2"):

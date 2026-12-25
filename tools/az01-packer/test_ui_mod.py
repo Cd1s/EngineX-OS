@@ -29280,11 +29280,11 @@ class SyncGuardToleranceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
-                 "--qrc", str(qrc), "--out", tmp],
+                 "--qrc", str(qrc), "--out", tmp + "/packs"],
                 capture_output=True, text=True,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            en = Path(tmp) / "en"
+            en = Path(tmp) / "packs/en"
             main_qml = (en / "Skins/Embedded/EmbeddedMain.qml").read_text()
             root_main_qml = (en / "Skins/Embedded/main.qml").read_text()
             gcfg = (en / "ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml").read_text()
@@ -29510,11 +29510,11 @@ console.log("OK");
         with tempfile.TemporaryDirectory() as tmp:
             proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
-                 "--qrc", str(qrc), "--out", tmp],
+                 "--qrc", str(qrc), "--out", tmp + "/packs"],
                 capture_output=True, text=True,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+            main_qml = (Path(tmp) / "packs/en/Skins/Embedded/EmbeddedMain.qml").read_text()
 
             fn_need = re.search(r"\tfunction scHarmonicSyncNeed\(masterBpm, origBpm\)\s*\{[\s\S]*?\n\t\}", main_qml)
             fn_mbpm = re.search(r"\tfunction scSyncGuardMasterBpm\(deckIdx\)\s*\{[\s\S]*?\n\t\}", main_qml)
@@ -30015,11 +30015,11 @@ console.log("OK_LATE_UNDEFINED");
         with tempfile.TemporaryDirectory() as tmp:
             proc = packs_once.run(
                 [sys.executable, str(BUILD_PACKS),
-                 "--qrc", str(qrc), "--out", tmp],
+                 "--qrc", str(qrc), "--out", tmp + "/packs"],
                 capture_output=True, text=True,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            main_qml = (Path(tmp) / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
+            main_qml = (Path(tmp) / "packs/en/Skins/Embedded/EmbeddedMain.qml").read_text()
             self._assert_notifier_behavior(main_qml)
 
 
