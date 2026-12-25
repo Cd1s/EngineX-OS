@@ -61,7 +61,8 @@
 	}
 	function scAmSwitched() {
 		if (scAutoMixOn) return
-		if (scAm.phase !== "wait") scAmLetGo("off")
+		if (scAm.phase === "mix" || scAm.phase === "close") scAmLetGo("off")
+		else if (scAm.phase !== "wait") scAmLeave("off") // Continue goes on from here
 		scAm.glide = null
 		scAmQuick = false
 	}
@@ -163,6 +164,7 @@
 			const h = scAm.heard[d] || (scAm.heard[d] = {song: look.song, ms: 0, at: now, touched: 0, pos: look.pos})
 			if (h.song !== look.song) {
 				h.song = look.song; h.ms = 0
+				delete scAm.played[d]; delete scAm.ours[d] // also when it is the same one again: somebody has loaded it
 				// The song we have asked for, also when it comes after we have given up waiting (a slow stream): it is not the DJ's.
 				if (scAm.coming && scAm.coming.deck === d && look.song && look.song !== scAm.coming.before && now - scAm.coming.at < 180000) { scAm.ours[d] = look.song; scAm.coming = null }
 				else h.touched = now
@@ -175,7 +177,7 @@
 			h.hands = hands; h.at = now; h.pos = look.pos
 			// After a transition that the DJ took over, the old song runs out beside the new one. Continue would play another one there.
 			if (scAm.guard[d] && (scAm.guard[d] !== look.song || !look.plays)) delete scAm.guard[d]
-			if (scAm.guard[d] && look.len - look.pos < 350 && looks.some((o, i) => o && i !== d && o.plays)) { scAmPlay(d, false); delete scAm.guard[d] }
+			if (scAm.guard[d] && look.len - look.pos < 500 && looks.some((o, i) => o && i !== d && o.plays)) { scAmPlay(d, false); delete scAm.guard[d] }
 		}
 	}
 

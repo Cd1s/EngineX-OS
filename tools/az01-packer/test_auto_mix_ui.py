@@ -193,6 +193,24 @@ u.until(s => s.starts.length === 1)
 assert.deepEqual(u.starts[0].slice(1), [2, 2, "mix"])
 """)
 
+    def test_a_song_that_is_loaded_again_by_hand_stays(self):
+        self.sim(self.LIST + """
+// deck 2 has played it to the end; the DJ takes it from the list once more, to play it again: it is theirs now
+const again = song(50, 120, 200000), u = make({decks: 2, list, others: [again]}); u.begin(1, 0); u.deck[1].pos = 1000
+u.deck[2].song = again; u.deck[2].plays = true; u.run(22000); u.deck[2].plays = false; u.run(300); u.deck[2].song = null; u.run(300); u.deck[2].song = again
+u.until(s => s.starts.length === 2); assert.deepEqual(u.starts[1].slice(1), [1, 2, "continue"]); assert.equal(u.deck[2].song, again)
+""")
+
+    def test_from_auto_mix_to_continue_no_song_is_left_out(self):
+        self.sim(self.LIST + """
+for (const phase of ["ready", "armed"]) {
+  const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === phase); u.run(300)
+  u.root.scAutoMixOn = false; u.root.scAmSwitched(); u.frozen = true; u.run(100)
+  assert.equal(u.deck[2].song, null, phase + ": taken off again"); assert.equal(u.deck[2].sync, "Off")
+  u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"], phase); assert.equal(u.deck[2].gain, 1)
+}
+""")
+
     def test_a_copy_a_record_and_a_cd_player_are_not_free(self):
         self.sim(self.LIST + """
 let u = make({decks: 4, list, copies: [2]}); u.begin(1, 0); u.root.scDvsOn = [false, false, false, false, true]; u.until(s => s.starts.length === 1)
