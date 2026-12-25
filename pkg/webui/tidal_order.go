@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// tidalOrdered are the lists of the DJ's own TIDAL account that TIDAL hands out in an order of one's choice.
+// tidalOrdered are the lists TIDAL hands out in an order of one's choice: its playlists, whoever made them, and the liked tracks.
 var tidalOrdered = regexp.MustCompile(`^/v1/(?:playlists/[^/]+/(?:items|tracks)|users/\d+/favorites/tracks)$`)
 
 // tidalOrders is what TIDAL calls the choices of the sort menu it knows. Tempo, key and rating are not among them: such a list

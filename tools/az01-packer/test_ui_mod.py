@@ -28119,6 +28119,21 @@ api.isTrackListUpdating = true; scQueueSortSave('bpm', 'asc', true, list); turn(
 api.isTrackListUpdating = false; scReloadStreamList(list); assert.deepEqual([refreshes, waits], [2, 1]);
 """)
         again = main[main.index("id: scSortAgain"):][:700]
+        # Engine may never say that it is done (the CDJ has gone): asked five times a second, for twenty seconds at the most, and the list is not loaded meanwhile.
+        wait = re.search(r"function wait\(list\) \{.*?\}\n", again).group(0)
+        tick = re.search(r"onTriggered: \{\n(.*?)\n\t\t\}", again, re.S).group(1)
+        self.run_js("""
+const list = {}, Planck = { librarianController: { currentCollectionController: list } };
+var collection = null, left = 0, running = false, reloads = 0;
+function restart() { running = true }
+%s
+const root = { scReloadStreamList(x) { reloads++; wait(x) } }; // as it does while isTrackListUpdating
+wait(list);
+let ticks = 0;
+while (running) { assert.ok(++ticks < 1000, 'no end'); running = false; %s }
+assert.deepEqual([ticks, reloads, left], [100, 99, 0]);
+wait(list); running = false; Planck.librarianController.currentCollectionController = {}; { %s } assert.equal(running, false, 'another list is open');
+""" % (wait, tick, tick))
         self.assertIn("root.scReloadStreamList(collection)", again)
         self.assertIn("currentCollectionController === collection", again)  # another list may be open by now
         self.assertIn("|| scSortAgain.running", main)

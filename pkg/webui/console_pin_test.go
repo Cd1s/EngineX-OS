@@ -116,6 +116,25 @@ func TestTheBrowserStaysSignedIn(t *testing.T) {
 	}
 }
 
+// Through a public link the browser speaks HTTPS and the tunnel plain HTTP with the unit. A cookie that lasts for a month must not
+// go out over plain HTTP to that address; on the DJ's own network there is nothing but plain HTTP.
+func TestACookieThatCameByHTTPSStaysThere(t *testing.T) {
+	c := newSignIn(t, t.TempDir())
+	for proto, want := range map[string]bool{"": false, "http": false, "https": true, "https, http": true} {
+		r := httptest.NewRequest("POST", "/login", strings.NewReader("token=ABCD-EFGH"))
+		r.RemoteAddr = "192.0.2.10:5555"
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		c.s.ServeHTTP(w, r)
+		if k := consoleCookie(w); k == nil || k.Secure != want {
+			t.Errorf("%q: %+v, want Secure %v", proto, k, want)
+		}
+	}
+}
+
 func TestAPINOpensTheConsole(t *testing.T) {
 	c := newSignIn(t, t.TempDir())
 	if page := c.do("GET", "/", "", "", "192.0.2.10").Body.String(); strings.Contains(page, "data-pin") {

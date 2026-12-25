@@ -1169,12 +1169,18 @@ func consoleURL(r *http.Request) string {
 	if ip := net.ParseIP(host); host == "" || host == "localhost" || host == "enginex.lan" || host == migration.PlaceholderHost || (ip != nil && ip.IsLoopback()) {
 		return "http://" + lanHost() + ":8080"
 	}
-	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(proto), "https") || strings.HasSuffix(name, ".trycloudflare.com") {
+	if overHTTPS(r) || strings.HasSuffix(name, ".trycloudflare.com") {
 		scheme = "https"
 	}
 	return (&url.URL{Scheme: scheme, Host: r.Host}).String()
+}
+
+// overHTTPS says whether the browser came by HTTPS, also when that ends in front of the unit (a tunnel). The word of the
+// request is enough: only that browser's own cookie and link go by it.
+func overHTTPS(r *http.Request) bool {
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 // legacyAccessCode matches codes from older releases: providers.RandomID (43 base64url) or 32 hex.
@@ -1304,7 +1310,7 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (ok, locked 
 		}
 	}
 	if ok, locked = s.tryCode(r, v); !ok && cookie {
-		http.SetCookie(w, &http.Cookie{Name: "stream_sync", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
+		http.SetCookie(w, &http.Cookie{Name: "stream_sync", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
 	} else if ok && cookie {
 		// A cookie from before sign-in sessions carried the code itself: replace it.
 		s.setConsoleCookie(w, r)
@@ -1323,7 +1329,7 @@ func (s *Server) setConsoleCookie(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func sendConsoleCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{Name: "stream_sync", Value: token, Path: "/", MaxAge: int(consoleSessionTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
+	http.SetCookie(w, &http.Cookie{Name: "stream_sync", Value: token, Path: "/", MaxAge: int(consoleSessionTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: overHTTPS(r)})
 }
 
 var errAuthLocked = errors.New("too many wrong access codes, try again in a minute")
