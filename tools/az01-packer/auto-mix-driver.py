@@ -587,6 +587,8 @@ def case_emptied(names, ends):
     ui("autoMixBars=2")
     quiet_decks()
     console()
+    for d in DECKS[2:]:  # four decks: only deck 2 is free
+        tr("/Engine/Mixer/Channel%d/Volume/Level" % d, 0.0, "value")
     begin(names[8], 2)
     time.sleep(1.5)
     js("(root.scPress('/Engine/Deck2/Unload'), 1)")
@@ -617,6 +619,7 @@ def case_emptied(names, ends):
         say("INFO", "Engine had started it by itself", "%d looks" % len(plays))
     w.stop = True
     quiet_decks()
+    console()
 
 
 ROW = "find(o => o.objectName === 'EngineX_Continue')"
@@ -745,10 +748,10 @@ def case_night(names, ends):
     w = Watch()
     w.start()
     begin(names[0])
-    done, rss, t0, state = 0, [], time.time(), {}
+    done, rss, t0, state, most = 0, [], time.time(), {}, float(os.environ.get("AM_NIGHT_JUMP", "8"))
     while done < count and time.time() - t0 < count * 45:
         v = w.last()
-        if v and hurry(v, state, 8.0):
+        if v and hurry(v, state, most):
             done += 1
             rss.append(memory())
             old = (frames() - 60 * RATE) * 4 * a.channels // 1048576  # the recording lies in the host's memory: only its last minute is kept
