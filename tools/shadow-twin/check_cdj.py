@@ -112,8 +112,15 @@ class Cdj(Bench):
         who, at = wait_for(lambda: twin.evj(SIDE, find), timeout=20, label=f"{title} in the list")
         twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{who}/CurrentIndex").unnormalized = {at}; "row"')
         time.sleep(0.3)
-        twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
-        wait_for(lambda: (d := deck_info(SIDE, 1))["loaded"] and d["analyzed"], timeout=40, label=f"{title} on deck 1")
+        ready = lambda: (d := deck_info(SIDE, 1))["loaded"] and d["analyzed"] and not d["loading"]  # noqa: E731
+        for press in range(4):  # a press right after the start can get lost, nothing happens on the deck then
+            twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
+            try:
+                wait_for(ready, timeout=10, label=f"{title} on deck 1")
+                break
+            except AssertionError:
+                if press == 3:
+                    raise
         time.sleep(1.0)
         twin.ev(SIDE, "root.rtTr('/Engine/Deck1/Play').state = true; 'play'")
         wait_for(lambda: twin.evj(SIDE, "JSON.stringify(!!root.rtTr('/Engine/Deck1/PlayState').state)"), timeout=10, label="deck 1 plays")
