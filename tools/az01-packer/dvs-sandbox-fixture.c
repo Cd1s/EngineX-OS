@@ -371,6 +371,25 @@ static void unit_platters(int32_t *out, unsigned long frames) {
     }
 }
 
+/* The same two numbers on a SC LIVE 4 (SBX_HALVES=1): how loud a record is on its input, and an open input's hiss, each in the 16 bits it has there. */
+static int32_t unit_loud16(int16_t v, unsigned second) {
+    return unit && unit->loud[second] > 0.0 ? (int32_t)lrint(fmax(-32768.0, fmin(32767.0, v * unit->loud[second]))) : v;
+}
+static void unit_halves(int32_t *out, unsigned long frames) {
+    static uint32_t seed = 11u;
+    if (!unit || !(unit->hiss > 0.0)) return;
+    for (unsigned long i = 0; i < frames * 2u; i++) {
+        int32_t half[2] = {(int16_t)((uint32_t)out[i] >> 16), (int16_t)((uint32_t)out[i] & 0xffffu)};
+        for (unsigned h = 0u; h < 2u; h++) {
+            double sum = -6.0;
+            for (int k = 0; k < 12; k++) { seed = seed * 1664525u + 1013904223u; sum += seed / 4294967296.0; }
+            const int32_t v = half[h] + (int32_t)lrint(sum * unit->hiss * 32768.0);
+            half[h] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+        }
+        out[i] = (int32_t)((uint32_t)half[0] << 16 | ((uint32_t)half[1] & 0xffffu));
+    }
+}
+
 static void loop_read(int32_t *out, snd_pcm_sframes_t frames);
 /* SBX_TONES=1: capture channel c (0-based) carries its own steady tone, 311 + 137 * c Hz at -12 dBFS, so the output
  * shows which capture channels Engine really uses. */
@@ -596,7 +615,10 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
                 if (al > cap_peak_in) cap_peak_in = al;
                 if (ar > cap_peak_in) cap_peak_in = ar;
                 int32_t *f = out + i * in_channels + (halves ? 0u : p * 2u);
-                if (unit && unit->loud[p != pair] > 0.0) { /* with all 24 bits of the converter */
+                if (halves) {
+                    l = (int16_t)unit_loud16(l, p != pair);
+                    r = (int16_t)unit_loud16(r, p != pair);
+                } else if (unit && unit->loud[p != pair] > 0.0) { /* with all 24 bits of the converter */
                     const double loud = unit->loud[p != pair] * 65536.0;
                     f[0] = (int32_t)(fmax(-32768.0 * 65536.0, fmin(32767.0 * 65536.0, l * loud)) / 256.0) * 256;
                     f[1] = (int32_t)(fmax(-32768.0 * 65536.0, fmin(32767.0 * 65536.0, r * loud)) / 256.0) * 256;
@@ -612,6 +634,7 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
         loop_read(out, rc);
     }
     if (recmix_on()) recmix_fill(out, (unsigned long)rc);
+    if (halves && in_channels == 2u) unit_halves(out, (unsigned long)rc);
     unit_platters(out, (unsigned long)rc);
     return rc;
 }

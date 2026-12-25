@@ -29,6 +29,7 @@
 #   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
+#   SBX_CARTRIDGE=<mV> (JP21, RMZ2: the record on the microphone inputs comes straight from the cartridge, dvs-cartridge-check.py),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
 #   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
 #   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones, and has a drive to record to: dvs-stems-check.py),
@@ -698,7 +699,7 @@ if [ "${PANEL_TOO:-0}" = 1 ]; then
     PRELOAD=$PRELOAD:/tmp/ctlseq.so
     PANEL=(CTLSEQ_TRACE=/tmp/ctlseq-trace.log CTLSEQ_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$BOARD")")
 fi
-[ "$BOARD" != RMZ2 ] || PANEL+=(SBX_UNIT=1)
+case "$BOARD:${SBX_CARTRIDGE:-0}" in RMZ2:* | JP21:[1-9]*) PANEL+=(SBX_UNIT=1) ;; esac
 PLATFORM=eglfs
 if [ "$KIND" = az04 ]; then
     printf '{"screens":[{"name":"panel","x":0,"y":0,"width":1280,"height":800,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}\n' > "$R/tmp/screen.json"

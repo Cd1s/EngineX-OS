@@ -7,7 +7,7 @@ The script has run(ask). `ask` puts songs on decks, turns records under a hand, 
 (dvs-ask-probe.qml). SBX_KEYLOCK=1 or 0: Key Lock on or off for every deck that gets a song; a deck follows its record the same way with both (#333).
 SBX_BESIDE=1 (JP21, RMZ2): the unit's other turntable plays all the time as well: Deck 1 follows a record on AUX while Deck 2 on the microphone inputs is looked at,
 or the other way round. Its fader is down, its record never changes, and at the end it is checked that its deck went evenly with it through all of the script.
-SBX_CARTRIDGE=<mV> (RMZ2): the record on the microphone inputs comes straight from the cartridge, so loud and without the curve of a phono preamp.
+SBX_CARTRIDGE=<mV> (JP21, RMZ2): the record on the microphone inputs comes straight from the cartridge, so loud and without the curve of a phono preamp.
 SYSTEM ONE's motor platters are there: they turn when Engine starts their motors, and `ask.platter(deck, speed)` is a hand on one.
 SBX_HOLD=1: the unit stays up afterwards; put JavaScript into <work dir>/ask.js and read <work dir>/ask.out.
 """
@@ -93,11 +93,13 @@ class Ask:
         self.starts = 0
         # SYSTEM ONE: turns a second of the left and the right motor platter, how loud the first and the second record are on their inputs, an input's hiss, and
         # how many marks a platter has (the bench's own part, dvs-sandbox-fixture.c)
-        self.unit = np.memmap(root + "/tmp/unit", "<f8", "w+", shape=(6,)) if board == "RMZ2" else None
+        self.cartridge = float(os.environ.get("SBX_CARTRIDGE", "0"))
+        self.unit = np.memmap(root + "/tmp/unit", "<f8", "w+", shape=(6,)) if board == "RMZ2" or board == "JP21" and self.cartridge else None
         if self.unit is not None:
             self.unit[:] = (0, 0, 1, 1, 10 ** (-102 / 20), MARKS)
-            self.hands, self.cartridge = {}, float(os.environ.get("SBX_CARTRIDGE", "0"))
-            threading.Thread(target=self.motors, daemon=True).start()
+            if board == "RMZ2":
+                self.hands = {}
+                threading.Thread(target=self.motors, daemon=True).start()
         me = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
