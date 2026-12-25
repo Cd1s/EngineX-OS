@@ -496,7 +496,11 @@ const dbClients = 48
 
 // streamAnalysisWait is how long an answer waits for a streamed song's analysis that is being made. The player shows its other lists
 // meanwhile late, but it does not give up.
-const streamAnalysisWait = 700 * time.Millisecond
+const (
+	streamAnalysisWait = 700 * time.Millisecond
+	streamLoadWait     = 2500 * time.Millisecond // a player that takes a song waits that long for it to begin to come in, then it cannot load it
+	streamListWait     = 3 * time.Second         // and one that opens a list, for its songs; the next time it opens it they are there
+)
 
 // analysis is what the files of song t say, nil without any.
 func (s *DBServer) analysis(m *dbMedium, t rekordbox.Track, wait time.Duration) *trackAnalysis {
