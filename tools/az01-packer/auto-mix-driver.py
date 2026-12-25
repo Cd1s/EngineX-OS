@@ -25,8 +25,8 @@ CASES = os.environ.get("AM_CASES", "list").split()
 PLAYER = a.board in ("JP07", "JP08", "JP13", "JP14")
 FOUR = a.board in ("JC11", "JC11S", "JP21", "JP24", "RMZ2")
 DECKS = (1, 2, 3, 4) if FOUR else (1, 2)
-# tempo and length of the songs; between 101 and 168 no pitch fader reaches: that one is a plain fade
-SONGS = [(120, 62), (124, 70), (128, 66), (122, 75), (116, 60), (108, 64), (101, 68), (168, 61), (174, 72), (165, 65)]
+# Tempo and length of the songs, in the order of the list: it stands by tempo, and Engine counts 174 as 87. From 124 to 135 no pitch fader reaches: a plain fade.
+SONGS = [(174, 72), (90, 74), (96, 70), (101, 68), (108, 64), (116, 60), (120, 62), (124, 70), (135, 66), (140, 65)]
 SLOWLY = os.environ.get("AM_SLOWLY") == "1"  # every song from its beginning to its end
 TAIL = 3.0  # seconds of silence at the end of a file: the transition has to end with the sound, not with the file
 STICK = a.root + "/media/STICK"
@@ -179,12 +179,10 @@ def prepare(count=len(SONGS)):
         except sqlite3.Error:
             return {}
     # Into the library first, then from the list to a deck: by its path a deck takes a song before the library has it, and the analysis of a short one is lost.
-    # The list stands newest first: the last song goes in first.
-    for name in reversed(names):
+    for name in names:
         if name not in rows_():
             js("importTrack(%s)" % json.dumps("/media/STICK/music/" + name))
             until(rows_, lambda v: name in v, 15, 0.2)
-            time.sleep(1.3)
     for k in range(4 * count):
         have = rows_()
         left = [n for n in names if not have.get(n, (0, False))[1]]
