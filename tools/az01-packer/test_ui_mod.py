@@ -21312,8 +21312,8 @@ assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off')
         return self._new(self.SPEED)
 
     def test_every_pitch_value_can_be_held(self):
-        """Two decks beside each other draw it on another page than one wide deck, and Engine has two ways to build a deck: in the real
-        SC LIVE 4 Engine holding it did nothing in the layout most people play with (#581)."""
+        """An upright screen (SYSTEM ONE) draws it on another page than a wide one, and Engine has two ways to build a deck: in the real
+        Engine holding it did nothing on an upright screen (#581)."""
         self.assertIn(self.SPEED, self.PITCH)
         for page, deck in self.PITCH.items():
             with self.subTest(page=page):

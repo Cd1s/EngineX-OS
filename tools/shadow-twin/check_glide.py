@@ -6,7 +6,8 @@ good second. What is written down every 25 ms on the screen: the deck's speed an
 layout takes the finger; a constant rate per bar at every rate, in steps nobody hears, ending at exactly 0 %; a tap, another song and the pitch fader
 stop it; the deck that others follow stays; a deck that follows lets go of Sync first; a deck under a control record stays.
 
-    SHADOW_TWIN_WORK=/var/tmp/gl SHADOW_TWIN_BOARD=JP21 python3 tools/shadow-twin/check_glide.py [--demo FOLDER] [--pictures]
+    SHADOW_TWIN_WORK=/var/tmp/gl SHADOW_TWIN_BOARD=JP21 SHADOW_TWIN_PANEL=270 python3 tools/shadow-twin/check_glide.py [--demo FOLDER] [--pictures]
+Without SHADOW_TWIN_PANEL the screen is upright, which only SYSTEM ONE is (180): another header is drawn there.
 Exit code 1 when a line says FAIL."""
 import argparse
 import json
@@ -103,7 +104,8 @@ class Glide(Screen):
             print(f"     {view}: {json.dumps(seen)}", flush=True)
             if self.args.pictures:
                 print("picture", twin.grab_one(SIDE, f"glide-{view}")[0], flush=True)
-            for d in (int(k) for k in seen["at"] if int(k) in self.loaded):
+            w, h = seen["panel"]
+            for d in (int(k) for k, at in seen["at"].items() if int(k) in self.loaded and any(x[3] <= w and x[4] <= h for x in at)):
                 self.speed(d, 0.75)
                 got = self.hold_value(d)
                 time.sleep(0.3)
