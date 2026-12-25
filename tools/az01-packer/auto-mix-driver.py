@@ -638,6 +638,13 @@ def case_rows(names, ends):
         shut_center()
     ui("lang=en")
     mode(0)
+    ui("autoMix=1")  # as the Web Console sends it, with Continue off on the unit: Auto Mix stands on it
+    v = until(lambda: js("[root.scContinueMode, root.scAmContinue.state]"), lambda v: v == [2, True], 10)
+    check(v == [2, True], "chosen in the Web Console it switches Continue on, too", v)
+    ui("autoMix=0")
+    v = until(lambda: js("[root.scContinueMode, root.scAmContinue.state]"), lambda v: v == [1, True], 10)
+    check(v == [1, True], "and off there leaves Continue", v)
+    mode(0)
 
 
 def case_mod(names, ends):
