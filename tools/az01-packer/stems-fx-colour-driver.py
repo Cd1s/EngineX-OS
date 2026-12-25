@@ -130,7 +130,7 @@ def blinks(press, k):
 
 
 if tiled and not OWN:
-    js("""(function(){ probe.lights.blinked = []; find(o => o.objectName === 'Deck_Pad_Color_Identifier' && shown(o)).forEach(function (o) {
+    js("""(function(){ probe.lights.blinked = []; find(o => o.objectName === 'Deck_Pad_Color_Identifier' && shown(o.parent)).forEach(function (o) {
         const l = find(x => x.objectName === 'Deck_Pad_Label', o.parent)[0];
         o.opacityChanged.connect(function () { if (o.opacity > 0.9) probe.lights.blinked.push(l ? l.text : '') }) }); return 1 })()""")
     for k in (1, 3):
