@@ -316,10 +316,17 @@ class Bench:
 
     def select(self, volume: str, rows: int) -> None:
         sources = wait_for(lambda: (s := list_sources(SIDE)) and any(volume in json.dumps(x) for x in s) and s, timeout=40, interval=0.4, label=f"the drive {volume}")
-        index = next(x["i"] for x in sources if volume in json.dumps(x))
-        twin.ev(SIDE, "const b = Planck.librarianController.browserSourceControllerPtr(); "
-                      f"b.select(b.connectedSourceModel().index({index}, 0)); root.rtTr('/GUI/ShowBrowseView').state = true; 'selected'")
-        wait_for(lambda: (b := browse_rows(SIDE)) and b["n"] >= rows and b, timeout=30, interval=0.25, label=f"{rows} rows of {volume}")
+        for tap in range(3):  # a source that is tapped while Engine still looks through it shows an empty list, and a DJ taps it again
+            index = next(x["i"] for x in sources if volume in json.dumps(x))
+            twin.ev(SIDE, "const b = Planck.librarianController.browserSourceControllerPtr(); "
+                          f"b.select(b.connectedSourceModel().index({index}, 0)); root.rtTr('/GUI/ShowBrowseView').state = true; 'selected'")
+            try:
+                wait_for(lambda: (b := browse_rows(SIDE)) and b["n"] >= rows and b, timeout=20, interval=0.25, label=f"{rows} rows of {volume}")
+                return
+            except AssertionError as e:
+                shown, sources = browse_rows(SIDE), list_sources(SIDE)
+                print(f"     tap {tap + 1}: {e}; the list {json.dumps(shown)[:300]}; the sources {json.dumps(sources)[:300]}", flush=True)
+        raise AssertionError(f"{rows} rows of {volume} never came")
 
     def load(self, cell: str, spec: rb_stick.Spec, deck: int = 1, timeout: float = 60.0, expect: str = "instant", cues: bool = False) -> dict:
         """Loads the track from the list. expect: "instant" (no analysis may run) or "analysed" (rekordbox has none).
