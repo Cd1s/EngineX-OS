@@ -735,6 +735,32 @@ class OnStage(unittest.TestCase):
                                 "[...document.querySelectorAll('#modRows .mod-hidden')].map(e => e.closest('.row').querySelector('b').textContent + ': ' + e.textContent)"))
         self.assertEqual(seen, ["Automix: <b>CPU</b> Monitor, Clock changes the same screen, so this Mod does not show there. Switch one of the two off."])
 
+    def test_a_mod_that_asks_for_the_headphones_has_a_switch_and_a_level(self):
+        # #534: under the card of a Mod that asks, and only there. Off until the DJ allows it; the level is there while it is on.
+        name = "<b>Player</b>"
+        def mods(phones, sound, **more):
+            return ["now:deck", "mods", {"headphones": phones, "mods": [{"id": "player", "name": name, "installed": True, "enabled": True, "headphoneSound": True, "sound": sound, **more},
+                                                                        {"id": "clock", "name": "Clock", "installed": True, "enabled": True}]}]
+        show = [["go", "s-more"], ["now:js", "showMods()"], ["wait", 300]]
+        row, says = "#modRows .mod-sound", "[...document.querySelectorAll('#modRows .mod-sound')].map(r => [r.previousElementSibling.querySelector('b').textContent, !!r.querySelector('input[type=checkbox]')?.checked, r.querySelector('input[type=range]')?.value || '', r.querySelectorAll('.sub')[1]?.textContent || ''])"
+        on, off = {"on": True, "level": 3}, {"on": False, "level": 1}
+        (closed, a), (open_, b), (_, c), (refused, d), (none, _), (stopped, _), (bad, _) = self.look(
+            ([], [], [mods("yes", off), *show, mods("yes", {"on": True, "level": 1}), ["nth", row + " input[type=checkbox]", 0], ["wait", 300]], says),
+            ([], [], [mods("yes", on), *show, mods("yes", {"on": True, "level": 7}), ["slide", row + " input[type=range]", "7"], ["wait", 300]], says),
+            ([], [], [mods("yes", on), *show, mods("yes", off), ["nth", row + " input[type=checkbox]", 0], ["wait", 300]], says),
+            ([], [], [mods("yes", off), *show, ["now:refuse", "^POST .*mods", 500, "no space left on device"], ["nth", row + " input[type=checkbox]", 0], ["wait", 300]], says),
+            ([], [], [mods("none", on), *show], "[document.querySelectorAll('%s input').length, document.querySelector('%s .sub').textContent]" % (row, row)),
+            ([], [], [mods("off", on), *show], "[document.querySelectorAll('%s input').length, document.querySelector('%s .sub').textContent]" % (row, row)),
+            ([], [], [mods("yes", on, valid=False), *show], says))
+        address = next(path for method, path, body in a if method == "POST")
+        self.assertEqual((closed, self.sent(a, address)), ([[name, True, "1", "Level 1 of 10"]], [{"id": "player", "action": "sound", "on": True}]))
+        self.assertEqual((open_, self.sent(b, address)), ([[name, True, "7", "Level 7 of 10"]], [{"id": "player", "action": "sound", "level": 7}]))
+        self.assertEqual(self.sent(c, address), [{"id": "player", "action": "sound", "on": False}])
+        self.assertEqual((refused, len(self.sent(d, address))), ([[name, False, "", ""]], 1), "a unit that says no: the switch is where it was")
+        self.assertEqual(none, [0, "This Mod can play into the headphones, but this model has no headphone output."])
+        self.assertEqual(stopped, [0, "This Mod can play into the headphones, but the EngineX sound functions are switched off on this unit."])
+        self.assertEqual(bad, [], "a Mod that cannot be used")
+
     def test_what_is_no_longer_so_is_read_again(self):
         # A phone that slept for an hour, and a deck that was away. What somebody has typed is still there.
         change = [["deck", "broadcast", self.AIR], ["deck", "drives", []], ["deck", "ui", {"performanceMode": "club"}]]
