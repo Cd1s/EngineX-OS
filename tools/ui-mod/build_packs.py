@@ -7551,7 +7551,7 @@ SERVICES_MAIN = """
 	// of /v1/enginex/ui (X-UI-Client-Id, X-UI-Write-Seq), like the settings queue, so the gateway refuses a late one.
 	// #579: a sort control is pressed, and Engine has not sorted yet (LIST_TOP). A streamed list is asked for again, and is not here while scListLoads.
 	signal scListSorts()
-	readonly property bool scListLoads: scSortReload || scSortXhr !== null
+	readonly property bool scListLoads: scSortReload || scSortXhr !== null || scSortAgain.running
 	property int scSaveSeq: 0
 	property int scSortGen: 0
 	property int scSortTries: 0
@@ -7616,8 +7616,26 @@ SERVICES_MAIN = """
 		if (!lib) return
 		const cc = collection || lib.currentCollectionController
 		const ctrl = lib.streamingInterfaceController
-		if (cc && cc.isCurrentCollectionStreamingPlaylist && ctrl && typeof ctrl.refreshStreamingTracklist === "function")
-			ctrl.refreshStreamingTracklist()
+		// #579: whether the list can be asked for again says what Engine goes by for a pull at the list (TrackList.qml). isCurrentCollectionStreamingPlaylist
+		// is false in every playlist that was opened, so no list ever came again: each showed the order of the choice before.
+		const p = Planck.getProperty && Planck.getProperty("/Client/Librarian/Collections")
+		const lists = p && p.translator && p.translator.string === CollectionNameStreamingFiles ? lib.streamingFilesController : lib.streamingPlaylistsController
+		if (!cc || !(cc.isCurrentCollectionStreamingPlaylist || cc.isCurrentCollectionStreaming && lists && lists.canRefreshTracklist)) return
+		if (!ctrl || typeof ctrl.refreshStreamingTracklist !== "function") return
+		// Engine asks for the list itself when it is told to sort, and the save may be answered before that list is here.
+		if (ctrl.isTrackListUpdating) scSortAgain.wait(cc)
+		else ctrl.refreshStreamingTracklist()
+	}
+	Timer {
+		id: scSortAgain
+		property var collection: null
+		property int left: 0
+		function wait(list) { if (list !== collection || left <= 0) left = 100; collection = list; restart() }
+		interval: 200
+		onTriggered: {
+			if (--left > 0 && Planck.librarianController.currentCollectionController === collection) root.scReloadStreamList(collection)
+			if (!running) left = 0
+		}
 	}
 
 	// Deck art for a streamed track: Engine hands the 7" deck / MicroDeck "" or image://streaming/, so ask the gateway by title+artist.

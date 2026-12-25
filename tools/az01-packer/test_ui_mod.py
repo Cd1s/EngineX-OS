@@ -28091,6 +28091,30 @@ Planck.librarianController = null;
 scQueueSortSave('key', 'desc', true, null); turn(); reqs[7].answer(200); assert.equal(refreshes, 2);
 """)
 
+    def test_a_playlist_of_a_service_and_of_a_cdj_comes_again_as_engine_says_it_can(self):
+        """#579, measured in the real Engine: isCurrentCollectionStreamingPlaylist is false in a playlist of TIDAL, Deezer and a CDJ, while the list can be pulled
+        down to be loaded again (canRefreshTracklist). The list was never asked for again and showed the order chosen before."""
+        main = bp.SERVICES_MAIN
+        self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
+const CollectionNameStreamingFiles = 'files', lib = Planck.librarianController, api = lib.streamingInterfaceController;
+let place = 'playlists', waits = 0;
+var scSortAgain = { wait(x) { assert.equal(x, list); waits++ } };
+Planck.getProperty = () => ({ translator: { string: place } });
+const list = { isCurrentCollectionStreaming: true, isCurrentCollectionStreamingPlaylist: false };
+lib.streamingPlaylistsController = { canRefreshTracklist: true }; lib.streamingFilesController = { canRefreshTracklist: false };
+scQueueSortSave('bpm', 'desc', true, list); turn(); reqs[0].answer(200); assert.equal(refreshes, 1, 'asked for again');
+place = 'files'; scQueueSortSave('bpm', 'asc', true, list); turn(); reqs[1].answer(200); assert.equal(refreshes, 1, 'this one cannot be');
+place = 'playlists';
+scQueueSortSave('bpm', 'desc', true, { isCurrentCollectionStreaming: false }); turn(); reqs[2].answer(200); assert.equal(refreshes, 1, 'a list of a drive has no need of it');
+// Engine's own request is still on its way: after it.
+api.isTrackListUpdating = true; scQueueSortSave('bpm', 'asc', true, list); turn(); reqs[3].answer(200); assert.deepEqual([refreshes, waits], [1, 1]);
+api.isTrackListUpdating = false; scReloadStreamList(list); assert.deepEqual([refreshes, waits], [2, 1]);
+""")
+        again = main[main.index("id: scSortAgain"):][:700]
+        self.assertIn("root.scReloadStreamList(collection)", again)
+        self.assertIn("currentCollectionController === collection", again)  # another list may be open by now
+        self.assertIn("|| scSortAgain.running", main)
+
     def test_root_sends_a_write_the_gateway_called_stale_once_more_and_then_gives_up(self):
         self.run_js(self.XHR + self.SAVER_HARNESS + self.saver() + """
 scQueueSortSave('bpm', 'desc', true, playlist); turn();

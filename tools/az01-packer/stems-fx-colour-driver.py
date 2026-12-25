@@ -11,6 +11,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 head = open(os.path.join(HERE, "custom-pads-driver.py")).read()
 exec(compile(head[:head.index("sys.path.insert(0, os.path.join(HERE")].replace("__file__", repr(os.path.join(HERE, "custom-pads-driver.py"))), "custom-pads-driver.py", "exec"), globals())
 
+sys.path.insert(0, os.path.join(HERE, "..", "ui-mod"))
+from build_packs import PAD_JOBS  # noqa: E402  custom() looks a job up in it
+
 NAMES = ("Vocal", "Melody", "Bass", "Drums")
 OWN = a.board in ("JP24", "RMZ2")
 
