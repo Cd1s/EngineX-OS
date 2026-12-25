@@ -1,0 +1,112 @@
+"""The starter and the computer's Python: the newest one is often newer than some package of the model. The real run-home-worker.sh with stand-ins:
+nothing is installed or downloaded."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().with_name('run-home-worker.sh')
+
+# One program for the computer's Pythons and those of the venv: what pip can install is told by the version it plays.
+PYTHON = '''#!%s
+import json, os, sys
+version = os.path.basename(os.path.realpath(sys.argv[0]))[6:]
+state, args = os.environ['STATE'], sys.argv[1:]
+here = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
+have = os.path.join(here, 'has')
+def note(words):
+    with open(state, 'a') as f:
+        f.write(version + ' ' + words + '\\n')
+def installed():
+    return open(have).read().split() if os.path.exists(have) else []
+if args[:2] == ['-m', 'venv']:
+    os.makedirs(os.path.join(args[2], 'bin'))
+    os.symlink(os.path.realpath(sys.argv[0]), os.path.join(args[2], 'bin', 'python3'))
+    note('venv ' + os.path.basename(args[2]))
+elif args[:3] == ['-m', 'pip', 'index']:
+    sys.exit(os.environ.get('OFFLINE') == '1')
+elif args[:3] == ['-m', 'pip', 'install']:
+    want = [a for a in args[3:] if a[0] != '-' and a != 'sphn,lameenc']
+    note('pip ' + ' '.join(args[4:]))
+    if os.environ.get('OFFLINE') == '1' and set(want) - {'numpy', 'scipy', 'av'}:
+        sys.exit('no network')
+    ready = json.loads(os.environ['READY'])[version]  # packages that are not ready-made for this version
+    need = set(want) | ({'sphn', 'lameenc', 'torch'} if 'demucs' in want and '--no-deps' not in args else set())
+    if need & set(ready):
+        sys.exit('Failed to build installable wheels: ' + ' '.join(need & set(ready)))
+    with open(have, 'a') as f:
+        f.write(' '.join(sorted(need) + (['julius'] if 'demucs' in want and '--no-deps' not in args else [])) + ' ')
+elif args[0] == '-c':
+    code = args[1]
+    if code.startswith('import sys; print('):
+        print(version)
+    elif code.startswith('import ') and '\\n' not in code:
+        sys.exit(not set(code[7:].replace(' ', '').split(',')) <= set(installed()))
+    elif 'get_model' in code:
+        note('model ' + os.path.basename(here))
+elif args[0].endswith('drive_stems.py'):
+    note('program ' + os.path.basename(here))
+''' % sys.executable
+
+
+@unittest.skipUnless(os.name == 'posix', 'POSIX launcher')
+class LauncherPython(unittest.TestCase):
+    def launch(self, ready, offline=False, start='3.15', keep=False):
+        if not keep:
+            t = tempfile.TemporaryDirectory()
+            self.addCleanup(t.cleanup)
+            self.home = Path(t.name)
+            (self.home / 'bin').mkdir()
+            for v in ready:
+                (self.home / 'bin' / ('python' + v)).write_text(PYTHON)
+                (self.home / 'bin' / ('python' + v)).chmod(0o755)
+            (self.home / 'bin' / 'python3').symlink_to('python' + start)
+        import json
+        state = self.home / 'state'
+        state.write_text('')
+        env = dict(PATH='%s:/usr/bin:/bin' % (self.home / 'bin'), HOME=str(self.home), ENGINEX_STEMS_HOME=str(self.home / 'home'), ENGINEX_STEMS_ENGINE='torch', SSL_CERT_FILE='/x',
+                   STATE=str(state), READY=json.dumps(ready), OFFLINE='1' if offline else '0')
+        (self.home / 'home').mkdir(exist_ok=True)
+        r = subprocess.run(['sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return r, state.read_text().splitlines()
+
+    def test_a_python_that_everything_is_ready_made_for(self):
+        r, did = self.launch({'3.14': []}, start='3.14')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(did, ['3.14 venv venv', '3.14 pip numpy scipy', '3.14 pip av', '3.14 pip --only-binary sphn,lameenc demucs', '3.14 model venv', '3.14 program venv'])
+        self.assertEqual(self.launch({'3.14': []}, keep=True)[1], ['3.14 model venv', '3.14 program venv'], 'and nothing is installed twice')
+
+    def test_the_newest_python_does_without_the_two_packages(self):
+        # python.org's 3.15 of the end of 2026: one of them was built from its sources, which failed, and there was no helper at all.
+        r, did = self.launch({'3.15': ['sphn'], '3.13': []})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(did[3:], ['3.15 pip --only-binary sphn,lameenc demucs', '3.15 pip torch einops huggingface-hub julius pyyaml safetensors tqdm',
+                                   '3.15 pip --no-deps demucs', '3.15 model venv', '3.15 program venv'])
+
+    def test_another_python_that_is_there_when_the_newest_one_cannot(self):
+        r, did = self.launch({'3.16': ['sphn', 'torch'], '3.13': ['sphn'], '3.12': []}, start='3.16')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('trying Python 3.13', r.stderr)
+        self.assertIn('3.13 venv venv.new', did)
+        self.assertEqual(did[-2:], ['3.13 model venv', '3.13 program venv'])
+        self.assertFalse((self.home / 'home' / 'venv.new').exists())
+
+    def test_none_that_can_is_said_in_plain_words_and_what_was_there_stays(self):
+        r, did = self.launch({'3.16': ['torch'], '3.12': ['torch']}, start='3.16')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('install Python 3.13', r.stderr)
+        self.assertFalse([x for x in did if ' program' in x])
+        self.assertEqual(sorted(os.listdir(self.home / 'home')), ['venv'])
+        self.assertTrue(os.path.realpath(self.home / 'home/venv/bin/python3').endswith('python3.16'))
+
+    def test_no_network_is_not_the_pythons_fault(self):
+        r, did = self.launch({'3.14': [], '3.13': []}, start='3.14', offline=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('cannot reach pypi.org', r.stderr)
+        self.assertFalse([x for x in did if x.startswith('3.13')])
+
+
+if __name__ == '__main__':
+    unittest.main()

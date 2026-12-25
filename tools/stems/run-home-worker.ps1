@@ -85,20 +85,43 @@ if (-not $Drive) {
 
 function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { throw "failed: $args" } }
 
+function Add-Basics {
+    if ($Backend -eq 'engine') {
+        & $py -c 'import numpy' 2>$null
+        if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy }
+    } else {
+        & $py -c 'import numpy, scipy' 2>$null
+        if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy scipy }
+    }
+    # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+    & $py -c 'import av' 2>$null
+    if ($LASTEXITCODE) { & $py -m pip install -q av; if ($LASTEXITCODE) { Write-Warning 'EngineX OS: PyAV unavailable; the deck encodes the stems itself' } }
+}
+# Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
+# ready-made for some versions of Python only: with a newer one (3.15 at the end of 2026) pip tried to build them, and the helper could
+# not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
+function Add-Demucs {
+    & $py -c 'import demucs, torch, julius' 2>$null
+    if (-not $LASTEXITCODE) { return $true }
+    # pip's default Windows torch is CPU-only; an NVIDIA card wants the CUDA build.
+    foreach ($index in $torchIndexes) {
+        & $py -m pip install -q torch torchaudio --index-url "https://download.pytorch.org/whl/$index" 2>$null | Out-Host
+        if (-not $LASTEXITCODE) { break }
+    }
+    & $py -m pip install -q --only-binary sphn,lameenc demucs 2>$null | Out-Host
+    if ($LASTEXITCODE) {
+        & $py -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm | Out-Host
+        if (-not $LASTEXITCODE) { & $py -m pip install -q --no-deps demucs | Out-Host }
+    }
+    & $py -c 'import demucs, torch, julius' 2>$null
+    return (-not $LASTEXITCODE)
+}
+
 if (-not (Test-Path $py)) {
     if (Get-Command py.exe -ErrorAction SilentlyContinue) { Invoke-Checked py.exe -3 -m venv $venv }
     else { Invoke-Checked python.exe -m venv $venv }
 }
-if ($Backend -eq 'engine') {
-    & $py -c 'import numpy' 2>$null
-    if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy }
-} else {
-    & $py -c 'import numpy, scipy' 2>$null
-    if ($LASTEXITCODE) { Invoke-Checked $py -m pip install -q numpy scipy }
-}
-# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
-& $py -c 'import av' 2>$null
-if ($LASTEXITCODE) { & $py -m pip install -q av; if ($LASTEXITCODE) { Write-Warning 'EngineX OS: PyAV unavailable; the deck encodes the stems itself' } }
+Add-Basics
 $worker = Join-Path $here 'worker.py'
 $smi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
 if (-not $smi -and (Test-Path (Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'))) { $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe' }
@@ -111,18 +134,31 @@ if ($hasNvidia) {
     $torchIndexes = @((& $py $worker "--torch-index=$caps") -split ' ' | Where-Object { $_ })
 }
 if ($Backend -in 'auto', 'demucs', 'htdemucs') {
-    & $py -c 'import demucs' 2>$null
-    if ($LASTEXITCODE) {
-        # pip's default Windows torch is CPU-only; an NVIDIA card wants the CUDA build.
-        foreach ($index in $torchIndexes) {
-            & $py -m pip install -q torch torchaudio --index-url "https://download.pytorch.org/whl/$index" 2>$null
-            if (-not $LASTEXITCODE) { break }
+    $ready = Add-Demucs
+    if (-not $ready -and (Get-Command py.exe -ErrorAction SilentlyContinue)) {
+        # The newest Python is not always one that the model's packages exist for: another one that is installed here may do. What is there
+        # stays until the other one is ready.
+        & $py -m pip index versions demucs 2>$null | Out-Null
+        if ($LASTEXITCODE) { throw 'The model has to be fetched once, and this PC cannot reach pypi.org now' }
+        $tried = (& $py -c "import sys; print('%d.%d' % sys.version_info[:2])")
+        $have = (& py.exe -0p 2>$null) -join ' '
+        $first = $py
+        foreach ($v in '3.14', '3.13', '3.12', '3.11', '3.10') {
+            if ($ready -or $v -eq $tried -or $have -notmatch [regex]::Escape($v)) { continue }
+            Write-Host "EngineX OS: the model could not be installed with Python $tried; trying Python $v"
+            if (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
+            & py.exe "-$v" -m venv "$venv.new"
+            $py = Join-Path "$venv.new" 'Scripts\python.exe'
+            try { Add-Basics; $ready = Add-Demucs } catch { Write-Host $_ }
         }
-        if ($Backend -eq 'auto') {
-            & $py -m pip install -q demucs # best effort: auto falls back to hpss
-        } else {
-            Invoke-Checked $py -m pip install -q demucs
-        }
+        if ($ready) {
+            Remove-Item -Recurse -Force $venv
+            Move-Item "$venv.new" $venv
+        } elseif (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
+        $py = $first
+    }
+    if (-not $ready -and $Backend -ne 'auto') { # auto falls back to hpss
+        throw 'The model could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 from https://www.python.org beside the Python you have, and start this again.'
     }
 }
 if ($Backend -eq 'engine') {

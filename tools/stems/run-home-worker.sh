@@ -141,13 +141,16 @@ if not paths.cafile and not (paths.capath and os.listdir(paths.capath)):
     export SSL_CERT_FILE
   fi
 fi
-if [ "$backend" = engine ]; then
-  "$py" -c 'import numpy' 2>/dev/null || "$py" -m pip install -q numpy
-else
-  "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy
-fi
-# #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
-"$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
+add_basics() {
+  if [ "$backend" = engine ]; then
+    "$py" -c 'import numpy' 2>/dev/null || "$py" -m pip install -q numpy || return 1
+  else
+    "$py" -c 'import numpy, scipy' 2>/dev/null || "$py" -m pip install -q numpy scipy || return 1
+  fi
+  # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
+  "$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
+}
+add_basics
 if [ "$backend" = engine ]; then
   if [ -n "$engine_stems_pkg" ]; then
     echo "EngineX OS: extracting official Engine Stems processor into $home_dir/official ..." >&2
@@ -194,8 +197,39 @@ prepare_mlx() {
   "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || return 1
   "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
 }
+# Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
+# ready-made for some versions of Python only: with a newer one (3.15 at the end of 2026) pip tried to build them, and the helper could
+# not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
+install_torch() {
+  ! "$py" -c 'import demucs, torch, julius' 2>/dev/null || return 0
+  "$py" -m pip install -q --only-binary sphn,lameenc demucs 2>/dev/null || {
+    "$py" -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm &&
+      "$py" -m pip install -q --no-deps demucs || return 1
+  }
+  "$py" -c 'import demucs, torch, julius'
+}
+# The newest Python is not always one that the model's packages exist for (and PyTorch for an Intel Mac ends with 3.12): another one that
+# is installed here may do. What is there stays until the other one is ready.
+other_python() {
+  "$py" -m pip index versions demucs >/dev/null 2>&1 || { echo "EngineX OS: the model has to be fetched once, and this computer cannot reach pypi.org now" >&2; return 1; }
+  first=$py tried=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
+  for v in 3.14 3.13 3.12 3.11 3.10; do
+    [ "$v" != "$tried" ] && "python$v" -c pass 2>/dev/null || continue
+    echo "EngineX OS: the model could not be installed with Python $tried; trying Python $v" >&2
+    rm -rf "$venv.new"
+    py=$venv.new/bin/python3
+    if "python$v" -m venv "$venv.new" && add_basics && install_torch; then
+      rm -rf "$venv" && mv "$venv.new" "$venv" && py=$venv/bin/python3
+      return
+    fi
+  done
+  rm -rf "$venv.new"
+  py=$first
+  echo "EngineX OS: the model could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 (on an Intel Mac 3.12) from https://www.python.org beside the Python you have, and start this again." >&2
+  return 1
+}
 prepare_torch() {
-  "$py" -c 'import demucs, torch, julius' 2>/dev/null || "$py" -m pip install -q demucs || return 1
+  install_torch || other_python || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
 # #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB, 670 MB for demucs-mlx) come from the Demucs project's own download, as

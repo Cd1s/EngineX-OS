@@ -117,7 +117,7 @@ class Drive(unittest.TestCase):
         return sorted(os.listdir(p)) if p.is_dir() else []
 
     def all_files(self):
-        return {str(p.relative_to(self.root)): (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.root.rglob('*') if p.is_file()}
+        return {p.relative_to(self.root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes()) for p in self.root.rglob('*') if p.is_file()}
 
 
 class LibraryTests(Drive):
@@ -302,6 +302,7 @@ class TroubleTests(Drive):
             self.run_it(m)
         self.assertEqual((m.made, self.ours()), ([], []))
 
+    @unittest.skipIf(os.name == 'nt', 'Windows does not let a folder go in which a file is open')
     def test_the_drive_is_pulled(self):
         away = self.root.parent / 'away'
         for i in (1, 2):
