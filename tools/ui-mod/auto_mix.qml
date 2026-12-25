@@ -80,14 +80,14 @@
 		}
 	}
 	// What only a hand moves on a deck and its channel. Numbers count from three hundredths of their way on: a fader that rests is not quite still.
-	readonly property var scAmHandNames: ["ExternalScratchWheelTouch", "Track/KeyLock", "Track/SlipMode", "Track/LoopEnableState", "SpeedRange", "Stems/VocalActive", "Stems/BassActive",
-		"Stems/DrumsActive", "Stems/MelodyActive"]
+	readonly property var scAmHandNames: ["ExternalScratchWheelTouch", "Track/KeyLock", "Track/SlipMode", "Track/LoopEnableState", "SpeedRange", "Track/NudgeForward", "Track/NudgeBackward",
+		"Stems/VocalState", "Stems/BassState", "Stems/DrumsState", "Stems/MelodyState"]
 	readonly property var scAmChannelNames: ["Volume/Level", "Trim/Knob", "Equalizer/EqLow", "Equalizer/EqMid", "Equalizer/EqHigh", "SweepFx/Value"]
 	function scAmHand(d) {
 		const v = []
 		for (const name of scAmHandNames) {
 			const t = root.scTr("/Engine/Deck" + d + "/" + name)
-			v.push(!t ? "" : t.state !== undefined ? !!t.state : String(t.string || ""))
+			v.push(!t ? "" : String(t.state) + " " + String(t.string || ""))
 		}
 		const speed = root.scTr("/Engine/Deck" + d + "/Speed")
 		v.push(speed && speed.softValue !== undefined ? speed.softValue : 0) // the fader itself, not the speed that SYNC gives

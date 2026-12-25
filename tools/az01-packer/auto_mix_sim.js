@@ -75,7 +75,8 @@ function unit(source, opts) {
         case "ExternalScratchWheelTouch": return {state: x.touch}
         case "Track/KeyLock": return {state: x.key}
         case "Track/LoopEnableState": return {state: x.loop}
-        case "Stems/VocalActive": case "Stems/BassActive": case "Stems/DrumsActive": case "Stems/MelodyActive": return {state: x.stems}
+        case "Stems/VocalState": case "Stems/BassState": case "Stems/DrumsState": case "Stems/MelodyState": return {state: x.stems}
+        case "Track/NudgeForward": case "Track/NudgeBackward": return {state: !!x.nudge}
         case "Track/SlipMode": return {state: false}
         case "Track/SetSongPosition": return {set value(v) { x.pos = v * s.len; sim.log.push([sim.now, "seek " + d + " " + Math.round(x.pos)]) }}
         }

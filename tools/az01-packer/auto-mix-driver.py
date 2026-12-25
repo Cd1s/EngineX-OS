@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Sandbox only (stem-fx-sandbox.sh with SFX_DRIVER), never shipped: Auto Mix (#578) in the real Engine, measured in what the sound card was given.
+
+  SFX_DRIVER=$PWD/tools/az01-packer/auto-mix-driver.py SFX_NO_DRAW=1 SFX_SECONDS=1500 AM_CASES='list' bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP13
+
+Cases (AM_CASES, default "list"):
+  watch   Continue by itself (Auto Mix off): when the next song starts, on which deck, what the end of the list does, and whether scrolling moves the row
+  list    ten short songs one after the other: the beats of both songs in every transition (5 ms), the level (1.5 dB), clipping, the order, the end
+  touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
+  night   AM_NIGHT songs (default 60) with Engine's memory before and after
+Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
+import os
+import sqlite3
+import sys
+import wave
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+head = open(os.path.join(HERE, "stem-fx-driver.py")).read()  # the probe, the sound card's recording, PASS and FAIL
+exec(compile(head[:head.index("if not until(lambda: seen[0], bool, 150, 1):")], "stem-fx-driver.py", "exec"), globals())
+
+CASES = os.environ.get("AM_CASES", "list").split()
+PLAYER = a.board in ("JP07", "JP08", "JP13", "JP14")
+FOUR = a.board in ("JC11", "JC11S", "JP21", "JP24", "RMZ2")
+DECKS = (1, 2, 3, 4) if FOUR else (1, 2)
+# tempo and length of the songs; between 101 and 168 no pitch fader reaches: that one is a plain fade
+SONGS = [(120, 62), (124, 70), (128, 66), (122, 75), (116, 60), (108, 64), (101, 68), (168, 61), (174, 72), (165, 65)]
+TAIL = 3.0  # seconds of silence at the end of a file: the transition has to end with the sound, not with the file
+STICK = a.root + "/media/STICK"
+
+
+def mark(kind, sr):
+    t = np.arange(int(0.008 * sr)) / sr
+    lo = (2500, 7500)[kind]
+    return np.sin(2 * np.pi * (lo * t + 200000 * t ** 2)) * np.hanning(len(t))
+
+
+def song(path, n, bpm, seconds):
+    """A steady beat for Engine's analysis: a kick and a mark on each beat, a bass note and a bed of noise, at the same level from the first bar to the last."""
+    sr = 44100
+    rng = np.random.default_rng(n + 1)
+    x, beat = np.zeros(int(seconds * sr)), 60.0 / bpm
+    t = np.arange(int(0.18 * sr)) / sr
+    kick = np.sin(2 * np.pi * (50 * t + 60 / 28 * (1 - np.exp(-28 * t)))) * np.exp(-16 * t)
+    note = np.arange(int(0.9 * beat * sr)) / sr
+    first = 0.25
+    beats = int((seconds - TAIL - first) / beat / 4) * 4
+    m = mark(n % 2, sr)
+    for k in range(beats):
+        i = int(round((first + k * beat) * sr))
+        x[i:i + len(kick)] += (0.75 if k % 4 == 0 else 0.6) * kick
+        x[i:i + len(m)] += 0.35 * m
+        x[i:i + len(note)] += 0.18 * np.sin(2 * np.pi * rng.choice([82, 98, 110, 123]) * note) * np.minimum(1, (note[-1] - note) * 40)
+    a0, a1 = int(first * sr), int((first + beats * beat) * sr)
+    x[a0:a1] += 0.05 * rng.standard_normal(a1 - a0)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2), w.setsampwidth(2), w.setframerate(sr)
+        w.writeframes(np.repeat((x / np.abs(x).max() * 23000).astype("<i2"), 2).tobytes())
+    return first, first + beats * beat
+
+
+def tr(path, value=None, field="state"):
+    p = json.dumps(path)
+    if value is not None:
+        js("(function(){const t=tr(%s);if(t)t.%s=%s;return 1})()" % (p, field, json.dumps(value)))
+    return js("(function(){const t=tr(%s);return t?t.%s:null})()" % (p, field))
+
+
+def tap(path):
+    js("(function(){const t=tr(%s);if(!t)return 0;t.state=true;later(80,%s);return 1})()" % (json.dumps(path), json.dumps("tr('%s').state=false" % path)))
+
+
+LOOK = """(function(){const d=n=>{const g=k=>tr('/Engine/Deck'+n+'/'+k)||{};return {song:String(g('Track/FileName').string||''),plays:!!g('PlayState').state,
+pos:(g('Track/TrackPosition').unnormalized||0)/44100,len:(g('Track/TrackLength').unnormalized||0)/44100,bpm:g('CurrentBPM').unnormalized||0,own:g('OriginalBPM').unnormalized||0,
+beat:g('BeatNumber').unnormalized||0,sync:String(g('SyncMode').string||''),master:!!g('DeckIsMaster').state,speed:g('Speed').value,soft:g('Speed').softValue,
+loading:!!g('Track/SongLoading').state,analyzed:!!g('Track/SongAnalyzed').state}};
+const am=root.scAm||{};return {now:Date.now(),decks:[%s].map(d),phase:String(am.phase||''),out:am.out||0,into:am.into||0,why:String(am.why||''),inTime:!!am.inTime,glide:!!am.glide,
+plan:am.plan||null,next:am.next||null,mode:root.scContinueMode}})()""" % ",".join(map(str, DECKS))
+
+
+class Watch(threading.Thread):
+    """Looks at the decks all the time and notes with every look how much the sound card had been given."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.looks, self.stop, self.error = [], False, ""
+
+    def run(self):
+        while not self.stop:
+            f = frames()
+            try:
+                v = js(LOOK)
+            except RuntimeError as e:
+                self.error = str(e)
+                time.sleep(0.5)
+                continue
+            v["frames"] = (f + frames()) // 2
+            self.looks.append(v)
+            time.sleep(0.08)
+
+    def last(self):
+        return self.looks[-1] if self.looks else None
+
+    def wait(self, what, seconds):
+        end, seen_ = time.time() + seconds, max(0, len(self.looks) - 1)
+        while time.time() < end:
+            while seen_ < len(self.looks):
+                if what(self.looks[seen_]):
+                    return self.looks[seen_]
+                seen_ += 1
+            time.sleep(0.05)
+        return None
+
+
+def spans(looks, key="song"):
+    """Which song played on which deck from when to when: [song, deck, first frame, last frame, first look, last look]."""
+    out, open_ = [], {}
+    for v in looks:
+        for i, d in enumerate(v["decks"]):
+            k = open_.get(i)
+            if k and (not d["plays"] or d["song"] != k[0]):
+                open_.pop(i)
+                k = None
+            if d["plays"] and d["song"] and not k:
+                open_[i] = k = [d["song"], DECKS[i], v["frames"], v["frames"], v, v]
+                out.append(k)
+            elif k:
+                k[3], k[5] = v["frames"], v
+    return out
+
+
+def heard(start, count):
+    """All that the outputs play, mono. A player gives each layer an output of its own; a console mixes on its first one (loudest pair)."""
+    with open(PCM, "rb") as f:
+        f.seek(max(0, start) * 4 * a.channels)
+        x = np.frombuffer(f.read(count * 4 * a.channels), dtype="<i4").reshape(-1, a.channels) / 2147483648.0
+    if PLAYER:
+        return x[:, 0] + x[:, 2], x
+    return x[:, 0], x
+
+
+def places(x, sr, kind):
+    """When the beats of the songs of this kind are heard, in seconds, and how loud each mark is."""
+    m = mark(kind, sr)
+    size = 1 << int(np.ceil(np.log2(len(x) + len(m))))
+    f = np.fft.fft(x, size) * np.conj(np.fft.fft(m, size))
+    f[size // 2 + 1:] = 0
+    f[1:size // 2] *= 2
+    e = np.abs(np.fft.ifft(f))[:len(x) - len(m)]
+    out, i, top = [], 0, np.percentile(e, 99.9)
+    while i < len(e):
+        if e[i] > max(top / 4, 1e-4):
+            j = i + int(np.argmax(e[i:i + int(0.02 * sr)]))
+            out.append((j / sr, e[j]))
+            i = j + int(0.2 * sr)
+        else:
+            i += 1
+    return out
+
+
+def prepare(count=len(SONGS)):
+    """The songs on the stick and in its library, analysed, in the order of their numbers; a stick that has them already is used as it is."""
+    os.makedirs(STICK + "/music", exist_ok=True)
+    names, ends = [], {}
+    for n in range(count):
+        bpm, seconds = SONGS[n % len(SONGS)]
+        name = "am-%02d-%d.wav" % (n + 1, bpm)
+        ends[name] = song(STICK + "/music/" + name, n, bpm, seconds)
+        names.append(name)
+
+    def rows_():
+        try:
+            c = sqlite3.connect("file:%s/Engine%%20Library/Database2/m.db?mode=ro" % STICK, uri=True, timeout=5)
+            v = {os.path.basename(p_): (i, bool(z)) for i, p_, z in c.execute("SELECT id, path, isAnalyzed FROM Track WHERE path LIKE '%am-%'")}
+            c.close()
+            return v
+        except sqlite3.Error:
+            return {}
+    for k, name in enumerate(names):
+        if rows_().get(name, (0, False))[1]:
+            continue
+        d = DECKS[k % 2]
+        js("load(%s, %d)" % (json.dumps("/media/STICK/music/" + name), d))
+        until(lambda: rows_().get(name, (0, False))[1], bool, 45, 0.3)
+    time.sleep(2)
+    have = rows_()
+    check(all(have.get(n, (0, False))[1] for n in names), "%d songs are in the library, analysed" % count, [n for n in names if not have.get(n, (0, False))[1]])
+    return names, ends
+
+
+def list_rows():
+    """The names of the list that is shown, by its model."""
+    return js("(function(){const l=find(o=>o.objectName==='Browser_TrackList')[0];if(!l)return [];const m=l.currentListModel||l.model,out=[];"
+              "for(let i=0;i<m.rowCount();i++)out.push(String(m.data(m.index(i,0),283)||''));return out})()") or []
+
+
+def row_to(name):
+    have = [os.path.basename(p_) for p_ in list_rows()]
+    if name not in have:
+        return False
+    js("(find(o => o.objectName === 'Browser_TrackList')[0].pCurrentIndex.translator.unnormalized = %d, 1)" % have.index(name))
+    time.sleep(0.5)
+    return True
+
+
+def begin(name, d=1):
+    """The song from the list on deck d, as a DJ takes it, and PLAY."""
+    for _ in range(6):
+        browse()
+        if row_to(name):
+            tap("/Client/Librarian/LoadToDeck%d" % d)
+            if until(lambda: tr("/Engine/Deck%d/Track/FileName" % d, field="string"), lambda v: v == name, 8, 0.3) == name:
+                break
+    until(lambda: js("[tr('/Engine/Deck%d/Track/SongAnalyzed').state,!tr('/Engine/Deck%d/Track/SongLoading').state].join()" % (d, d)), lambda v: v == "true,true", 20, 0.3)
+    js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+    tr("/Engine/Deck%d/Play" % d, True)
+
+
+def console():
+    if PLAYER:
+        return
+    for d in DECKS:
+        for path, field, value in (("Volume/Level", "value", 1.0), ("Fader", "value", 1.0), ("PFL", "state", False)):
+            tr("/Engine/Mixer/Channel%d/%s" % (d, path), value, field)
+    for path, field, value in (("Output/Volume/Level", "value", 0.7), ("CrossfaderPosition", "value", 0.5), ("Crossfader", "value", 0.5)):
+        tr("/Engine/Mixer/" + path, value, field)
+
+
+def mode(m):
+    """0 Off, 1 Continue, 2 Auto Mix: as a finger on the row does it."""
+    js("(root.scContinueChoose(%d), 1)" % m)
+    return until(lambda: js("root.scContinueMode"), lambda v: v == m, 10, 0.2) == m
+
+
+def quiet_decks():
+    for d in DECKS:
+        tr("/Engine/Deck%d/Play" % d, False)
+    time.sleep(1)
+
+
+# --------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+def case_watch(names, ends):
+    """What the official Continue does. INFO lines: they are for the plan, nothing is judged."""
+    mode(1)
+    w = Watch()
+    w.start()
+    begin(names[0])
+    say("INFO", "the list as shown", [os.path.basename(x) for x in list_rows()][:12])
+    # 6 s before its end, twice; before the second end the DJ scrolls in the list
+    for k in range(3):
+        d0 = w.wait(lambda v: any(x["plays"] and x["len"] > 0 for x in v["decks"]), 20)
+        tr("/Engine/Deck1/Track/SetSongPosition", 1 - 6.0 / d0["decks"][0]["len"], "value")
+        if k == 1:
+            browse()
+            time.sleep(0.5)
+            row_to(names[7])
+            js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+            say("INFO", "the browser stands on", names[7])
+        if k == 2:
+            browse()
+            row_to(names[-1])
+            tap("/Client/Librarian/LoadToDeck1")
+            time.sleep(6)
+            tr("/Engine/Deck1/Play", True)
+            time.sleep(1)
+            tr("/Engine/Deck1/Track/SetSongPosition", 0.93, "value")
+        old = w.last()["decks"][0]["song"]
+        gone = w.wait(lambda v: v["decks"][0]["song"] != old and v["decks"][0]["plays"], 25)
+        looks = [v for v in w.looks if v["decks"][0]["song"] == old and v["decks"][0]["plays"]]
+        end = looks[-1] if looks else None
+        say("INFO", "after %s" % old, "%s, %s ms after the last look at the old one (%.2f of %.2f s)" % (gone["decks"][0]["song"] if gone else "nothing",
+            gone["now"] - end["now"] if gone and end else "-", end["decks"][0]["pos"] if end else 0, end["decks"][0]["len"] if end else 0))
+        time.sleep(2)
+    # NextTrack on the other deck while this one plays
+    on = w.last()["decks"][0]["song"]
+    tap("/Engine/Deck2/Track/NextTrack")
+    time.sleep(6)
+    v = w.last()
+    say("INFO", "NextTrack on deck 2 while deck 1 plays %s" % on, "%s, plays %s" % (v["decks"][1]["song"], v["decks"][1]["plays"]))
+    tap("/Engine/Deck2/Track/NextTrack")
+    time.sleep(6)
+    say("INFO", "and once more", w.last()["decks"][1]["song"])
+    w.stop = True
+    quiet_decks()
+
+
+def transitions(looks):
+    """[(song that goes, its deck, song that comes, its deck, first look, last look with both)]"""
+    out, was = [], None
+    for v in looks:
+        on = v["phase"] == "mix"
+        if on and not was:
+            was = [v, v]
+        elif on:
+            was[1] = v
+        elif was:
+            out.append(was)
+            was = None
+    return out
+
+
+def judge(names, ends, looks, mixes):
+    sr = RATE
+    order = []
+    for k in spans(looks):
+        if not order or order[-1] != k[0]:
+            order.append(k[0])
+    check(order == names[:len(order)] and len(order) == len(names), "every song of the list once, in its order", order if order != names else "")
+    most_apart, lows, highs, tops = [], [], [], []
+    for one, two in mixes:
+        i, j = DECKS.index(one["out"]), DECKS.index(one["into"])
+        s_out, s_in = one["decks"][i]["song"], one["decks"][j]["song"]
+        what = "%s to %s" % (s_out, s_in)
+        begin_, end_ = one["frames"], two["frames"]
+        mono, x = heard(begin_ - 4 * sr, end_ - begin_ + 8 * sr)
+        tops.append(float(np.abs(x[:, :2]).max()))
+        kinds = names.index(s_out) % 2, names.index(s_in) % 2
+        a_, b_ = places(mono, sr, kinds[0]), places(mono, sr, kinds[1])
+        span = (4.0, 4.0 + (end_ - begin_) / sr)
+        if one["inTime"] and kinds[0] != kinds[1]:
+            mine = [t for t, e in b_ if span[0] + 0.15 * (span[1] - span[0]) < t < span[1] - 0.1 * (span[1] - span[0])]
+            theirs = np.array([t for t, e in a_])
+            off = [1000 * float(t - theirs[np.argmin(np.abs(theirs - t))]) for t in mine] if len(theirs) else []
+            off = [o for o in off if abs(o) < 200]
+            worst = max(map(abs, off)) if off else 999
+            most_apart.append(worst)
+            check(len(off) >= 4 and worst < 5, "%s: the beats fall together" % what, "%d beats, %.2f ms at the most" % (len(off), worst))
+        # the level: whole beats, before, in and after the transition
+        beat = 60.0 / max(60, two["decks"][j]["bpm"] or 120)
+        win = int(4 * beat * sr)
+        y = mono[int(0.5 * sr):]
+        rms = np.array([np.sqrt(np.mean(y[k:k + win] ** 2)) for k in range(0, len(y) - win, win // 8)])
+        at = np.arange(len(rms)) * (win // 8) / sr + 0.5
+        before, after = np.median(rms[at + win / sr < span[0]]), np.median(rms[at > span[1] + 0.3])
+        inside = rms[(at > span[0] - win / sr) & (at < span[1])]
+        ref_low, ref_high = min(before, after), max(before, after)
+        low, high = db(inside.min() / ref_low), db(inside.max() / ref_high)
+        lows.append(low), highs.append(high)
+        check(low > -1.6 and high < 1.6, "%s: no hole and no bump" % what, "%.2f to %+.2f dB, %.1f s, in time %s" % (low, high, (end_ - begin_) / sr, one["inTime"]))
+        # it ends with the sound of the old song
+        gone = two["decks"][i]["pos"]
+        check(abs(gone - ends[s_out][1]) < 60 / 101 * 4 + 0.3, "%s: over with the sound of the old one" % what, "at %.2f s, the sound ends at %.2f s, the file at %.2f s" % (gone, ends[s_out][1], two["decks"][i]["len"]))
+    if mixes:
+        say("INFO", "%d transitions" % len(mixes), "beats %.2f ms apart at the most, level %.2f to %+.2f dB, loudest sample %.3f" % (max(most_apart or [0]), min(lows), max(highs), max(tops)))
+        check(max(tops) < 0.999, "no sample is cut off", "%.3f" % max(tops))
+
+
+def case_list(names, ends, keep=True):
+    check(mode(2), "Auto Mix is chosen")
+    for q in ("autoMixSync=1", "autoMixBars=%s" % os.environ.get("AM_BARS", "4"), "autoMixReturn=1"):
+        ui(q)
+    time.sleep(1)
+    w = Watch()
+    w.start()
+    begin(names[0])
+    t0 = time.time()
+    last = w.wait(lambda v: any(d["plays"] and d["song"] == names[-1] for d in v["decks"]) and v["phase"] == "wait", sum(s for _, s in (SONGS * 9)[:len(names)]) + 120)
+    check(last, "the last song plays", "" if last else (w.last() or {}).get("why"))
+    # the end of the list: as with Continue
+    w.wait(lambda v: not any(d["plays"] for d in v["decks"]) or any(d["plays"] and d["song"] == names[0] for d in v["decks"]), 100)
+    time.sleep(3)
+    w.stop = True
+    looks = w.looks
+    say("INFO", "the list took", "%.0f s, %d looks" % (time.time() - t0, len(looks)))
+    v = looks[-1]
+    say("INFO", "after the last song", [(d["song"], d["plays"]) for d in v["decks"]])
+    first = next((k for k, v in enumerate(looks) if any(d["plays"] and d["song"] == names[-1] for d in v["decks"])), len(looks) - 1)
+    end = next((k for k in range(first, len(looks)) if any(d["plays"] and d["song"] == names[0] for d in looks[k]["decks"])), len(looks))
+    mixes = [m for m in transitions(looks[:end])]
+    with open(a.out + "/looks.json", "w") as f:
+        json.dump(looks, f)
+    judge(names, ends, looks[:end], mixes[:len(names) - 1])
+    check(len(mixes) >= len(names) - 1, "a transition between every two songs", "%d of %d" % (len(mixes), len(names) - 1))
+    speeds = [d["speed"] for v in looks[-5:] for d in v["decks"] if d["plays"]]
+    say("INFO", "Speed of what plays now", speeds[:1])
+    quiet_decks()
+
+
+TOUCH = [
+    ("PLAY on the old deck", "tr('/Engine/Deck%(out)d/Play').state=false", "stops"),
+    ("PLAY on the new deck", "tr('/Engine/Deck%(into)d/Play').state=false", "stops"),
+    ("a hot cue on the old deck", "tr('/Engine/Deck%(out)d/Track/SetSongPosition').value=0.3", ""),
+    ("a jump on the new deck", "tr('/Engine/Deck%(into)d/Track/SetSongPosition').value=0.5", ""),
+    ("SYNC off on the new deck", "tr('/Engine/Deck%(into)d/UnSync').state=true", ""),
+    ("Key Lock on the new deck", "(function(){const t=tr('/Engine/Deck%(into)d/Track/KeyLock');t.state=!t.state;return 1})()", ""),
+    ("a loop on the old deck", "tr('/Engine/Deck%(out)d/Track/Loop/QuickLoop4').state=true", ""),
+    ("the platter of the new deck", "tr('/Engine/Deck%(into)d/ExternalScratchWheelTouch').state=true", "platter"),
+    ("the fader of the old deck", "tr('/Engine/Mixer/Channel%(out)d/Volume/Level').value=0.8", "mixer"),
+    ("the filter of the new deck", "tr('/Engine/Mixer/Channel%(into)d/SweepFx/Value').value=0.6", "mixer"),
+    ("the EQ of the new deck", "tr('/Engine/Mixer/Channel%(into)d/Equalizer/EqLow').value=0.4", "mixer"),
+    ("LOAD on the new deck", "load('/media/STICK/music/%(other)s', %(into)d)", "load"),
+]
+
+
+def feed():
+    """What the hook says about each deck: [(kind, gain)] (struct sc_am_told)."""
+    import struct
+    try:
+        b = open(a.root + "/run/enginex/auto-mix", "rb").read()
+    except OSError:
+        return []
+    return [struct.unpack_from("<IIfI", b, 128 + 16 * d)[1:3] for d in range(4)]
+
+
+def case_touch(names, ends):
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=8")
+    w = Watch()
+    w.start()
+    only = os.environ.get("AM_TOUCH")
+    for k, (what, code, kind) in enumerate(TOUCH):
+        if (kind == "mixer" and PLAYER) or (only and only not in what):
+            continue
+        quiet_decks()
+        console()
+        begin(names[k % 4], 1)
+        time.sleep(1.5)
+        v = w.last()["decks"][0]
+        tr("/Engine/Deck1/Track/SetSongPosition", max(0.0, 1 - 30.0 / max(31, v["len"])), "value")
+        v = w.wait(lambda v: v["phase"] == "mix", 60)
+        if not check(v, "%s: a transition runs" % what, (w.last() or {}).get("why")):
+            continue
+        time.sleep(4)
+        v = w.last()
+        f0 = frames()
+        js("(function(){%s;return 1})()" % (code % {"out": v["out"], "into": v["into"], "other": names[8]}))
+        t0 = time.time()
+        after = w.wait(lambda q: q["phase"] == "wait", 5)
+        took = time.time() - t0
+        time.sleep(0.35)
+        told, q = feed(), w.last()
+        i, j = DECKS.index(v["out"]), DECKS.index(v["into"])
+        back = [round(told[v[n] - 1][1], 3) for n in ("out", "into")] if told else None
+        check(after and took < 1.0, "%s: Auto Mix lets go" % what, "%.2f s, %s" % (took, (after or {}).get("why")))
+        check(back == [1.0, 1.0], "%s: both decks at their full level" % what, back)
+        plays = q["decks"][i]["plays"], q["decks"][j]["plays"]
+        want = (True, True) if kind != "stops" else (("Deck%(out)d" not in code), ("Deck%(into)d" not in code))
+        check(plays == want or kind in ("load", "platter"), "%s: nothing else is stopped" % what, plays)
+        _, x = heard(f0 - RATE // 10, RATE)
+        y = x[:, 0] if not PLAYER else x[:, 0] + x[:, 2]
+        say("INFO", "%s: steepest step in the sound" % what, "%.3f" % float(np.abs(np.diff(y)).max()))
+        tr("/Engine/Deck%d/ExternalScratchWheelTouch" % v["into"], False)
+        time.sleep(1)
+    w.stop = True
+    quiet_decks()
+
+
+def memory():
+    """Engine's own memory in MB."""
+    for p_ in os.listdir(a.root + "/proc"):
+        if p_.isdigit():
+            try:
+                if os.readlink(a.root + "/proc/%s/exe" % p_).endswith("/Engine"):
+                    s_ = open(a.root + "/proc/%s/status" % p_).read()
+                    return int(re.search(r"RssAnon:\s+(\d+)", s_).group(1)) / 1024
+            except OSError:
+                pass
+    return 0.0
+
+
+def case_night(names, ends):
+    """Many songs: every one is cut short by a jump to 20 s before its transition, so an hour of music takes minutes."""
+    count = int(os.environ.get("AM_NIGHT", "60"))
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=2")
+    w = Watch()
+    w.start()
+    begin(names[0])
+    done, rss, t0, song_ = 0, [], time.time(), ""
+    while done < count and time.time() - t0 < count * 45:
+        v = w.last()
+        on = [d for d in v["decks"] if d["plays"]] if v else []
+        if v and v["phase"] == "wait" and len(on) == 1 and on[0]["song"] != song_ and v["plan"] and on[0]["pos"] > 0.5:
+            song_, done = on[0]["song"], done + 1
+            rss.append(memory())
+            d = DECKS[v["decks"].index(on[0])]
+            to = v["plan"]["fromMs"] / 1000 - 14
+            if to > on[0]["pos"] + 1:
+                tr("/Engine/Deck%d/Track/SetSongPosition" % d, to / on[0]["len"], "value")
+        time.sleep(0.2)
+    w.stop = True
+    mixes = transitions(w.looks)
+    check(done >= count and len(mixes) >= count - 2, "%d songs one after the other" % count, "%d songs, %d transitions, %.0f s" % (done, len(mixes), time.time() - t0))
+    if len(rss) > 20:
+        third = len(rss) // 3
+        early, late = float(np.median(rss[third:2 * third])), float(np.median(rss[2 * third:]))
+        check(late - early < 12, "Engine's memory does not grow", "%.0f MB after the first third, %.0f MB in the last" % (early, late))
+    if os.path.exists(PCM):
+        say("INFO", "recorded", "%.0f s" % (frames() / RATE))
+    quiet_decks()
+
+
+if not until(lambda: seen[0], bool, 200, 1):
+    say("FAIL", "Engine's UI did not come up")
+    sys.exit(1)
+time.sleep(2)
+js("dismiss()")
+until(lambda: os.path.exists(STICK + "/Engine Library/Database2/m.db"), bool, 60, 1)
+until(lambda: open(os.path.join(a.out, "engine.log"), errors="replace").read().count("MigrationFinished"), lambda n: n >= 2, 60, 0.5)
+if a.board == "RMZ2":
+    for d_ in DECKS:
+        tr("/Engine/Deck%d/ExternalPlatterMotorOn" % d_, False)
+console()
+n0, t_ = frames(), time.time()
+time.sleep(2)
+RATE = min((44100, 48000), key=lambda r: abs(r - (frames() - n0) / (time.time() - t_)))
+say("INFO", "the output runs at", RATE)
+names_, ends_ = prepare(int(os.environ.get("AM_SONGS", str(len(SONGS)))))
+for c_ in CASES:
+    try:
+        globals()["case_" + c_](names_, ends_)
+    except Exception as e:  # noqa: BLE001  (the other cases still run)
+        say("FAIL", "case %s stopped" % c_, "%s: %s" % (type(e).__name__, e))
+        quiet_decks()
+bad = [ln for ln in open(os.path.join(a.out, "engine.log"), errors="replace") if re.search(r"(TypeError|ReferenceError|Binding loop).*", ln) and "scAm" in ln]
+check(not bad, "no complaint about our page in Engine's log", bad[:3])
+sys.exit(1 if failures else 0)

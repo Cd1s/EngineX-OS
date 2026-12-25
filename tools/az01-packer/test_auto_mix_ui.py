@@ -68,6 +68,7 @@ const touches = {
   "a Stems pad": u => { u.deck[1].stems = false },
   "a hot cue": u => { u.deck[1].pos -= 20000 },
   "a jump on the new deck": u => { u.deck[2].pos += 5000 },
+  "a nudge": u => { u.deck[2].nudge = true },
   "SYNC off": u => { u.deck[2].sync = "Off" },
 }
 for (const name in touches) {
