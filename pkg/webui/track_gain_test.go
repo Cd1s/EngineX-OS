@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -246,7 +245,7 @@ func tgPathServer(t *testing.T) (*httptest.Server, string, string) {
 
 func TestTrackGainByPath(t *testing.T) {
 	srv, uuid, media := tgPathServer(t)
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	esc := url.QueryEscape

@@ -119,7 +119,7 @@ func TestTraktorImportLogsWhatItCouldNotRead(t *testing.T) {
 	if code, v := traktorCall(t, s.handleTraktorSettings, http.MethodPost, "/api/traktor", `{"enabled":true}`); code != 200 {
 		t.Fatalf("enable: %d %v", code, v)
 	}
-	var buf bytes.Buffer
+	var buf syncBuffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 	code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?preview=1&drive="+drive, "")

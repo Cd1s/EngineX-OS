@@ -979,7 +979,7 @@ func TestServersWebDAVCloudreveSaveListDownloadAndLogging(t *testing.T) {
 	}
 
 	// 5. List and download failures log once with query/credentials redacted.
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
 

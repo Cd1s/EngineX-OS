@@ -452,7 +452,7 @@ func TestLogDownloadKeepsTheGen2ActivationLines_451(t *testing.T) {
 
 // A failed on-device update was only on the deck's screen; stream-sync now logs it.
 func TestUpdateFailureIsLogged_451(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)

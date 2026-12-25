@@ -521,7 +521,7 @@ func TestNASChangeLeavesAStemsFileItCannotReadAlone(t *testing.T) {
 	if err := os.WriteFile(path, stems, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
 	for _, url := range []string{"http://nas.example:4533", "http://nas.example:4534"} {

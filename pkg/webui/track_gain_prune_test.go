@@ -76,7 +76,7 @@ func tgRunBackfill(t *testing.T, f *tgFix) trackGainBackfillStatus {
 // every row of every mounted library: it drops those readings, keeps every track still in a mounted copy of the
 // library (row without a path included), and leaves the sidecars of libraries that are not mounted alone.
 func TestTrackGainBackfillDropsReadingsOfTracksThatLeft(t *testing.T) {
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	f := newTgFix(t, nil)

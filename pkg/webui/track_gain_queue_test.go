@@ -595,7 +595,7 @@ func TestTrackGainQueueFailuresAreNotRetriedForTheSameFile(t *testing.T) {
 		}
 		return analyzer.FileLoudness{LUFS: -12, PeakDB: -2, Stereo: true}, nil
 	})
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	job := f.job(t, 1, true)
@@ -769,7 +769,7 @@ func tgBlocked(f **tgFix) (func(string, analyzer.Ticker) (analyzer.FileLoudness,
 }
 
 func TestTrackGainBackfill(t *testing.T) {
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	var f *tgFix
