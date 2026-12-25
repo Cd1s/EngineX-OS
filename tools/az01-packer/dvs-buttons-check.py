@@ -152,6 +152,17 @@ def loop_buttons(ask, k, o):
         "SYNC on and off": (lambda: (o.set("Play", True), time.sleep(1.0), k.press("Sync"), time.sleep(0.8), k.press("UnSync"), o.set("Play", False)) and None, None),
         "the fader": (lambda: ask.js('tr("%s/Speed").value = 0.8' % k.p), lambda: ask.js('tr("%s/Speed").value = 0.5' % k.p)),
     }
+    def stays(name, before, what, after):
+        """With all this the song is afterwards where it would have been without it (#506)."""
+        def f():
+            before(); was = k.place(); what(); time.sleep(0.5); now = k.place(); after(); k.first = None
+            ask.check(abs(now[0] - was[0]) < NEAR - 0.1, "%s: the song is %+.2f s from where it would have been" % (name, now[0] - was[0]))
+        return f, None
+    slip = lambda on: (k.set("Track/SlipMode", on), time.sleep(0.5))
+    for name, button, hold in (("SLIP, PLAY on and off", "Play", 0.8), ("SLIP, CUE held", "Track/CueAction", 1.0)):
+        out[name] = stays(name, lambda: slip(True), lambda button=button, hold=hold: k.press(button, hold), lambda: slip(False))
+    out["SYNC, a loop roll of 8 s"] = stays("SYNC, a loop roll of 8 s", lambda: (o.set("Play", True), time.sleep(1.0), k.press("Sync"), time.sleep(1.0), ask.js('tr("%s/Pads/View").string = "ROLL"' % k.p)),
+                                            lambda: k.press("Pads/Pad5/Action", 8.0), lambda: (k.press("UnSync"), o.set("Play", False), time.sleep(0.5)))
     out["loop roll, a pad held and let go"] = (pad("ROLL", 5, 1.5), None)
     out["loop roll, a short press"] = (pad("ROLL", 3, 0.2), None)
     out["a hot cue by its pad"] = (pad("CUES", 1, 0.2), None)

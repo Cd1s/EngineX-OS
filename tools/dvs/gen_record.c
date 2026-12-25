@@ -6,7 +6,7 @@
  *   ./gen_record PROFILE START moves.f32 out.wav
  *
  * moves.f32: float32 little-endian, 44100 a second: the speed of the record (1 = as it was cut, below 0 = backwards), or NaN while the
- * needle is up. The needle is put down START seconds into the record.
+ * needle is up. The needle is put down START seconds into the record, of which the first ten minutes are there.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -16,7 +16,7 @@
 
 int main(int argc, char **argv) {
     struct tc_synth s;
-    if (argc != 5 || !tc_synth_open(&s, argv[1], 300.0)) {
+    if (argc != 5 || !tc_synth_open(&s, argv[1], 600.0)) {
         fprintf(stderr, "usage: gen_record PROFILE START moves.f32 out.wav\n");
         return 2;
     }
