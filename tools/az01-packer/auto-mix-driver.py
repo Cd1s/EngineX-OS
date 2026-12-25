@@ -9,6 +9,7 @@ Cases (AM_CASES, default "list"):
   tempo   the same with the official Sync Mode on Tempo and with Beat, for three songs each: the beats fall together, and the setting stays
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
+  mod     the Mod Automix DJ is on (JP11, installed by SFX_BEFORE, with auto_mix=1 in SFX_SETTINGS): ours keeps out of the way, and the Mod mixes
   night   AM_NIGHT songs (default 60) with Engine's memory before and after
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
 import os
@@ -594,6 +595,45 @@ def case_rows(names, ends):
         shut_center()
     ui("lang=en")
     mode(0)
+
+
+def case_mod(names, ends):
+    v = until(lambda: js("[root.scAutoMixMod, root.scAutoMix]"), lambda v: v == [True, True], 20)
+    check(v == [True, True], "the Mod is on, and Auto Mix is still in the settings", v)
+    js("(root.scAmContinue.state = true, 1)")
+    time.sleep(1)
+    check(js("[root.scContinueMode, root.scAutoMixOn]") == [1, False], "ours is off: the unit's choice is Continue", js("[root.scContinueMode, root.scAutoMixOn]"))
+    js("(root.scContinueChoose(2), 1)")
+    time.sleep(1)
+    check(js("root.scContinueMode") == 1, "and it cannot be chosen")
+    if check(playback_page(), "Profile, Playback has the row"):
+        row = js("(function(){const r=%s[0];return [Array.from(r.values), find(o=>o.objectName==='EngineX_AutoMixHint').map(o=>o.text)]})()" % ROW)
+        check(row[0] == ["Off", "Continue"] and row[1] and "Automix DJ" in row[1][0], "the row says so", row)
+        js("shot('mod-row')")
+        time.sleep(1.5)
+    shut_center()
+    begin(names[7], 2)
+    tr("/Engine/Deck2/Play", False)
+    begin(names[6], 1)
+    console()
+    time.sleep(3)
+    say("INFO", "open its panel", js("tap(find(o => o.objectName === 'AutomixDJ')[0])"))
+    time.sleep(1.5)
+    on = until(lambda: js("texts().map(t => t[0]).filter(t => /(ON|OFF)$/.test(t))"), bool, 5)
+    say("INFO", "its switch", [on, js("tapText('%s')" % (on[0] if on else "OFF"))])
+    time.sleep(1.5)
+    say("INFO", "MIX NOW", js("tapText('MIX NOW')"))
+    w = Watch()
+    w.start()
+    both = w.wait(lambda v: v["decks"][0]["plays"] and v["decks"][1]["plays"], 40)
+    after = w.wait(lambda v: not v["decks"][0]["plays"] and v["decks"][1]["plays"], 60)
+    check(both and after, "the Mod mixes from deck 1 to deck 2", js("(find(o => o.objectName === 'AutomixDJ')[0]||{visible:0}).visible"))
+    w.stop = True
+    check(all(v["phase"] == "wait" for v in w.looks), "ours has done nothing", sorted({v["phase"] for v in w.looks}))
+    check(not feed() or all(k == 0 for k, _ in feed()), "and the hook was asked for nothing", feed())
+    js("shot('mod-after')")
+    time.sleep(1.5)
+    quiet_decks()
 
 
 def memory():
