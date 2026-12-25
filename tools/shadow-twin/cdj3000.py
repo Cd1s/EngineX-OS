@@ -498,7 +498,8 @@ def browse(r: Report, unit: dict, number: int, slot: int, args) -> dict | None:
                 covers += kind == 0x4002 and got[-1][:3] == b"\xff\xd8\xff"
             kind, got = lib.ask(0x2C04, lib.place(8), row[1], number_of("PWV4"), number_of("EXT"))
             small += kind == 0x4F02 and len(got) > 3 and b"PWV4" in got[3]
-        r.say(small == len(rows[:12]), step, f"{small} waveforms, {covers} covers of {len(rows[:12])} rows")
+        bare = sum(row[3] in args.bare for row in rows[:12])
+        r.say(small == len(rows[:12]) - bare, step, f"{small} waveforms, {covers} covers of {len(rows[:12])} rows, {bare} of them never analysed")
 
         # The song itself: tapped in the list, then loaded.
         row = next((x for x in rows if x[3] == args.song), rows[0])
@@ -618,6 +619,7 @@ def main() -> int:
     ap.add_argument("--song", default="", help="title of the song to load")
     ap.add_argument("--songs", type=int, default=1, help="so many songs are in the list")
     ap.add_argument("--sha256", type=json.loads, default={}, help='{"file name": "checksum"}')
+    ap.add_argument("--bare", action="append", default=[], help="title of a song without an analysis")
     ap.add_argument("--step", type=int, default=32768, help="bytes per read (a CDJ-2000 takes 2048)")
     ap.add_argument("--idle", type=float, default=0)
     ap.add_argument("--no-browse", action="store_true")

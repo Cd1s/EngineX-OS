@@ -140,7 +140,7 @@ class Cdj(Bench):
             self.bridge(VOLUME)
             title, count, tempo, where = SONGS[0].title, len(SONGS), float(SONGS[0].bpm), "Matrix"
         self.start([VOLUME])
-        same = ["--sha256", json.dumps(self.sums)]
+        same = ["--sha256", json.dumps(self.sums), *(x for song in SONGS if song.anlz is None for x in ("--bare", song.title))]
         loads = [title] if a.engine else ["Kick One", "Déjà Vu (Größe Mix)", "東京の夜"]
         for i, song in enumerate(loads):
             print(f"== the CDJ opens the unit's stick and loads: {song}", flush=True)
