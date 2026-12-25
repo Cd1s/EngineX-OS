@@ -602,7 +602,8 @@ def case_emptied(names, ends):
     if check(v, "the next song is there", (w.last() or {}).get("why")):
         i = DECKS.index(v["into"])
         time.sleep(1.5)
-        x, _ = heard(v["frames"] - 5 * RATE, 6 * RATE)
+        x, _ = heard(v["frames"] - 4 * RATE, 5 * RATE)
+        alone, _ = heard(v["frames"] - 9 * RATE, 5 * RATE)  # the old song by itself: it leaves a trace in the search for the other one, too
         q = w.last()
         check(v["into"] == 2 and q["phase"] == "ready" and not q["decks"][i]["plays"] and q["decks"][i]["pos"] < 1, "it waits at its beginning", (v["into"], q["phase"], q["decks"][i]["pos"]))
         m = w.wait(lambda v: v["phase"] == "mix", 30)
@@ -610,8 +611,8 @@ def case_emptied(names, ends):
         check(end and end["decks"][i]["plays"] and end["decks"][i]["song"] == names[3], "and comes in with the transition", end and end["why"])
         time.sleep(3)
         full, _ = heard(frames() - 2 * RATE, 2 * RATE)
-        loud = [float(np.percentile(echo(y, RATE, 1), 99.95)) for y in (x, full)]
-        check(loud[0] < 0.06 * loud[1], "nothing of it was heard while it was loaded", "its beats %.4f of %.4f" % tuple(loud))
+        loud = [float(np.percentile(echo(y, RATE, 1), 99.95)) for y in (x, alone, full)]
+        check(loud[0] < 1.3 * loud[1] < 0.4 * loud[2], "nothing of it was heard while it was loaded", "its beats %.3f, %.3f with the old song alone, %.3f when it plays" % tuple(loud))
         plays = [q["frames"] for q in w.looks if q["phase"] == "load" and q["decks"][i]["plays"]]
         say("INFO", "Engine had started it by itself", "%d looks" % len(plays))
     w.stop = True
