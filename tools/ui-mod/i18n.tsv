@@ -1070,6 +1070,7 @@ DVS Deck 1	DVS 碟轨 1	DVS 碟軌 1	DVS Deck 1
 DVS Deck 2	DVS 碟轨 2	DVS 碟軌 2	DVS Deck 2
 DVS Deck 3	DVS 碟轨 3	DVS 碟軌 3	DVS Deck 3
 DVS Deck 4	DVS 碟轨 4	DVS 碟軌 4	DVS Deck 4
+Deck 2 takes its turntable from MIC 1 (left) and MIC 2 (right). Both microphones are silent while DVS Deck 2 is on.	Deck 2 的唱机接在 MIC 1（左）和 MIC 2（右）上。DVS 碟轨 2 开启期间，两支话筒都没有声音。	Deck 2 的唱盤接在 MIC 1（左）和 MIC 2（右）上。DVS 碟軌 2 開啟期間，兩支麥克風都沒有聲音。	El Deck 2 recibe su tocadiscos por MIC 1 (izquierda) y MIC 2 (derecha). Ambos micrófonos quedan en silencio mientras DVS Deck 2 está activado.
 Track start	曲目起点	曲目起點	Inicio de la pista
 Track start: the first seconds of a control vinyl are the start of the track, so there is a safe place for the needle. Choose more if your record's outer edge is hard to hit. A control CD has no such part.	曲目起点：时间码黑胶最前面的几秒就是曲目的开头，唱针有一个安全的落点。唱片外沿不好落针时，请选大一点。时间码 CD 没有这一段。	曲目起點：時間碼黑膠最前面的幾秒就是曲目的開頭，唱針有一個安全的落點。唱片外緣不好落針時，請選大一點。時間碼 CD 沒有這一段。	Inicio de la pista: los primeros segundos de un vinilo de control son el inicio de la pista, así la aguja tiene un lugar seguro. Elige más si te cuesta acertar en el borde exterior del disco. Un CD de control no tiene esa parte.
 Serato	Serato	Serato	Serato

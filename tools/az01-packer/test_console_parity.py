@@ -553,6 +553,15 @@ class Says(unittest.TestCase):
         self.assertEqual(small[0], [row(1, 0)])
         self.assertEqual(without, [])
 
+    def test_the_page_says_that_a_second_turntable_takes_the_microphones(self):
+        # SYSTEM ONE: Deck 2's record is on MIC 1 and MIC 2. The DJ reads what that costs where the choice is made, before it is made; no other unit shows it.
+        unit = lambda mics: {"capabilities": {"dvs": True, "dvsDecks": 2 if mics else 4, "dvsMics": mics}, "dvsDeck1": "off", "dvsDeck2": "off"}
+        steps = lambda mics: [["deck", "ui", unit(mics)], ["now:js", "api('ui').then(v => showUI(v))"], ["go", "s-deck.dvs"]]
+        seen = "[[1, 2, 3, 4].filter(i => $('dvsDeck' + i).closest('.setting').getClientRects().length), $('dvsMicsHint').getClientRects().length ? $('dvsMicsHint').textContent : '']"
+        (on, _), (other, _) = self.look(([], steps(True), seen), ([], steps(False), seen))
+        self.assertEqual((on[0], other), ([1, 2], [[1, 2, 3, 4], ""]))
+        self.assertRegex(on[1], r"MIC 1 \(left\) and MIC 2 \(right\).*both microphones are silent everywhere")
+
     def test_a_slider_has_a_step_button_on_each_side(self):
         # #493: the unit can stand at 17 %. A finger does not hit one of a hundred steps, and in steps of five the page could not say it at all.
         unit = {"micFx": "reverb", "micFxAmount": 15, "headphoneGain": 10, "capabilities": {"micFx": True, "headphoneGain": True}}

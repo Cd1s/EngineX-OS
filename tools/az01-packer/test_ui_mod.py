@@ -31164,9 +31164,20 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
         listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
         self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
-        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one.
-        one = re.search(r'property int scDvsDecks: !scHasDvs \? 0 : (\[[^\]]*\])\.indexOf\(scBoard\) >= 0 \? 1 : 4', src)[1]
-        self.assertEqual(json.loads(one), ["JP21", "RMZ2"])
+        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one, and Deck 2 as well where the two
+        # microphone inputs take its turntable. The hook has the same list.
+        self.assertIn('readonly property int scDvsDecks: !scHasDvs ? 0 : scDvsMics ? 2 : scBoard === "JP21" ? 1 : 4\n', src)
+        mics = json.loads(re.search(r'property bool scDvsMics: (\[[^\]]*\])\.indexOf\(scBoard\) >= 0\n', src)[1])
+        body = re.search(r'dvs_rt_mic_pair\(const char \*board_code\) \{\n(.*?)\n\}', hook, re.S)[1]
+        self.assertEqual(mics, re.findall(r'"([A-Z0-9]+)"', body))
+        # Whoever turns the row on is told what it costs, before and after, in every language.
+        said = re.search(r'objectName: "EngineX_DvsMics"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
+        self.assertEqual(said[1], "root.scDvsDecks >= 2 && root.scDvsMics")
+        line = next(l for l in tsv.splitlines() if l.startswith(said[2] + "\t")).split("\t")
+        self.assertEqual(len({*line}), 4)
+        self.assertIn("Both microphones are silent", said[2])
+        # A dvs_deck2 in the file of such a unit is left from an older version, which offered it everywhere: it silences nobody.
+        self.assertIn('else if (key === (root.scDvsMics ? "dvs_mics" : "dvs_deck2")) root.scDvsDeck2 = root.scDvsNormalize(val)', src)
         for deck in range(1, 5):
             self.assertRegex(src, r'text: "DVS Deck %d"\n\s*visible: root\.scDvsDecks >= %d\n' % (deck, deck))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)

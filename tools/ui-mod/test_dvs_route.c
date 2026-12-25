@@ -94,7 +94,7 @@ static void test_channel_peaks_and_mute(const char *dir) {
     bind_jc11(dir, 3);
     assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u); /* CH4 is on capture channels 5/6 */
     assert(dvs_ring.active_mask == 0x8u);
-    assert(dvs_required_capture_channels() == 6u);
+    assert(dvs_required_capture_channels(DVS_BOARD_STEREO) == 6u);
 
     drain();
     fill_hw();
@@ -657,6 +657,165 @@ static void test_cursor_unit(void) {
     assert(dvs_rt_mmap_begin_skip(&c, 2, 612, 400) == 0); /* another device never skips */
 }
 
+/* SYSTEM ONE: AUX (channels 3/4) is Deck 1's turntable, MIC 1 and MIC 2 (channels 1/2) are Deck 2's, and Engine plays both itself. A record turns on both all
+ * the time, so whatever is not silent is heard by everybody in the room. Channels 5/6 are the platters' words. */
+enum { ONE = 6 };
+static uint64_t one_clock(void) { return fake_ms; }
+static double one_at[2];
+static int32_t one_block[256 * ONE];
+static void one_play(double aux, double mics, int voice) { /* speeds; voice: somebody speaks into the microphones instead */
+    for (unsigned i = 0; i < 256; i++) {
+        const double a = 6.283185307179586 * 1000.0 * one_at[1], m = 6.283185307179586 * 1000.0 * one_at[0];
+        one_block[i * ONE] = voice ? (int32_t)(1e8 * __builtin_sin(m * 0.21) * __builtin_sin(m * 0.013)) : (int32_t)(4e7 * __builtin_sin(m) * (mics != 0.0));
+        one_block[i * ONE + 1] = voice ? one_block[i * ONE] / 3 : (int32_t)(4e7 * __builtin_cos(m) * (mics != 0.0));
+        one_block[i * ONE + 2] = (int32_t)(2.6e8 * __builtin_sin(a) * (aux != 0.0));
+        one_block[i * ONE + 3] = (int32_t)(2.6e8 * __builtin_cos(a) * (aux != 0.0));
+        one_block[i * ONE + 4] = (int32_t)(0xA0000000u | i << 8); one_block[i * ONE + 5] = (int32_t)(0x30000000u | i << 8);
+        one_at[0] += (voice ? 1.0 : mics) / 44100.0; one_at[1] += aux / 44100.0;
+    }
+    (void)dvs_rt_capture_tap_and_mute(&dvs_ring, one_block, 256, DVS_ALSA_FMT_S32_LE, ONE, ONE * 4u, 44100u);
+    for (unsigned i = 0; i < 256; i++) assert(one_block[i * ONE + 4] == (int32_t)(0xA0000000u | i << 8) && one_block[i * ONE + 5] == (int32_t)(0x30000000u | i << 8));
+}
+static uint32_t one_heard(void) { /* bit 0: the microphones reached Engine, bit 1: AUX */
+    uint32_t h = 0u;
+    for (unsigned i = 0; i < 256 * ONE; i++) if (i % ONE < 4u && one_block[i]) h |= i % ONE < 2u ? 1u : 2u;
+    return h;
+}
+/* The worker's turn, with enginex-dvsd's answer about the pair that Deck 2 reads: it knows the record when one turns there. */
+static void one_turn(uint32_t records) {
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf, r;
+    const int any = dvs_ring.active_mask != 0u;
+    while (dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &r, NULL)) {
+        if (any) dvs_inputs_listen(&inputs, s, nf, 44100u, fake_ms);
+        else dvs_hush_tick(dvs_inputs_tone(&inputs, s, nf, 44100u), fake_ms);
+    }
+    for (unsigned d = 0; d < 4; d++) {
+        const unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
+        inputs.reply[d] = p < 4u && (records >> p & 1u) ? 1000 : 0;
+        inputs.reply_pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
+    }
+    dvs_inputs_publish(&inputs, fake_ms);
+    if (inputs.reply[1] && dvs_turned_within(&inputs, 1u, fake_ms, DVS_HEARD_MS)) dvs_deck2_settle(inputs.reply_pair[1], fake_ms);
+    if (!any && !dvs_ring.hush) dvs_inputs_forget(&inputs);
+    fake_ms += 6u;
+}
+static void one_decks(uint32_t on) {
+    for (unsigned d = 0; d < 4u; d++) dvs_requested_modes[d] = on >> d & 1u ? 1 : 0;
+    dvs_refresh_deck_bindings("RMZ2", 3u);
+}
+static void one_run(int blocks, double aux, double mics, int voice, uint32_t allowed) { /* allowed: what may be heard in every one of these blocks */
+    for (int i = 0; i < blocks; i++) {
+        one_play(aux, mics, voice);
+        assert((one_heard() & ~allowed) == 0u);
+        one_turn((aux != 0.0 ? 2u : 0u) | (mics != 0.0 && !voice ? 1u : 0u));
+    }
+}
+
+static void test_system_one(void) {
+    dvs_clock = one_clock;
+    one_decks(0u); drain(); dvs_inputs_forget(&inputs);
+    assert(!(dvs_ring.hush & ~3u)); /* whatever was before: the platters' words are never silenced */
+    for (int i = 0; i < 400; i++) { one_play(0.0, 0.0, 0); one_turn(0u); }
+    one_play(1.0, 1.0, 0); assert(one_heard() == 3u); /* DVS off: all of it is the unit's own */
+    for (unsigned d = 2u; d < 4u; d++) { one_decks(1u << d); assert(dvs_ring.active_mask == 0u && dvs_deck_refusal[d][0]); }
+
+    /* Two records at once, each deck on its own one, and neither is heard from the first block on. */
+    one_decks(3u);
+    assert(dvs_ring.active_mask == 3u && dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 1) == 0u);
+    one_run(400, 1.0, 1.0, 0, 0u);
+    assert(dvs_ring.carrier[0] == 1000 && dvs_ring.carrier[1] == 1000);
+    one_run(200, 1.0, 0.0, 0, 0u); one_run(200, 0.0, 1.0, 0, 0u); /* one stands, the other turns: nobody changes places */
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 1) == 0u);
+
+    /* Deck 1 alone: the microphones are microphones, also when both of them hear one steady note like a record's. */
+    one_decks(0u); one_run(400, 0.0, 0.0, 0, 3u);
+    assert(!dvs_ring.hush);
+    one_decks(1u);
+    one_run(400, 1.0, 1.0, 0, 1u); one_play(1.0, 1.0, 1); assert(one_heard() == 1u); one_turn(2u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u);
+    one_run(400, 0.0, 1.0, 0, 1u); assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u); /* and its record has stopped */
+
+    /* DVS off while the records turn: they stay unheard; they stop, and a second later somebody can speak. */
+    one_decks(3u); one_run(200, 1.0, 1.0, 0, 0u);
+    one_decks(0u); one_run(1000, 1.0, 1.0, 0, 0u);
+    int silent = 0;
+    for (; silent < 400; silent++) { one_play(0.0, 0.0, 1); if (one_heard()) break; one_turn(0u); }
+    assert(silent > 150 && silent < 230);
+    one_run(100, 0.0, 0.0, 1, 1u); assert(!dvs_ring.hush);
+
+    /* Deck 2 alone looks for its record on both inputs, and both are silent until it is known. Then the other one is the DJ's again, for good. */
+    for (int aux = 0; aux < 2; aux++) {
+        one_decks(2u);
+        assert(dvs_ring.hush == 3u);
+        one_run(1000, 0.0, 0.0, 1, 0u);
+        const double a = aux ? 1.0 : 0.0, m = aux ? 0.0 : 1.0;
+        one_run(170, a, m, 0, 0u);
+        assert(dvs_rt_deck_pair(&dvs_ring, 1) == (unsigned)aux && dvs_deck2_on == (unsigned)aux + 1u);
+        one_run(200, a, m, 0, 0u); assert(dvs_ring.hush == 0u && dvs_ring.carrier[1] == 1000);
+        dvs_refresh_deck_bindings("RMZ2", 3u); /* some other setting is changed */
+        if (aux) { one_run(4000, 0.0, 0.0, 1, 1u); one_play(1.0, 1.0, 0); assert(one_heard() == 1u); one_turn(3u); }
+        else { one_run(4000, 0.0, 0.0, 0, 0u); one_play(1.0, 1.0, 0); assert(one_heard() == 2u); one_turn(3u); }
+        assert(dvs_rt_deck_pair(&dvs_ring, 1) == (unsigned)aux);
+        one_decks(0u); one_run(500, 0.0, 0.0, 0, 3u);
+    }
+
+    /* Whatever is switched, at any moment, with both records turning: an input that was silent stays so. */
+    one_decks(3u); one_run(50, 1.0, 1.0, 0, 0u);
+    unsigned seed = 3u;
+    for (int k = 0; k < 400; k++) {
+        seed = seed * 1103515245u + 12345u;
+        const uint32_t on = seed >> 16 & 3u;
+        one_decks(on);
+        one_run((int)(seed >> 20 & 63u), 1.0, 1.0, 0, 0u);
+        if (on == 2u) assert(dvs_ring.active_mask == 2u);
+    }
+    one_decks(0u); one_run(500, 0.0, 0.0, 0, 3u); assert(!dvs_ring.hush);
+    dvs_clock = mono_ms_now;
+}
+
+/* The same against the clock: the sound card's thread takes block after block while the settings change over in others. */
+static int race_over;
+static void *race_worker(void *arg) {
+    (void)arg;
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf, r;
+    while (!__atomic_load_n(&race_over, __ATOMIC_ACQUIRE)) {
+        while (dvs_rt_pop_with_streams(&dvs_ring, s, &nf, &r, NULL)) dvs_hush_tick(3u, mono_ms_now()); /* both records turn */
+        usleep(200);
+    }
+    return NULL;
+}
+static void *race_settings(void *arg) {
+    (void)arg;
+    unsigned seed = 11u;
+    while (!__atomic_load_n(&race_over, __ATOMIC_ACQUIRE)) {
+        seed = seed * 1103515245u + 12345u;
+        one_decks(seed >> 16 & 3u);
+        if (seed >> 24 & 1u) dvs_deck2_settle(seed >> 20 & 1u ? 1u : 2u, mono_ms_now());
+        if (!(seed >> 25 & 15u)) usleep(100);
+    }
+    return NULL;
+}
+static void test_system_one_race(void) {
+    pthread_t w, set;
+    one_decks(3u);
+    assert(!pthread_create(&w, NULL, race_worker, NULL) && !pthread_create(&set, NULL, race_settings, NULL));
+    int32_t block[32 * ONE];
+    const uint64_t end = mono_ms_now() + 3000u;
+    unsigned long blocks = 0;
+    while (mono_ms_now() < end) {
+        for (unsigned i = 0; i < 32 * ONE; i++) block[i] = 0x12345678;
+        (void)dvs_rt_capture_tap_and_mute(&dvs_ring, block, 32, DVS_ALSA_FMT_S32_LE, ONE, ONE * 4u, 44100u);
+        for (unsigned i = 0; i < 32 * ONE; i++) assert(block[i] == (i % ONE < 4u ? 0 : 0x12345678));
+        blocks++;
+    }
+    __atomic_store_n(&race_over, 1, __ATOMIC_RELEASE);
+    pthread_join(w, NULL); pthread_join(set, NULL);
+    assert(blocks > 1000u);
+    memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
+}
+
 int main(void) {
     char dir[] = "/tmp/test-dvs-route-XXXXXX";
     assert(mkdtemp(dir));
@@ -671,6 +830,8 @@ int main(void) {
     test_scratch_buffer(dir);
     test_key_lock(dir);
     test_mmap_single_tap(dir);
+    test_system_one();
+    test_system_one_race();
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", dir);
     assert(system(cmd) == 0);

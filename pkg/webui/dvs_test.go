@@ -34,16 +34,16 @@ func TestBoardCapabilitiesDVS(t *testing.T) {
 	}
 }
 
-// SC LIVE 4 and SYSTEM ONE have one input for a turntable, for Deck 1. The other decks' rows took a record type and nothing followed.
+// SC LIVE 4 has one input for a turntable, for Deck 1. The other decks' rows took a record type and nothing followed.
 func TestDVSDecksOfAUnitWithOneTurntableInput(t *testing.T) {
-	for board, want := range map[string]int{"PRIME4": 4, "PRIME4PLUS": 4, "PRIME4G2": 4, "SCLIVE4": 1, "SYSTEMONE": 1, "PRIMEGO": 0, "SC5000": 0} {
+	for board, want := range map[string]int{"PRIME4": 4, "PRIME4PLUS": 4, "PRIME4G2": 4, "SCLIVE4": 1, "SYSTEMONE": 2, "PRIMEGO": 0, "SC5000": 0} {
 		if got := boardCapabilities(board).DVSDecks; got != want {
 			t.Errorf("%s offers DVS on %d decks, want %d", board, got, want)
 		}
 	}
 	oldCompat := deviceCompatiblePath
 	defer func() { deviceCompatiblePath = oldCompat }()
-	for _, code := range []string{"jp21", "rmz2"} {
+	for _, code := range []string{"jp21"} {
 		t.Run(code, func(t *testing.T) { // its server is closed before the next one changes the model: New still reads it in the background
 			dir := t.TempDir()
 			deviceCompatiblePath = filepath.Join(dir, "compatible")
@@ -68,6 +68,71 @@ func TestDVSDecksOfAUnitWithOneTurntableInput(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// SYSTEM ONE takes a second turntable, Deck 2's, on MIC 1 (left) and MIC 2 (right), which are silent meanwhile. Versions up to 5.4.0.4 offered DVS for
+// four decks everywhere, and a dvs_deck2 of theirs may still stand in the file: nobody's microphones go silent for that one.
+func TestDVSDeck2OnTheMicrophones(t *testing.T) {
+	for board := range dvsBoards {
+		if c := boardCapabilities(board); c.DVSMics != (board == "SYSTEMONE") {
+			t.Errorf("%s: %v", board, c.DVSMics)
+		}
+	}
+	oldCompat := deviceCompatiblePath
+	defer func() { deviceCompatiblePath = oldCompat }()
+	dir := t.TempDir()
+	deviceCompatiblePath = filepath.Join(dir, "compatible")
+	file := filepath.Join(dir, "settings.conf")
+	put := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(deviceCompatiblePath, "inmusic,rmz2\x00inmusic,az04\x00")
+	put(file, "dvs_deck1=serato\ndvs_deck2=auto\ndvs_deck3=auto\n")
+	s := New(Config{AccessToken: "t", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	if v := s.loadUI(); v.DVSDeck1 != "serato" || v.DVSDeck2 != "off" || v.DVSDeck3 != "off" {
+		t.Errorf("left from an older version: %q %q %q", v.DVSDeck1, v.DVSDeck2, v.DVSDeck3)
+	}
+	set := func(query string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?"+query, nil)
+		req.RemoteAddr = "127.0.0.1:9999"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%s gives %d, want %d: %s", query, w.Code, want, w.Body.String())
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "\n" + string(raw)
+	}
+	if raw := set("dvsDeck1=traktor", http.StatusOK); strings.Contains(raw, "\ndvs_deck2=") || strings.Contains(raw, "\ndvs_mics=") {
+		t.Errorf("the next change of something else keeps the old line, or makes one of its own:%s", raw)
+	}
+	if raw := set("dvsDeck2=pioneer&dvsStart2=5", http.StatusOK); !strings.Contains(raw, "\ndvs_mics=pioneer\n") || !strings.Contains(raw, "\ndvs_start2=5\n") || strings.Contains(raw, "\ndvs_deck2=") {
+		t.Errorf("Deck 2 on:%s", raw)
+	}
+	if v := s.loadUI(); v.DVSDeck1 != "traktor" || v.DVSDeck2 != "pioneer" || v.DVSStart2 != 5 {
+		t.Errorf("read again: %q %q %d", v.DVSDeck1, v.DVSDeck2, v.DVSStart2)
+	}
+	if raw := set("dvsDeck2=off", http.StatusOK); strings.Contains(raw, "dvs_mics") || s.loadUI().DVSDeck2 != "off" {
+		t.Errorf("Deck 2 off:%s", raw)
+	}
+	set("dvsDeck3=auto", http.StatusBadRequest)
+	put(file, "dvs_mics=scratch\n")
+	if v := s.loadUI(); v.DVSDeck2 != "off" {
+		t.Errorf("no such record: %q", v.DVSDeck2)
+	}
+	put(deviceCompatiblePath, "inmusic,jp24\x00") // the name means nothing elsewhere
+	put(file, "dvs_deck2=serato\ndvs_mics=pioneer\n")
+	if v := s.loadUI(); v.DVSDeck2 != "serato" {
+		t.Errorf("PRIME 4 G2: %q", v.DVSDeck2)
 	}
 }
 

@@ -339,9 +339,14 @@ static void pairs(void) {
     uint8_t home[4], order[4];
     uint32_t pair[4] = {0};
     const uint8_t none = DVS_RT_PAIR_INVALID;
-    /* One stereo input: deck 1 on it, nothing moves anywhere. */
+    /* SYSTEM ONE: Deck 1 on AUX, Deck 2 on the two microphones, and nothing moves anywhere by itself. */
     dvs_rt_pairs_for_board("RMZ2", 3u, home, order);
-    assert(home[0] == 1u && home[1] == none && home[2] == none && home[3] == none && order[0] == none);
+    assert(home[0] == 1u && home[1] == 0u && home[2] == none && home[3] == none && order[0] == none);
+    for (uint32_t asked = 0u; asked < 16u; asked++) /* only Deck 2 by itself looks, and only at sound inputs */
+        assert(dvs_rt_deck2_looks("RMZ2", asked, 3u, order) == (asked == 2u) && (asked != 2u || (order[0] == 0u && order[1] == 1u && order[2] == none)) &&
+               !dvs_rt_deck2_looks("JP24", asked, 3u, order) && !dvs_rt_deck2_looks("JP21", asked, 2u, order) && !dvs_rt_deck2_looks("JC11", asked, 4u, order));
+    assert(!dvs_rt_deck2_looks("RMZ2", 2u, 1u, order));
+    dvs_rt_pairs_for_board("RMZ2", 3u, home, order);
     assert(dvs_pairs_choose(home, order, 1u, 0u, 0u, 1, pair) == 1 && pair[0] == 2u);
     assert(dvs_pairs_choose(home, order, 1u, 0xfu, 0u, 0, pair) == 0 && pair[0] == 2u);
     for (int b = 0; b < 2; b++) {

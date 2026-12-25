@@ -965,6 +965,12 @@ static void alsa_pcm_record_capture(void *pcm, const char *name, unsigned rate, 
  * mute. Separate from alsa_capture_pcm so JP21 packed AUX|MIC works for DVS while
  * preserving live_capture_push's Master Recording invariants across all boards. */
 static void start_dvs_worker_once(void);
+static uint64_t mono_ms_now(void);
+#if defined(ENGINE_UI_HOOK_TEST)
+static uint64_t (*dvs_clock)(void) = mono_ms_now; /* a test that plays minutes in a moment has its own */
+#else
+#define dvs_clock mono_ms_now
+#endif
 
 static struct dvs_rt_ring dvs_ring; /* its blocks (260 KB) are taken when a deck is first set to DVS */
 static uintptr_t dvs_capture_pcm;
@@ -1190,6 +1196,7 @@ static void dvs_diag_refusal_file(const char *reason) {
 static unsigned dvs_board_pair_capacity(const char *board_code) {
     if (!board_code) return 0u;
     if (dvs_rt_ascii_eq_ci(board_code, "JC11") || dvs_rt_ascii_eq_ci(board_code, "JC11S")) return 4u;
+    if (dvs_rt_board_mode(board_code) == DVS_BOARD_PACKED_AUX_MIC) return 2u;
     return dvs_rt_ascii_eq_ci(board_code, "JP24") || dvs_rt_ascii_eq_ci(board_code, "RMZ2") ? 3u : 1u;
 }
 
@@ -1218,6 +1225,63 @@ static void dvs_pairs_publish(void) {
     for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&dvs_ring.pair[d], dvs_pair_now[d], __ATOMIC_RELEASE);
 }
 
+/* Units whose second turntable is on the microphones (dvs_rt_mic_pair). Engine plays microphones and AUX itself, so an input that has a record on it
+ * must be silent for it in every block, also in those around a change: dvs_ring.hush is raised before anything else changes, and only the worker
+ * lowers it again, when the record on that input has been silent for a second. Whoever switches DVS off with the platter still turning hears nothing of it. */
+enum { DVS_HUSH_MS = 1000 };
+static uint8_t dvs_mic_pair = 255u;  /* under dvs_pair_mu, as all of these */
+static uint32_t dvs_hush_inputs;     /* the microphones' pair and AUX: nothing else is ever silenced this way */
+static uint32_t dvs_hush_wanted;     /* pairs that have to be silent although no deck reads them: Deck 2 still looks for its record on both inputs */
+static uint64_t dvs_hush_ms[4];      /* when a pair was last changed over, or had a record on it */
+static unsigned dvs_deck2_on;        /* Deck 2 alone: the pair (counted from 1) its record was recognised on; it stays there. 0: it looks */
+
+static uint32_t dvs_pairs_read(void) {
+    uint32_t read = 0u;
+    for (unsigned d = 0u; d < 4u; d++)
+        if ((dvs_pair_mask & (UINT32_C(1) << d)) && dvs_pair_now[d] >= 1u && dvs_pair_now[d] <= 4u) read |= UINT32_C(1) << (dvs_pair_now[d] - 1u);
+    return read;
+}
+
+static void dvs_hush_raise(uint32_t pairs, uint64_t now_ms) {
+    pairs &= dvs_hush_inputs;
+    for (unsigned p = 0u; p < 4u; p++) if (pairs & (UINT32_C(1) << p)) dvs_hush_ms[p] = now_ms;
+    __atomic_store_n(&dvs_ring.hush, __atomic_load_n(&dvs_ring.hush, __ATOMIC_RELAXED) | pairs, __ATOMIC_RELEASE);
+}
+
+/* DVS worker, with the pairs that carry a record now. */
+static void dvs_hush_tick(uint32_t tone, uint64_t now_ms) {
+    uint32_t hush = __atomic_load_n(&dvs_ring.hush, __ATOMIC_RELAXED);
+    if (!hush) return;
+    pthread_mutex_lock(&dvs_pair_mu);
+    hush = __atomic_load_n(&dvs_ring.hush, __ATOMIC_RELAXED);
+    const uint32_t before = hush, read = dvs_pairs_read();
+    for (unsigned p = 0u; p < 4u; p++) {
+        const uint32_t bit = UINT32_C(1) << p;
+        if (!(hush & bit)) continue;
+        if (tone & bit & ~read) dvs_hush_ms[p] = now_ms; /* a deck that reads the pair keeps it silent itself */
+        if (!(dvs_hush_wanted & bit) && now_ms - dvs_hush_ms[p] > DVS_HUSH_MS) hush &= ~bit;
+    }
+    __atomic_store_n(&dvs_ring.hush, hush, __ATOMIC_RELEASE);
+    const uint32_t back = before & ~hush & ~read;
+    const unsigned mics = dvs_mic_pair;
+    pthread_mutex_unlock(&dvs_pair_mu);
+    if (mics < 4u && (back & (UINT32_C(1) << mics))) fprintf(stderr, "engine-ui-hook: DVS: MIC 1 and MIC 2 are microphones again\n");
+}
+
+/* Deck 2 alone has found its record: from now on that input is its own, and the other one is the DJ's again. */
+static void dvs_deck2_settle(unsigned pair, uint64_t now_ms) {
+    pthread_mutex_lock(&dvs_pair_mu);
+    if (dvs_hush_wanted && !dvs_deck2_on && pair >= 1u && pair <= 4u && dvs_pair_now[1] == pair) {
+        dvs_deck2_on = pair;
+        dvs_pair_home[1] = (uint8_t)(pair - 1u);
+        memset(dvs_pair_order, DVS_RT_PAIR_INVALID, sizeof dvs_pair_order);
+        dvs_hush_raise(dvs_hush_wanted, now_ms);
+        dvs_hush_wanted = 0u;
+        fprintf(stderr, "engine-ui-hook: DVS: Deck 2 has its record on %s\n", pair - 1u == dvs_mic_pair ? "MIC 1 and MIC 2" : "AUX");
+    }
+    pthread_mutex_unlock(&dvs_pair_mu);
+}
+
 /* Settings and capture-open threads, under dvs_pair_mu, before a deck is published in active_mask. 0: no memory, DVS stays off. */
 static int dvs_ring_memory(void) {
     static int said;
@@ -1242,15 +1306,16 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
     unsigned capacity = observed_pairs ? observed_pairs : dvs_board_pair_capacity(board_code);
     if (capacity > 4u) capacity = 4u;
     uint8_t home[4], order[4];
+    uint32_t wants = 0u;
+    for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) wants |= UINT32_C(1) << d;
     const int prime4 = board_code && dvs_rt_is_prime4(board_code);
     const int g2 = board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u;
     if (g2 || (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE))) {
-        uint32_t asked = 0u;
-        for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) asked |= UINT32_C(1) << d;
-        dvs_rt_pairs_for_card(asked, home, order);
+        dvs_rt_pairs_for_card(wants, home, order);
     } else {
         dvs_rt_pairs_for_board(board_code, capacity, home, order);
     }
+    const int looks = dvs_rt_deck2_looks(board_code, wants, capacity, order);
     int any = order[0] != DVS_RT_PAIR_INVALID;
     uint32_t mask = 0u;
     for (unsigned d = 0u; d < 4u; d++) {
@@ -1275,6 +1340,28 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
             snprintf(dvs_deck_refusal[d], sizeof dvs_deck_refusal[d], "deck%u:no-memory", d + 1u);
         }
         mask = 0u;
+    }
+    const unsigned mics = dvs_rt_mic_pair(board_code);
+    const uint64_t now_ms = dvs_clock();
+    if (mics < capacity || dvs_mic_pair < 4u) { /* without a board DVS goes off altogether: what was silent stays so for its second all the same */
+        if (mics < capacity) {
+            dvs_mic_pair = (uint8_t)mics;
+            dvs_hush_inputs = UINT32_C(1) << mics | UINT32_C(1) << dvs_rt_capture_pair_for_board(board_code, 1u);
+        }
+        if (!looks || mask != dvs_pair_mask) dvs_deck2_on = 0u;
+        if (looks && dvs_deck2_on) {
+            home[1] = (uint8_t)(dvs_deck2_on - 1u);
+            memset(order, DVS_RT_PAIR_INVALID, sizeof order);
+        }
+        dvs_hush_wanted = looks && mask && !dvs_deck2_on ? UINT32_C(1) << order[0] | UINT32_C(1) << order[1] : 0u;
+        uint32_t soon = dvs_hush_wanted;
+        for (unsigned d = 0u; d < 4u; d++) if ((mask & (UINT32_C(1) << d)) && home[d] < 4u) soon |= UINT32_C(1) << home[d];
+        if (mask != dvs_pair_mask) {
+            const uint32_t mic_bit = UINT32_C(1) << dvs_mic_pair;
+            const int was = ((dvs_pairs_read() | __atomic_load_n(&dvs_ring.hush, __ATOMIC_RELAXED)) & mic_bit) != 0u;
+            if (!was && (soon & mic_bit)) fprintf(stderr, "engine-ui-hook: DVS: MIC 1 and MIC 2 are a turntable's input now: no microphone\n");
+            dvs_hush_raise(dvs_pairs_read() | soon, now_ms);
+        }
     }
     const int card = prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE);
     const int moved = memcmp(home, dvs_pair_home, sizeof home) || memcmp(order, dvs_pair_order, sizeof order);
@@ -1333,9 +1420,10 @@ static void dvs_diag_close(void *pcm) {
     pthread_mutex_unlock(&dvs_diag_mu);
 }
 
-static unsigned dvs_required_capture_channels(void) {
+static unsigned dvs_required_capture_channels(int board_mode) {
     uint32_t mask = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED);
     unsigned need = 2u;
+    if (board_mode == DVS_BOARD_PACKED_AUX_MIC) return need; /* AUX and the microphones share its words */
     for (unsigned d = 0u; d < 4u; d++) {
         if (!(mask & (UINT32_C(1) << d))) continue;
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d), hi = p < 4u ? p * 2u + 2u : 0u;
@@ -1361,7 +1449,7 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
     }
     if (slot) slot->logged = 1;
     const char *log_name = slot && slot->name[0] ? slot->name : (name ? name : "");
-    unsigned need_channels = dvs_required_capture_channels();
+    unsigned need_channels = dvs_required_capture_channels(__atomic_load_n(&dvs_ring.packed_aux_mic, __ATOMIC_RELAXED) ? DVS_BOARD_PACKED_AUX_MIC : DVS_BOARD_STEREO);
     if (accepted) {
         fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d accepted pairs=",
                 log_name, channels, format, rate, access);
@@ -1484,7 +1572,7 @@ static const char *dvs_capture_refusal_reason(const char *name, unsigned rate, u
         snprintf(buf, cap, "name=%s", name && *name ? name : "empty");
         return buf;
     }
-    unsigned need_channels = dvs_required_capture_channels();
+    unsigned need_channels = dvs_required_capture_channels(bm);
     if (channels < need_channels) {
         snprintf(buf, cap, "channels=%u need=%u", channels, need_channels);
         return buf;
@@ -1537,9 +1625,8 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
     pthread_mutex_lock(&alsa_dac_write_mu);
     uintptr_t cur = __atomic_load_n(&dvs_capture_pcm, __ATOMIC_RELAXED);
     int bm = DVS_BOARD_NONE;
-    unsigned need_channels = dvs_required_capture_channels();
     int eligible = pcm && !is_playback && dvs_pcm_is_capture_name(name, &bm) &&
-                   channels >= need_channels && sc_phono_rate_supported(rate) && dvs_format_supported(format) &&
+                   channels >= dvs_required_capture_channels(bm) && sc_phono_rate_supported(rate) && dvs_format_supported(format) &&
                    (access == 0 || access == 3 || access < 0);
     if (!eligible) {
         if (pcm && cur == (uintptr_t)pcm) {
@@ -1565,13 +1652,13 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
                     ((fbytes & 0xffu) << 14) |
                     (access == 3 ? ALSA_META_ACCESS_OK : UINT32_C(0)) |
                     ALSA_META_VALID;
-    unsigned pair_count = channels / 2u;
-    if (pair_count > 4u) pair_count = 4u;
+    unsigned pair_count = dvs_rt_pairs_in(bm, channels);
     __atomic_store_n(&dvs_capture_pair_count, pair_count, __ATOMIC_RELEASE);
     char board_code[32] = "";
     (void)alsa_read_trimmed_line(product_code_path, board_code, sizeof board_code);
-    dvs_refresh_deck_bindings(board_code, pair_count);
     __atomic_store_n(&dvs_ring.packed_aux_mic, bm == DVS_BOARD_PACKED_AUX_MIC ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&dvs_ring.sounds, dvs_rt_sound_channels(board_code), __ATOMIC_RELEASE);
+    dvs_refresh_deck_bindings(board_code, pair_count);
     __atomic_store_n(&dvs_ring.sample_rate, rate, __ATOMIC_RELEASE);
     __atomic_add_fetch(&dvs_capture_epoch, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dvs_capture_meta, meta, __ATOMIC_RELEASE);
@@ -3970,7 +4057,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
 #endif
-    int dvs_m[4] = {0, 0, 0, 0};
+    int dvs_m[4] = {0, 0, 0, 0}, dvs_mics = 0;
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
     int readable = 0;
@@ -4008,6 +4095,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
 #endif
             else if (!strncmp(line, "dvs_deck1=", 10)) dvs_m[0] = dvs_rt_parse_mode(line + 10);
             else if (!strncmp(line, "dvs_deck2=", 10)) dvs_m[1] = dvs_rt_parse_mode(line + 10);
+            else if (!strncmp(line, "dvs_mics=", 9)) dvs_mics = dvs_rt_parse_mode(line + 9);
             else if (!strncmp(line, "dvs_deck3=", 10)) dvs_m[2] = dvs_rt_parse_mode(line + 10);
             else if (!strncmp(line, "dvs_deck4=", 10)) dvs_m[3] = dvs_rt_parse_mode(line + 10);
             else if (dp_setting_line(line) >= 0) dprot = dp_setting_line(line);
@@ -4101,6 +4189,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         int dvs_board_ok = !player_bypass && hf_on(HF_DSP_GUARDS) && hf_on(HF_DVS) &&
                            alsa_read_trimmed_line(product_code_path, dvs_board, sizeof dvs_board) &&
                            dvs_rt_board_mode(dvs_board) != DVS_BOARD_NONE;
+        /* Deck 2 means the microphones there, and has a name of its own: a dvs_deck2 in the file is left from an older version (ui_settings.go). */
+        if (dvs_rt_mic_pair(dvs_board) != DVS_RT_PAIR_INVALID) dvs_m[1] = dvs_mics;
         for (int di = 0; di < 4; di++) {
             int eff = dvs_board_ok ? dvs_m[di] : 0;
             dvs_requested_modes[di] = eff;
@@ -4359,12 +4449,28 @@ static int dvs_turned_within(const struct dvs_inputs *in, unsigned d, uint64_t n
     return in->turned_ms[d] && now - in->turned_ms[d] < ms;
 }
 
+/* Nothing is known. The trackers count on through a pause, so what they have counted until now is no record that turns. */
+static void dvs_inputs_forget(struct dvs_inputs *in) {
+    memset(in, 0, sizeof *in);
+    for (unsigned d = 0u; d < 4u; d++) {
+        in->pair[d] = DVS_RT_PAIR_INVALID + 1u;
+        in->turned[d] = __atomic_load_n(&dvs_ring.motion[d].turned, __ATOMIC_RELAXED);
+    }
+}
+
+static uint32_t dvs_inputs_tone(struct dvs_inputs *in, int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u], uint32_t frames, unsigned rate) {
+    uint32_t tone = 0u;
+    for (unsigned p = 0u; p < 4u; p++)
+        if (dvs_pair_listen(&in->ear[p], pcm[p], frames, rate)) tone |= UINT32_C(1) << p;
+    return tone;
+}
+
 /* One captured block, by physical pair: who plays a record, and does a silent deck move to it. */
 static void dvs_inputs_listen(struct dvs_inputs *in, int16_t pcm[4][DVS_RT_MAX_FRAMES * 2u], uint32_t frames,
                               unsigned rate, uint64_t now) {
-    uint32_t tone = 0u, keep = 0u;
-    for (unsigned p = 0u; p < 4u; p++)
-        if (dvs_pair_listen(&in->ear[p], pcm[p], frames, rate)) tone |= UINT32_C(1) << p;
+    const uint32_t tone = dvs_inputs_tone(in, pcm, frames, rate);
+    uint32_t keep = 0u;
+    dvs_hush_tick(tone, now);
     for (unsigned d = 0u; d < 4u; d++) {
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
         uint32_t turned = __atomic_load_n(&dvs_ring.motion[d].turned, __ATOMIC_RELAXED);
@@ -4524,7 +4630,7 @@ static void *dvs_worker_thread(void *arg) {
     uint16_t pair_peaks[4] = {0, 0, 0, 0};
     uint16_t chan_peaks[DVS_RT_MAX_CHANNELS] = {0};
     struct dvs_inputs in;
-    memset(&in, 0, sizeof in);
+    dvs_inputs_forget(&in);
     uint32_t logged_decks = 0;
 
     static struct dvs_ipc_hdr hdr;
@@ -4556,11 +4662,19 @@ static void *dvs_worker_thread(void *arg) {
                 close(sock_fd);
                 sock_fd = -1;
             }
-            memset(&in, 0, sizeof in);
+            struct dvs_pair_ear ear[4];
+            memcpy(ear, in.ear, sizeof ear);
+            dvs_inputs_forget(&in);
             dvs_inputs_publish(&in, now_ms);
             memcpy(prev_modes, want, 4);
             prev_bound = bound;
             uint32_t nf = 0, r = 0;
+            if (__atomic_load_n(&dvs_ring.hush, __ATOMIC_RELAXED)) { /* DVS is off, but a record may still turn on an input that Engine plays */
+                memcpy(in.ear, ear, sizeof ear);
+                while (dvs_rt_pop_with_channels(&dvs_ring, pcm, &nf, &r, pair_peaks, chan_peaks))
+                    dvs_hush_tick(dvs_inputs_tone(&in, pcm, nf, r ? r : cur_rate), now_ms);
+                dvs_hush_tick(0u, now_ms); /* and nothing to hear at all when no sound comes in any more */
+            }
             while (dvs_rt_pop_with_channels(&dvs_ring, pcm, &nf, &r, pair_peaks, chan_peaks)) {}
             usleep(50000);
             continue;
@@ -4616,6 +4730,8 @@ static void *dvs_worker_thread(void *arg) {
         }
         if (sock_fd >= 0) dvs_inputs_hear_daemon(&in, sock_fd);
         dvs_inputs_publish(&in, now_ms);
+        if (!got_any) dvs_hush_tick(0u, now_ms);
+        if (in.reply[1] && dvs_turned_within(&in, 1u, now_ms, DVS_HEARD_MS)) dvs_deck2_settle(in.reply_pair[1], now_ms);
 
         uint32_t driven = __atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
         if (driven != logged_decks) {

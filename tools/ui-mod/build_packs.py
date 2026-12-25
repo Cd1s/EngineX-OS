@@ -1976,8 +1976,10 @@ SERVICES_MAIN = """
 	}
 	// The models with an input for a turntable that Engine hears by itself (dvs_rt.h). PRIME GO, GO+ and PRIME 2 capture only their finished mix.
 	readonly property bool scHasDvs: !scIsPlayerBoard && !scOff("dsp-guards") && !scOff("dvs") && ["JC11", "JC11S", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
-	// Hardware reason: SC LIVE 4 and SYSTEM ONE have one input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); PRIME 4 G2 has two.
-	readonly property int scDvsDecks: !scHasDvs ? 0 : ["JP21", "RMZ2"].indexOf(scBoard) >= 0 ? 1 : 4
+	// Hardware reason: SC LIVE 4 and SYSTEM ONE have one line input for a turntable (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); PRIME 4 G2 has two.
+	// SYSTEM ONE takes Deck 2's on MIC 1 (left) and MIC 2 (right), which are no microphones meanwhile (dvs_rt_mic_pair).
+	readonly property bool scDvsMics: ["RMZ2"].indexOf(scBoard) >= 0
+	readonly property int scDvsDecks: !scHasDvs ? 0 : scDvsMics ? 2 : scBoard === "JP21" ? 1 : 4
 	readonly property bool scDvsAnyActive: scHasDvs && (scDvsDeck1 !== "off" || scDvsDeck2 !== "off" || scDvsDeck3 !== "off" || scDvsDeck4 !== "off")
 	property string scDvsStatusUrl: "http://127.0.0.1:8080/v1/enginex/dvs/status"
 	property real scDvsTicksPerMs: 20.0
@@ -9763,7 +9765,7 @@ SERVICES_MAIN = """
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "dvs_deck1") root.scDvsDeck1 = root.scDvsNormalize(val)
 			else if (key === "dvs_start1") root.scDvsStart1 = root.scDvsStartNormalize(val)
-			else if (key === "dvs_deck2") root.scDvsDeck2 = root.scDvsNormalize(val)
+			else if (key === (root.scDvsMics ? "dvs_mics" : "dvs_deck2")) root.scDvsDeck2 = root.scDvsNormalize(val)
 			else if (key === "dvs_start2") root.scDvsStart2 = root.scDvsStartNormalize(val)
 			else if (key === "dvs_deck3") root.scDvsDeck3 = root.scDvsNormalize(val)
 			else if (key === "dvs_start3") root.scDvsStart3 = root.scDvsStartNormalize(val)
@@ -13596,6 +13598,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			values: root.scDvsStartValues(root.scDvsStart2)
 			currentValue: root.scDvsStart2 + " s"
 			onSelected: function(index) { root.scCall("dvsStart2=" + parseInt(values[index])) }
+		},
+		Text {
+			objectName: "EngineX_DvsMics"
+			visible: root.scDvsDecks >= 2 && root.scDvsMics
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: root.scDvsDeck2 !== "off" ? "#f0a030" : "#9a9a9a"
+			font.pixelSize: 16
+			text: "Deck 2 takes its turntable from MIC 1 (left) and MIC 2 (right). Both microphones are silent while DVS Deck 2 is on."
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 3"

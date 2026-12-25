@@ -348,7 +348,7 @@ static void test_dvs_pair_gate(const char *product_path) {
     FILE *product = fopen(product_path, "w");
     assert(product && fputs("RMZ2\n", product) >= 0 && !fclose(product));
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
-    for (unsigned d = 1u; d < 4u; d++) {
+    for (unsigned d = 2u; d < 4u; d++) { /* AUX is Deck 1's, the two microphones Deck 2's */
         dvs_requested_modes[d] = 3;
         dvs_refresh_deck_bindings("RMZ2", 3u);
         assert(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) == 0u);
