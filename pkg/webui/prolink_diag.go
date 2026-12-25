@@ -77,6 +77,7 @@ type prolinkDiag struct {
 	Ports       []diagPort           `json:"ports"`
 	Peers       []diagPeer           `json:"peers"`
 	ShadowDecks int                  `json:"shadowDecks"`
+	UnknownForm time.Time            `json:"unknownForm,omitzero"`
 	Checks      []diagCheck          `json:"checks"`
 }
 
@@ -108,6 +109,7 @@ func (s *Server) prolinkDiag(ctx context.Context, now time.Time) prolinkDiag {
 	if s.prolinkExport != nil {
 		d.Export = s.prolinkExport.Status()
 	}
+	d.UnknownForm = prolink.UnknownFormAt()
 	if role := d.Settings.FourDeckRoleActive; role != "" {
 		s.shadow.mu.Lock()
 		lines := slices.Clone(s.shadow.lines)
@@ -299,6 +301,10 @@ func (d prolinkDiag) checks() []diagCheck {
 		}
 	}
 
+	if d.Settings.ProlinkShare && !d.UnknownForm.IsZero() {
+		add("WARN", "Unknown form of Pro DJ Link", "another player spoke a form of Pro DJ Link that EngineX does not know, last at "+d.UnknownForm.UTC().Format("15:04:05")+
+			" UTC. Players with AlphaTheta's encrypted Pro DJ Link (CDJ-3000 firmware 3.64, CDJ-3000X 1.83 and later) cannot link with units of other makers; the log has the first bytes")
+	}
 	if d.Settings.ProlinkShare && len(d.Peers) == 0 {
 		add("WARN", "Discovery", "no other Pro DJ Link device seen: same switch/cable, CDJ powered on, LINK enabled")
 	}

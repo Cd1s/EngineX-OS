@@ -3,6 +3,7 @@ package prolink
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -46,6 +48,9 @@ type ExportConfig struct {
 	// and no local Rekordbox/Engine drive is mounted yet, advertising no
 	// local media until Rebind upgrades on drive arrival.
 	AllowLinkOnly bool
+	// Name is what a player shows for this unit, "" for exportName: up to 19 letters, beginning with "EngineX", by which other
+	// units of ours know it.
+	Name string
 	// Streams are the unit's streaming songs, offered as the SD slot of our player beside whatever drive is in. With it the
 	// export of a drive holds the drive's songs only; nil: the downloads are a folder of the drive's export, as they were.
 	Streams Streams
@@ -65,11 +70,13 @@ type ExportStatus struct {
 // Exporter is inert until SetEnabled(true): constructing it, asking its status,
 // or disabling it binds no sockets and starts no goroutines or timers.
 type Exporter struct {
-	mu    sync.Mutex
-	cfg   ExportConfig
-	run   *exportRun
-	deck  ExportDeck
-	decks []ExportDeck
+	mu sync.Mutex
+	// heardAt is when a player that is no EngineX unit last announced itself, in ms (HasPlayers).
+	heardAt atomic.Int64
+	cfg     ExportConfig
+	run     *exportRun
+	deck    ExportDeck
+	decks   []ExportDeck
 }
 
 // ExportDeck is what the status packets say about the decks this player plays
@@ -90,6 +97,10 @@ type ExportDeck struct {
 	// playing, the export sends a beat packet (0x28) on every beat from it.
 	Beat float64
 	At   time.Time
+	// File is the song's file on this unit, "" without one: the status names the song when it is in what we hand out.
+	// PositionMS is where the deck was in it at At, on Engine's timeline of the file.
+	File       string
+	PositionMS float64
 }
 
 // beatAt is where the master deck is in its bar at now: the beat (0..3) and
@@ -117,6 +128,9 @@ func (d ExportDeck) Carried(now time.Time) ExportDeck {
 	if d.At.IsZero() || now.Before(d.At) {
 		return d // read before the deck was stored: it is newer than now, leave it
 	}
+	if d.Playing {
+		d.PositionMS += now.Sub(d.At).Seconds() * 1000 * (1 + d.Pitch/100)
+	}
 	if bpm := d.BPM * (1 + d.Pitch/100); d.Playing && bpm > 0 && d.Beat >= 0 {
 		d.Beat = math.Mod(d.Beat+now.Sub(d.At).Seconds()*bpm/60, 4)
 	}
@@ -124,16 +138,28 @@ func (d ExportDeck) Carried(now time.Time) ExportDeck {
 	return d
 }
 
-// beatPacket is a Pro DJ Link beat (0x28): beat in bar (1..4) just hit, the
-// time to the following beats and bars, pitch and BPM.
+// beatPacket is the beat packet of the master deck's player, frac into beat inBar of the bar, without a grid.
 func (r *exportRun) beatPacket(d ExportDeck, inBar int, frac float64) []byte {
-	b := linkPacket(0x28, 0x60, 11)
-	b[0x21], b[0x5f] = r.masterPlayerLocked(), r.masterPlayerLocked()
+	var next [6]float64
+	for i, n := range []int{1, 2, 4 - inBar, 4, 8 - inBar, 8} { // next beat, 2nd beat, next bar, 4th beat, 2nd bar, 8th beat
+		next[i] = (float64(n) - frac) * 60000 / d.BPM
+	}
+	return r.beatPacketOf(r.masterPlayerLocked(), d, inBar, next, 0)
+}
+
+// beatPacketOf is a Pro DJ Link beat (0x28) of player n: the beat in the bar (0..3) just hit, the times to the following beats and bars
+// at normal speed whatever the pitch, the pitch and the tempo. left is how much of the song is left, 0 when nobody knows: a beat
+// behind its end is ffffffff.
+func (r *exportRun) beatPacketOf(n byte, d ExportDeck, inBar int, next [6]float64, left float64) []byte {
+	b := r.linkPacket(0x28, 0x60, 11)
+	b[0x21], b[0x5f] = n, n
 	binary.BigEndian.PutUint16(b[0x22:], 0x3c)
-	ms := 60000 / (d.BPM * (1 + d.Pitch/100))
-	next := (1 - frac) * ms
-	for i, beats := range []float64{0, 1, float64(3 - inBar), 3, float64(7 - inBar), 7} { // next beat, 2nd beat, next bar, 4th beat, 2nd bar, 8th beat
-		binary.BigEndian.PutUint32(b[0x24+4*i:], uint32(math.Round(next+beats*ms)))
+	for i, ms := range next {
+		v := uint32(math.Round(max(0, ms)))
+		if left > 0 && ms > left {
+			v = 0xffffffff
+		}
+		binary.BigEndian.PutUint32(b[0x24+4*i:], v)
 	}
 	for i := 0x3c; i < 0x54; i++ {
 		b[i] = 0xff
@@ -144,9 +170,8 @@ func (r *exportRun) beatPacket(d ExportDeck, inBar int, frac float64) []byte {
 	return b
 }
 
-// beatLoop sends a beat packet to the players each time the master deck
-// crosses a beat. It stays parked without a timer unless a deck is actively
-// playing master tempo with at least one Pro DJ Link peer present.
+// beatLoop sends a beat packet to the players each time one of our decks that play crosses a beat, as every player does. It stays
+// parked without a timer unless a deck is playing with at least one Pro DJ Link peer present.
 func (r *exportRun) beatLoop() {
 	defer r.wg.Done()
 	const playPoll = 5 * time.Millisecond
@@ -164,31 +189,48 @@ func (r *exportRun) beatLoop() {
 			tickC = nil
 		}
 	}
-	last := -1
+	type beatSeen struct {
+		inBar  int
+		number uint32
+	}
+	last := map[byte]beatSeen{}
 	step := func(now time.Time) {
 		r.mu.Lock()
-		beat, frac, ok := r.deck.beatAt(now)
-		hasPeers := len(r.peerIPsLocked()) > 0
-		if !ok || !hasPeers {
-			last = -1
-			r.mu.Unlock()
-			stopTick()
-			return
-		}
-		if tick == nil {
-			tick = time.NewTicker(playPoll)
-			tickC = tick.C
-		}
-		if beat != last {
-			if last >= 0 && r.player != 0 { // not on the first sample: that is mid-beat
-				pkt := r.beatPacket(r.deck, beat, frac)
-				for _, ip := range r.peerIPsLocked() {
+		playing := false
+		if peers := r.peerIPsLocked(); len(peers) > 0 {
+			for _, n := range r.players {
+				d := r.spokenLocked(n)
+				inBar, _, next, number, ok := r.beatOf(d, now)
+				if !ok {
+					delete(last, n)
+					continue
+				}
+				playing = true
+				is := beatSeen{inBar, number}
+				was, known := last[n]
+				if last[n] = is; !known || is == was { // not on the first sample: that is mid-beat
+					continue
+				}
+				left := 0.0
+				if s := r.songs[d.File]; s != nil && s.ms > 0 {
+					if ms, on := d.positionAt(now, s); on {
+						left = max(1, float64(s.ms)-ms)
+					}
+				}
+				pkt := r.beatPacketOf(n, d, inBar, next, left)
+				for _, ip := range peers {
 					r.sendLocked(r.beatConn(), pkt, &net.UDPAddr{IP: ip, Port: 50001})
 				}
 			}
-			last = beat
 		}
 		r.mu.Unlock()
+		if !playing {
+			clear(last)
+			stopTick()
+		} else if tick == nil {
+			tick = time.NewTicker(playPoll)
+			tickC = tick.C
+		}
 	}
 	step(time.Now())
 	for {
@@ -197,8 +239,8 @@ func (r *exportRun) beatLoop() {
 			return
 		case <-r.beatWake:
 			step(time.Now())
-		case now := <-tickC:
-			step(now)
+		case <-tickC:
+			step(time.Now()) // not the tick's own time: one that waited behind a slow loop would be answered with the past
 		}
 	}
 }
@@ -226,6 +268,10 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 	}
 	renumber := !slices.Equal(numbers(r.decks), numbers(decks))
 	r.decks = decks
+	r.songLocked(d.File)
+	for _, d := range decks {
+		r.songLocked(d.File)
+	}
 	if !d.Master {
 		r.handoff, r.yielded = 0, false
 	}
@@ -245,6 +291,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 		}
 	}
 	r.wakeBeat()
+	r.wakePosition()
 }
 
 // CachedAnalysis exposes only the already observed track; it cannot start export
@@ -306,7 +353,7 @@ const (
 // CDJ-2000nexus players send them (dysentery's Sync-Master capture): the
 // request's length field is 4, the response's 8.
 func (r *exportRun) handoffPacket(kind byte, length int) []byte {
-	b := linkPacket(kind, length, 11)
+	b := r.linkPacket(kind, length, 11)
 	b[0x21], b[0x27] = r.masterPlayerLocked(), r.masterPlayerLocked()
 	binary.BigEndian.PutUint16(b[0x22:], uint16(length-0x24))
 	if kind == 0x27 {
@@ -336,7 +383,12 @@ func (e *Exporter) SetEnabled(on bool) error {
 	if e.run != nil {
 		return nil
 	}
-	r, err := startExport(e.cfg, e.deck, e.decks)
+	return e.startLocked()
+}
+
+// startLocked brings the export up. Caller holds e.mu.
+func (e *Exporter) startLocked() error {
+	r, err := startExport(e.cfg, e.deck, e.decks, &e.heardAt)
 	if err != nil {
 		return err
 	}
@@ -345,47 +397,63 @@ func (e *Exporter) SetEnabled(on bool) error {
 }
 func (e *Exporter) Close() { _ = e.SetEnabled(false) }
 
-// Rebind restarts a running export when the players moved to another interface,
-// or when the auto-selected library root or export.pdb changed.
+// Rebind brings a running export in step with the unit: another network, another drive, a library that was written anew. A drive that
+// comes, goes or changes is exchanged in the running export, so our player stays on the link with its number and its MASTER. Only
+// another address (or an export without the streaming songs, whose servers come and go with the drive) begins it anew.
 func (e *Exporter) Rebind() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.run == nil {
 		return nil
 	}
+	r := e.run
 	ip, _, _, _, err := exportIdentity(e.cfg)
-	ipChanged := err == nil && !ip.Equal(e.run.ip)
-	e.run.mu.Lock()
-	mounted := e.run.mounted
-	linkOnly := e.run.linkOnly
-	e.run.mu.Unlock()
-	if !ipChanged && mounted && e.cfg.Root != "" {
+	ipChanged := err == nil && !ip.Equal(r.ip)
+	r.mu.Lock()
+	mounted, linkOnly, root, tried, same := r.mounted, r.linkOnly, r.root, r.tried, r.unchangedLocked()
+	r.mu.Unlock()
+	if !ipChanged && mounted && same && e.cfg.Root != "" {
 		return nil
 	}
-	if e.cfg.Root == "" {
-		roots := e.cfg.drives()
-		if len(roots) == 0 {
-			if e.cfg.AllowLinkOnly {
-				if !ipChanged && linkOnly {
-					return nil
-				}
-			} else {
-				e.run.close()
-				e.run = nil
-				return nil
-			}
-		} else if !ipChanged && mounted && !linkOnly && e.run.nfs != nil && roots[0] == e.run.nfs.Root {
+	want := e.cfg.Root
+	if want == "" {
+		if roots := e.cfg.drives(); len(roots) > 0 {
+			want = roots[0]
+		} else if !e.cfg.AllowLinkOnly {
+			r.close()
+			e.run = nil
+			return nil
+		}
+		if !ipChanged && (want == "" && linkOnly && tried == "" || want != "" && want == root && mounted && same && !linkOnly) {
 			return nil
 		}
 	}
-	e.run.close()
-	e.run = nil
-	r, err := startExport(e.cfg, e.deck, e.decks)
-	if err != nil {
-		return err
+	stamp := ""
+	if want != "" {
+		if stamp = driveStamp(want); !ipChanged && linkOnly && tried == stamp {
+			return nil // the library that could not be read is still the same
+		}
 	}
-	e.run = r
-	return nil
+	if !ipChanged && r.stay && r.nfs != nil && r.db != nil {
+		r.exchange(e.openDrive(want), stamp)
+		return nil
+	}
+	r.close()
+	e.run = nil
+	return e.startLocked()
+}
+
+// openDrive is the library on the drive at root, nil when there is none that can be handed out.
+func (e *Exporter) openDrive(root string) *exportMedia {
+	if root == "" {
+		return nil
+	}
+	m, err := openExportMedia(e.cfg, root)
+	if err != nil {
+		linkNote("the library on the drive cannot be handed out, the unit stays on the link without it: %s", driveErr(err, root))
+		return nil
+	}
+	return m
 }
 
 // drives are the drives whose library can be exported now.
@@ -411,11 +479,14 @@ func (e *Exporter) Status() ExportStatus {
 	}
 	r.mu.Unlock()
 	st := ExportStatus{Enabled: true, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
-	if r.nfs != nil {
-		st.Root = r.nfs.Root
+	r.mu.Lock()
+	st.Root = r.root
+	offered := r.driveLocked() || r.streamedLocked() != nil // the servers stay when a drive is pulled, with nothing in them
+	r.mu.Unlock()
+	if r.nfs != nil && offered {
 		st.PortmapPort = r.nfs.PortmapPort()
 	}
-	if r.db != nil {
+	if r.db != nil && offered {
 		st.DBAddress = r.db.Addr().String()
 	}
 	return st
@@ -426,16 +497,25 @@ func (e *Exporter) Status() ExportStatus {
 func (e *Exporter) TrackPath(id uint32) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.run == nil || e.run.lib == nil || e.run.nfs == nil {
+	if e.run == nil {
 		return ""
 	}
-	for _, t := range e.run.lib.Tracks {
+	e.run.mu.Lock()
+	lib, root := e.run.lib, e.run.root
+	e.run.mu.Unlock()
+	if root == "" && e.run.nfs != nil {
+		root, _ = e.run.nfs.at()
+	}
+	if lib == nil || root == "" {
+		return ""
+	}
+	for _, t := range lib.Tracks {
 		if t.ID == id {
 			if f := StreamFile(t.Path); f != "" {
 				return f
 			}
 			if rel, ok := SafeRel(t.Path); ok {
-				return filepath.Join(e.run.nfs.Root, rel)
+				return filepath.Join(root, rel)
 			}
 			return ""
 		}
@@ -472,6 +552,14 @@ const exportFirmware = "3.30"
 const firmwareWait = 500 * time.Millisecond
 
 type exportRun struct {
+	name              string                 // what the other players show for us
+	stay              bool                   // our player is there without a drive too
+	root              string                 // the drive that is handed out, "" without one
+	tried             string                 // the drive whose library could not be read (driveStamp)
+	byFile            map[uint64]uint32      // songKey -> the song's number in lib
+	songs             map[string]*exportSong // the files our decks play; nil: a file we do not hand out
+	positionWake      chan struct{}
+	heardAt           *atomic.Int64
 	streams           Streams // our SD slot, nil: there is none
 	nfs               *NFSServer
 	db                *DBServer
@@ -720,112 +808,226 @@ func exportIdentity(cfg ExportConfig) (net.IP, net.HardwareAddr, net.IP, *net.IP
 	return nil, nil, nil, nil, errors.New("prolink: no IPv4 interface for export")
 }
 
-func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*exportRun, error) {
-	root := cfg.Root
-	linkOnly := false
-	if root == "" {
-		roots := cfg.drives()
-		if len(roots) == 0 {
-			if !cfg.AllowLinkOnly {
-				return nil, errors.New("prolink: mount a Rekordbox USB export first")
-			}
-			linkOnly = true
-		} else {
-			root = roots[0]
-			if root == StreamExportRoot {
-				if err := os.MkdirAll(root, 0755); err != nil {
-					return nil, err
-				}
-			}
+// exportMedia is a drive with its library, opened to be handed out.
+type exportMedia struct {
+	root           string
+	lib            *rekordbox.Library
+	pdb            string
+	info           os.FileInfo
+	capacity, free uint64
+	byFile         map[uint64]uint32
+}
+
+// driveStamp says which library is on a drive now, to see that it is another one.
+func driveStamp(root string) string {
+	stamp := root
+	for _, rel := range []string{"PIONEER/rekordbox/export.pdb", ".PIONEER/rekordbox/export.pdb", "Engine Library/Database2/m.db"} {
+		if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+			stamp += fmt.Sprintf("|%d:%d", st.Size(), st.ModTime().UnixNano())
 		}
 	}
-	var (
-		nfs            *NFSServer
-		lib            *rekordbox.Library
-		pdb            string
-		pdbInfo        os.FileInfo
-		capacity, free uint64
-		err            error
-	)
-	if !linkOnly {
-		root, err = filepath.Abs(root)
-		if err != nil {
+	return stamp
+}
+
+// driveErr is an error about a drive without the drive's name or a song's.
+func driveErr(err error, root string) string {
+	var p *os.PathError
+	if errors.As(err, &p) {
+		return p.Op + ": " + p.Err.Error()
+	}
+	return strings.ReplaceAll(err.Error(), root, "the drive")
+}
+
+// openExportMedia opens the library on the drive at root. A song whose path leads out of the drive is left out; it does not keep the
+// others from the players.
+func openExportMedia(cfg ExportConfig, root string) (*exportMedia, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	if root == StreamExportRoot {
+		if err := os.MkdirAll(root, 0755); err != nil {
 			return nil, err
 		}
-		if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("prolink: export root must be a real directory")
-		}
-		// An Engine-only drive gets an export.pdb for the CDJs; a real rekordbox export is left alone.
-		if err := syncEngineExport(root, cfg.Streams == nil); err != nil {
+	}
+	if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("prolink: export root must be a real directory")
+	}
+	// An Engine-only drive gets an export.pdb for the CDJs; a real rekordbox export is left alone.
+	if err := syncEngineExport(root, cfg.Streams == nil); err != nil {
+		if !hasExportPDB(root) {
 			return nil, err
 		}
-		nfs = &NFSServer{Root: root}
-		if cfg.Streams == nil {
-			nfs.StreamDirs = StreamDirs
-		}
-		resolveExportPDB := func(pdir string) (string, error) {
-			rel := ""
-			for _, part := range []string{pdir, "rekordbox", "export.pdb"} {
-				var status uint32
-				rel, status = nfs.child(rel, part)
-				if status != nfsOK {
-					return "", errors.New("prolink: invalid export.pdb path")
-				}
-				if _, status = nfs.stat(rel); status != nfsOK {
-					return "", errors.New("prolink: export.pdb must not follow symlinks")
-				}
+		linkNote("the drive's Engine library could not be brought up to date for the players; they get the one from before: %s", driveErr(err, root))
+	}
+	look := &NFSServer{Root: root}
+	resolveExportPDB := func(pdir string) (string, error) {
+		rel := ""
+		for _, part := range []string{pdir, "rekordbox", "export.pdb"} {
+			var status uint32
+			rel, status = look.child(rel, part)
+			if status != nfsOK {
+				return "", errors.New("prolink: invalid export.pdb path")
 			}
-			return rel, nil
-		}
-		rel, err := resolveExportPDB("PIONEER")
-		if err != nil {
-			if dotRel, dotErr := resolveExportPDB(".PIONEER"); dotErr == nil {
-				rel, err = dotRel, nil
+			if _, status = look.stat(rel); status != nfsOK {
+				return "", errors.New("prolink: export.pdb must not follow symlinks")
 			}
 		}
-		if err != nil {
-			return nil, err
+		return rel, nil
+	}
+	rel, err := resolveExportPDB("PIONEER")
+	if err != nil {
+		if dotRel, dotErr := resolveExportPDB(".PIONEER"); dotErr == nil {
+			rel, err = dotRel, nil
 		}
-		pdb = filepath.Join(root, rel)
-		fs, err := os.OpenRoot(root)
-		if err != nil {
-			return nil, err
-		}
-		defer fs.Close()
-		f, err := fs.Open(rel)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		st, err := f.Stat()
-		if err != nil || !st.Mode().IsRegular() {
-			return nil, errors.New("prolink: export.pdb must be a regular file")
-		}
-		pdbInfo = st
-		lib, err = rekordbox.ParsePDB(f, st.Size())
-		if err != nil {
-			return nil, err
-		}
-		if err := lib.Validate(); err != nil {
-			return nil, err
-		}
-		for i := range lib.Tracks {
-			t := &lib.Tracks[i]
-			for _, p := range []*string{&t.Path, &t.AnalysisPath} {
-				if *p == "" {
-					continue
-				}
-				rel, ok := SafeRel(*p)
-				if !ok {
+	}
+	if err != nil {
+		return nil, err
+	}
+	m := &exportMedia{root: root, pdb: filepath.Join(root, rel)}
+	fs, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer fs.Close()
+	f, err := fs.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if m.info, err = f.Stat(); err != nil || !m.info.Mode().IsRegular() {
+		return nil, errors.New("prolink: export.pdb must be a regular file")
+	}
+	if m.lib, err = rekordbox.ParsePDB(f, m.info.Size()); err != nil {
+		return nil, err
+	}
+	unsafe := map[uint32]bool{}
+	for i := range m.lib.Tracks {
+		t := &m.lib.Tracks[i]
+		for _, p := range []*string{&t.Path, &t.AnalysisPath} {
+			if *p == "" {
+				continue
+			}
+			rel, ok := SafeRel(*p)
+			if !ok {
+				if cfg.Root != "" && !cfg.AllowLinkOnly {
 					return nil, fmt.Errorf("prolink: unsafe path in track %d", t.ID)
 				}
-				*p = "/" + filepath.ToSlash(rel)
+				if p == &t.Path {
+					unsafe[t.ID] = true
+				}
+				*p = ""
+				continue
 			}
+			*p = "/" + filepath.ToSlash(rel)
 		}
-		var disk syscall.Statfs_t
-		if syscall.Statfs(root, &disk) == nil {
-			capacity = uint64(disk.Blocks) * uint64(disk.Bsize)
-			free = uint64(disk.Bavail) * uint64(disk.Bsize)
+	}
+	if len(unsafe) > 0 {
+		linkNote("%d songs of the drive's library have a path that leads out of the drive and are left out", len(unsafe))
+		m.lib.Tracks = slices.DeleteFunc(m.lib.Tracks, func(t rekordbox.Track) bool { return unsafe[t.ID] })
+		for i := range m.lib.Playlists {
+			p := &m.lib.Playlists[i]
+			p.Tracks = slices.DeleteFunc(p.Tracks, func(id uint32) bool { return unsafe[id] })
+		}
+	}
+	if err := m.lib.Validate(); err != nil {
+		return nil, err
+	}
+	m.byFile = make(map[uint64]uint32, len(m.lib.Tracks))
+	for _, t := range m.lib.Tracks {
+		if t.Path != "" {
+			m.byFile[songKey(t.Path)] = t.ID
+		}
+	}
+	var disk syscall.Statfs_t
+	if syscall.Statfs(root, &disk) == nil {
+		m.capacity = uint64(disk.Blocks) * uint64(disk.Bsize)
+		m.free = uint64(disk.Bavail) * uint64(disk.Bsize)
+	}
+	return m, nil
+}
+
+// takeLocked makes m the drive that is handed out, nil: none. Caller holds r.mu, or nobody else knows r yet.
+func (r *exportRun) takeLocked(m *exportMedia) {
+	if m == nil {
+		m = &exportMedia{}
+	}
+	r.root, r.lib, r.pdb, r.pdbInfo, r.capacity, r.free, r.byFile = m.root, m.lib, m.pdb, m.info, m.capacity, m.free, m.byFile
+	r.mounted, r.linkOnly = m.lib != nil, m.lib == nil
+	r.refreshSongsLocked()
+}
+
+// exchange puts another drive (nil: none) into the running export. Our player, its number and the players' connections stay.
+func (r *exportRun) exchange(m *exportMedia, stamp string) {
+	root := ""
+	var lib *rekordbox.Library
+	if m != nil {
+		root, lib = m.root, m.lib
+	}
+	r.nfs.setRoot(root)
+	r.db.setLibrary(lib, root)
+	r.mu.Lock()
+	r.takeLocked(m)
+	if r.tried = ""; m == nil {
+		r.tried = stamp
+	}
+	r.songLocked(r.deck.File)
+	for _, d := range r.decks {
+		r.songLocked(d.File)
+	}
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}: // the medium's own announcement goes out at once
+	default:
+	}
+	r.wakeStatus()
+}
+
+// unchangedLocked: the drive's export.pdb is the one that was read. Caller holds r.mu.
+func (r *exportRun) unchangedLocked() bool {
+	if r.pdb == "" {
+		return true
+	}
+	st, err := os.Stat(r.pdb)
+	return err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
+}
+
+// mountedNowLocked: the drive that is handed out is still there. Our own export of an Engine library is written anew while it grows:
+// what was read of it goes on until Rebind has the new one. Caller holds r.mu.
+func (r *exportRun) mountedNowLocked() bool {
+	if r.pdb == "" {
+		return false
+	}
+	return r.unchangedLocked() || r.stay && GeneratedExport(r.root) && hasRegularFile(r.pdb)
+}
+
+func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt *atomic.Int64) (*exportRun, error) {
+	root := cfg.Root
+	if root == "" {
+		if roots := cfg.drives(); len(roots) > 0 {
+			root = roots[0]
+		} else if !cfg.AllowLinkOnly {
+			return nil, errors.New("prolink: mount a Rekordbox USB export first")
+		}
+	}
+	var media *exportMedia
+	tried := ""
+	if root != "" {
+		var err error
+		if media, err = openExportMedia(cfg, root); err != nil {
+			if !cfg.AllowLinkOnly || cfg.Root != "" {
+				return nil, err
+			}
+			// One library that cannot be read must not keep the unit off the link.
+			linkNote("the library on the drive cannot be handed out, the unit joins the link without it: %s", driveErr(err, root))
+			tried = driveStamp(root)
+		}
+	}
+	var nfs *NFSServer
+	if media != nil {
+		nfs = &NFSServer{Root: media.root}
+		if cfg.Streams == nil {
+			nfs.StreamDirs = StreamDirs
 		}
 	}
 	ip, mac, broadcast, network, err := exportIdentity(cfg)
@@ -844,7 +1046,9 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 		}
 		nfs.Streams = cfg.Streams
 	}
-	r := &exportRun{streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, lib: lib, pdb: pdb, pdbInfo: pdbInfo, capacity: capacity, free: free, peers: make(map[string]exportPeer), mounted: !linkOnly, linkOnly: linkOnly, done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1)}
+	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac,
+		peers: make(map[string]exportPeer), done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1), positionWake: make(chan struct{}, 1)}
+	r.takeLocked(media)
 	if nfs != nil {
 		nfs.Available = r.mediaAvailable
 	}
@@ -878,7 +1082,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 			r.discovery.Close()
 			return nil, err
 		}
-		r.db = &DBServer{Library: lib, Root: root, Number: r.number, Streams: cfg.Streams, Read: nfs.file}
+		r.db = &DBServer{Library: r.lib, Root: r.root, Number: r.number, Streams: cfg.Streams, Read: nfs.file}
 		if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
 			nfs.Close()
 			r.status.Close()
@@ -922,7 +1126,8 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 			go r.receiveMedia(r.statusCast)
 		}
 	}
-	r.wg.Add(4)
+	r.wg.Add(5)
+	go r.positionLoop()
 	go r.receivePeers()
 	go r.receiveMedia(r.status)
 	go r.announceLoop(probe)
@@ -1001,7 +1206,7 @@ func (r *exportRun) chooseLocked(now time.Time) {
 	r.first = len(r.peers) == 0
 	old := r.player
 	r.player, r.players = 0, nil
-	if !r.probed || (!r.linkOnly && !r.mounted) || now.Before(r.floodUntil) {
+	if !r.probed || (!r.linkOnly && !r.mounted && !r.stay) || now.Before(r.floodUntil) {
 		return
 	}
 	// Each deck is the player of its own number, unless a player holds it (#198).
@@ -1082,6 +1287,7 @@ func (r *exportRun) receivePeers() {
 			r.renumbered(changed, moved)
 			continue
 		}
+		noteForm(b[:n], 50000, r.network.Contains(addr.IP))
 		d, err := ParsePacket(b[:n], 50000, addr.IP)
 		// A computer with rekordbox is a peer too: it serves NFS only to a player whose
 		// status it gets (left deck, 2026-11-17), and its number (16-31) is not ours to avoid.
@@ -1092,11 +1298,14 @@ func (r *exportRun) receivePeers() {
 		// Our own announcement, whichever interface it looped back on: a deck with
 		// eth0 and wlan0 on one subnet hears it from its Wi-Fi address too, and
 		// yielding to itself flipped numbers in a keepalive/media storm (#100).
-		if bytes.Equal(mac, r.mac) && d.Name == exportName {
+		if bytes.Equal(mac, r.mac) && d.Name == r.called() {
 			continue
 		}
 		// The number too: one unit can be several players from one address (an XDJ-XZ,
 		// our per-deck players on another deck).
+		if !strings.HasPrefix(d.Name, "EngineX") && r.heardAt != nil {
+			r.heardAt.Store(time.Now().UnixMilli())
+		}
 		key := addr.IP.String() + "/" + net.HardwareAddr(mac).String() + "/" + strconv.Itoa(int(d.Number))
 		r.mu.Lock()
 		if _, ok := r.peers[key]; !ok && len(r.peers) >= 64 {
@@ -1209,6 +1418,7 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 			}
 		}
 		if n < 0x30 || string(b[:10]) != magic {
+			noteForm(b[:n], 50002, r.network.Contains(addr.IP))
 			continue
 		}
 		r.mu.Lock()
@@ -1327,6 +1537,7 @@ func (r *exportRun) receiveBeats() {
 		if err != nil {
 			return
 		}
+		noteForm(b[:n], 50001, r.network.Contains(addr.IP))
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
 			if time.Now().Before(r.askUntil) { // an answer to our request, once
@@ -1478,21 +1689,10 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		case <-r.done:
 			return
 		case <-timer.C:
-			var (
-				st  os.FileInfo
-				err error
-			)
-			if r.pdb != "" {
-				st, err = os.Stat(r.pdb)
-			}
 			now := time.Now()
 			r.mu.Lock()
 			r.probed = true
-			if r.pdb != "" {
-				r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			} else {
-				r.mounted = false
-			}
+			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
@@ -1504,21 +1704,10 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			syncStatusTicker(r.hasPeers())
 			continue
 		case <-ticker.C:
-			var (
-				st  os.FileInfo
-				err error
-			)
-			if r.pdb != "" {
-				st, err = os.Stat(r.pdb)
-			}
 			now := time.Now()
 			r.mu.Lock()
 			old := r.player
-			if r.pdb != "" {
-				r.mounted = err == nil && os.SameFile(r.pdbInfo, st) && r.pdbInfo.ModTime().Equal(st.ModTime()) && r.pdbInfo.Size() == st.Size()
-			} else {
-				r.mounted = false
-			}
+			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
@@ -1548,6 +1737,21 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		r.mu.Unlock()
 	}
 }
+
+// called is what the other players show for us.
+func (r *exportRun) called() string {
+	if r.name != "" {
+		return r.name[:min(len(r.name), 19)]
+	}
+	return exportName
+}
+
+func (r *exportRun) linkPacket(kind byte, length, nameOffset int) []byte {
+	b := linkPacket(kind, length, nameOffset)
+	clear(b[nameOffset : nameOffset+20])
+	copy(b[nameOffset:nameOffset+20], r.called())
+	return b
+}
 func linkPacket(kind byte, length, nameOffset int) []byte {
 	b := make([]byte, length)
 	copy(b, magic)
@@ -1557,7 +1761,7 @@ func linkPacket(kind byte, length, nameOffset int) []byte {
 	return b
 }
 func (r *exportRun) announcement() []byte {
-	b := linkPacket(6, 0x36, 12)
+	b := r.linkPacket(6, 0x36, 12)
 	b[0x21] = 2
 	binary.BigEndian.PutUint16(b[0x22:], 0x36)
 	b[0x24], b[0x25] = r.player, 1
@@ -1573,11 +1777,11 @@ func (r *exportRun) announcement() []byte {
 	return b
 }
 func (r *exportRun) mediaPacket() []byte {
-	b := linkPacket(6, 0xc0, 11)
+	b := r.linkPacket(6, 0xc0, 11)
 	b[0x21] = r.player
 	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
 	b[0x27], b[0x2b] = r.player, 3
-	u := utf16.Encode([]rune(filepath.Base(r.nfs.Root)))
+	u := utf16.Encode([]rune(filepath.Base(cmp.Or(r.root, r.nfs.Root))))
 	limit := min(len(u), 31)
 	if limit > 0 && u[limit-1] >= 0xd800 && u[limit-1] <= 0xdbff {
 		limit--
@@ -1608,7 +1812,7 @@ func (r *exportRun) streamedLocked() *rekordbox.Library {
 
 // streamMediaPacket is the media information of the streaming songs. A CDJ-2000nexus says the date of its export and "1000" with it.
 func (r *exportRun) streamMediaPacket() []byte {
-	b := linkPacket(6, 0xc0, 11)
+	b := r.linkPacket(6, 0xc0, 11)
 	b[0x21] = r.player
 	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
 	b[0x27], b[0x2b] = r.player, slotSD
@@ -1643,7 +1847,7 @@ func (r *exportRun) statusPacket() []byte {
 // statusFor is player n's status for deck d. Only the unit's status (the master
 // deck's player) keeps the master state; our first player has the media.
 func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
-	b := linkPacket(0x0a, 0x11c, 11)
+	b := r.linkPacket(0x0a, 0x11c, 11)
 	b[0x20], b[0x21], b[0x24], b[0x26] = 4, n, n, 1
 	binary.BigEndian.PutUint16(b[0x22:], uint16(len(b)-0x24))
 	b[0x6a], b[0x6b], b[0x6f], b[0x73] = 4, 4, 0, 4             // USB mounted, no SD
@@ -1655,8 +1859,8 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	// "Linked to player with older firmware" whatever 7c-7f say (prolink-go, #198).
 	// 0xb7: a CDJ-3000's media presence, the USB bit (we only send while mounted).
 	b[0xb6], b[0xb7] = 1, 2
-	b[0x74] = 1                      // which kinds of media the players have, as two CDJ-2000nexus say it (S15b): 1 USB, 2 SD
-	if r.linkOnly || n != r.player { // media-less link mode, or non-primary deck player
+	b[0x74] = 1                                              // which kinds of media the players have, as two CDJ-2000nexus say it (S15b): 1 USB, 2 SD
+	if r.linkOnly || r.stay && !r.mounted || n != r.player { // no drive, or a deck's player that is not our first
 		b[0x6f], b[0x74], b[0x75], b[0xb7] = 4, 0, 0, 0
 	}
 	if n == r.player && r.streamedLocked() != nil { // the streaming songs are our SD card
@@ -1669,6 +1873,7 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	}
 	binary.BigEndian.PutUint16(b[0x92:], 0xffff)
 	binary.BigEndian.PutUint32(b[0xa0:], 0xffffffff)
+	binary.BigEndian.PutUint16(b[0xa4:], 0x01ff) // no saved cue ahead
 	master := false
 	if unit {
 		master = r.masterLocked(time.Now())
@@ -1680,11 +1885,16 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 		}
 	}
 	binary.BigEndian.PutUint32(b[0x84:], max(r.syncN, 1))
-	if d.Track != 0 {
+	song := r.songs[d.File]
+	switch {
+	case d.Track != 0:
 		b[0x28], b[0x29], b[0x2a] = d.Source, d.Slot, d.Type
 		binary.BigEndian.PutUint32(b[0x2c:], d.Track)
+	case d.File != "" && song != nil:
+		b[0x28], b[0x29], b[0x2a] = r.player, song.slot, 1 // our first player has the media
+		binary.BigEndian.PutUint32(b[0x2c:], song.id)
 	}
-	if d.Master || d.Playing || d.Track != 0 {
+	if d.Master || d.Playing || d.Track != 0 || song != nil {
 		// The play mode bytes (P1, P2, P3, the activity flag) as players and Beat
 		// Link's virtual CDJ send them; ours said "no track loaded" next to the play flag.
 		b[0x7b], b[0x9d] = 5, 1
@@ -1716,8 +1926,16 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	if r.handoff != 0 && master {
 		b[0x9f] = r.handoff
 	}
-	if beat, _, ok := d.beatAt(time.Now()); ok {
+	if beat, _, _, number, ok := r.beatOf(d, time.Now()); ok {
 		b[0xa6] = byte(beat + 1)
+		if number > 0 {
+			binary.BigEndian.PutUint32(b[0xa0:], number)
+		}
+	} else if ms, there := d.positionAt(time.Now(), song); there { // paused in the song
+		if i, _, on := song.gridAt(ms); on {
+			b[0xa6] = byte(song.beats[i].Number)
+			binary.BigEndian.PutUint32(b[0xa0:], uint32(i+1))
+		}
 	}
 	r.statusCounter++
 	binary.BigEndian.PutUint32(b[0xc8:], r.statusCounter)

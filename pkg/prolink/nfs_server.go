@@ -172,6 +172,43 @@ func (s *NFSServer) Close() {
 // in one datagram, so a shorter answer would look like the end of the song.
 const nfsServed = 60 << 10
 
+// setRoot puts another drive in the place of the one that is served, "" for none. Handles of files of the old one are stale; those of
+// the streaming songs stay good, so a song that plays from there is not touched.
+func (s *NFSServer) setRoot(dir string) {
+	var info os.FileInfo
+	if dir != "" {
+		if root, err := os.OpenRoot(dir); err == nil {
+			info, _ = root.Stat(".")
+			root.Close()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Root, s.rootInfo = dir, info
+	for i, p := range s.paths {
+		if !strings.HasPrefix(p, streamHandle) {
+			delete(s.index, p)
+			s.paths[i] = goneHandle
+		}
+	}
+}
+
+// goneHandle stands in the table of handles for a file of a drive that was taken out.
+const goneHandle = "\x00gone"
+
+// at is the drive that is served, and what it was when it came.
+func (s *NFSServer) at() (string, os.FileInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Root, s.rootInfo
+}
+
+// hasRoot: there is a drive to serve.
+func (s *NFSServer) hasRoot() bool {
+	root, _ := s.at()
+	return root != "" || s.Streams == nil
+}
+
 const (
 	// streamReadWait is the longest a player waits for a piece of a song that is still coming in; then it is told that it cannot
 	// read it, its ordinary "cannot load". A real player waited 0.9 s for one READ and did not repeat it (S15a of Deep Symmetry's
@@ -289,7 +326,7 @@ func (s *NFSServer) call(b []byte, port uint32, late *func() []byte) []byte {
 		}
 		out.u32(0)
 		switch p := decodeUTF16LE(dir); {
-		case (p == "/C/" || p == "/C") && (s.Root != "" || s.Streams == nil):
+		case (p == "/C/" || p == "/C") && s.hasRoot():
 			out.u32(nfsOK)
 			out.Write(s.fh(""))
 		case (p == "/B/" || p == "/B") && s.files != nil && s.files.current() != nil:
@@ -312,7 +349,7 @@ func (s *NFSServer) call(b []byte, port uint32, late *func() []byte) []byte {
 		if s.files != nil && s.files.current() != nil {
 			out.u32(1).opaque(pioneerName("/B/")).u32(1).opaque([]byte("*")).u32(0)
 		}
-		if (s.Root != "" || s.Streams == nil) && (s.Available == nil || s.Available()) {
+		if s.hasRoot() && (s.Available == nil || s.Available()) {
 			out.u32(1).opaque(pioneerName("/C/")).u32(1).opaque([]byte("*")).u32(0)
 		}
 		return out.u32(0).Bytes()
@@ -420,8 +457,9 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr, late *func() []byte) [
 		}
 		out.u32(0).u32(eof)
 	case 17: // STATFS
+		root, _ := s.at()
 		var fs syscall.Statfs_t
-		if err := syscall.Statfs(s.Root, &fs); err != nil {
+		if err := syscall.Statfs(root, &fs); err != nil {
 			return out.u32(nfsIO).Bytes()
 		}
 		out.u32(nfsOK).u32(nfsChunk).u32(uint32(fs.Bsize)).u32(uint32(min(uint64(fs.Blocks), uint64(1<<32-1)))).u32(uint32(min(uint64(fs.Bfree), uint64(1<<32-1)))).u32(uint32(min(uint64(fs.Bavail), uint64(1<<32-1))))
@@ -620,7 +658,8 @@ func (s *NFSServer) lstat(rel string) (os.FileInfo, error) {
 	if r, sub, ok := s.stream(rel); ok {
 		return r.Lstat(sub)
 	}
-	if s.rootInfo != nil {
+	root, info := s.at()
+	if info != nil {
 		fs, err := s.openRoot()
 		if err != nil {
 			return nil, err
@@ -631,7 +670,10 @@ func (s *NFSServer) lstat(rel string) (os.FileInfo, error) {
 		}
 		return fs.Lstat(rel)
 	}
-	return os.Lstat(filepath.Join(s.Root, rel))
+	if root == "" {
+		return nil, os.ErrNotExist
+	}
+	return os.Lstat(filepath.Join(root, rel))
 }
 func (s *NFSServer) readDir(rel string) ([]os.DirEntry, error) {
 	if r, sub, ok := s.stream(rel); ok {
@@ -644,8 +686,11 @@ func (s *NFSServer) readDir(rel string) ([]os.DirEntry, error) {
 		}
 		return rootDir(r, sub), nil
 	}
-	if s.rootInfo == nil {
-		return os.ReadDir(filepath.Join(s.Root, rel))
+	if root, info := s.at(); info == nil {
+		if root == "" {
+			return nil, os.ErrNotExist
+		}
+		return os.ReadDir(filepath.Join(root, rel))
 	}
 	fs, err := s.openRoot()
 	if err != nil {
@@ -693,14 +738,18 @@ func EjectingNow(root string) bool {
 // (the stick was replaced or remounted elsewhere) or while Engine ejects it, so a
 // peer's reads cannot keep it busy. The caller closes it.
 func (s *NFSServer) openRoot() (*os.Root, error) {
-	if EjectingNow(s.Root) { // not after an Eject that failed: the linked players would have lost the drive until it is put in again
+	root, info := s.at()
+	if info == nil {
+		return nil, os.ErrNotExist
+	}
+	if EjectingNow(root) { // not after an Eject that failed: the linked players would have lost the drive until it is put in again
 		return nil, errors.New("prolink: export root is being ejected")
 	}
-	fs, err := os.OpenRoot(s.Root)
+	fs, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	if fi, err := fs.Stat("."); err != nil || !os.SameFile(fi, s.rootInfo) {
+	if fi, err := fs.Stat("."); err != nil || !os.SameFile(fi, info) {
 		fs.Close()
 		return nil, errors.New("prolink: export root replaced")
 	}
@@ -732,14 +781,16 @@ func (s *NFSServer) read(rel string, off, count uint32) ([]byte, uint32) {
 	var err error
 	if r, sub, ok := s.stream(rel); ok {
 		f, err = r.Open(sub)
-	} else if s.rootInfo != nil {
+	} else if root, info := s.at(); info != nil {
 		var fs *os.Root
 		if fs, err = s.openRoot(); err == nil {
 			f, err = fs.Open(rel)
 			fs.Close() // the open file keeps its own reference until read returns
 		}
+	} else if root == "" {
+		err = os.ErrNotExist
 	} else {
-		f, err = os.Open(filepath.Join(s.Root, rel))
+		f, err = os.Open(filepath.Join(root, rel))
 	}
 	if err != nil {
 		return nil, nfsIO

@@ -215,8 +215,9 @@ type DBServer struct {
 	mu       sync.Mutex
 	listener net.Listener
 	clients  map[net.Conn]bool
-	usb      *dbMedium // Library, prepared
-	streamed *dbMedium // the last Library of Streams, prepared
+	usb      *dbMedium  // Library, prepared
+	held     []heldSong // the songs on our decks, whose answers stay here when their drive is gone
+	streamed *dbMedium  // the last Library of Streams, prepared
 	answers  answerCache
 	wg       sync.WaitGroup
 }
@@ -229,6 +230,7 @@ type dbMedium struct {
 	order  []uint32 // every song by title
 	keys   map[string]uint32
 	art    map[string]uint32
+	memory bool // the drive is gone: the songs on our decks, for questions about them
 }
 
 const (
@@ -264,7 +266,7 @@ func (s *DBServer) medium(slot byte) *dbMedium {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case slot == slotUSB && s.Library != nil:
+	case slot == slotUSB && (s.Library != nil || s.usb != nil):
 		if s.usb == nil {
 			s.usb = newDBMedium(slotUSB, s.Library)
 		}
@@ -280,6 +282,81 @@ func (s *DBServer) medium(slot byte) *dbMedium {
 		return s.streamed
 	}
 	return nil
+}
+
+// heldSong is a song on one of our decks: what a player may ask about it, in memory.
+type heldSong struct {
+	slot     byte
+	t        rekordbox.Track
+	analysis *trackAnalysis
+	small    []byte
+	large    []byte
+}
+
+const songsHeld = 6
+
+// hold reads all about a song that one of our decks has loaded and keeps it.
+func (s *DBServer) hold(slot byte, id uint32) (*rekordbox.Analysis, rekordbox.Track) {
+	med := s.medium(slot)
+	if med == nil {
+		return nil, rekordbox.Track{}
+	}
+	t, ok := med.tracks[id]
+	if !ok {
+		return nil, t
+	}
+	h := heldSong{slot: slot, t: t, analysis: s.analysis(med, t, 0)}
+	if art := med.artID(t.ArtworkPath); art != 0 {
+		h.small, h.large = s.cover(med, art, false), s.cover(med, art, true)
+	}
+	s.mu.Lock()
+	s.held = append(slices.DeleteFunc(s.held, func(o heldSong) bool { return o.slot == slot && o.t.ID == id }), h)
+	if len(s.held) > songsHeld {
+		s.held = s.held[1:]
+	}
+	s.mu.Unlock()
+	if h.analysis == nil {
+		return nil, t
+	}
+	return h.analysis.Analysis, t
+}
+
+// setLibrary puts another drive's library in the place of the one that is handed out, nil for none: then only the songs that our decks
+// had loaded from it are still answered for, from memory. The players' connections stay.
+func (s *DBServer) setLibrary(lib *rekordbox.Library, root string) {
+	var usb *dbMedium
+	if lib != nil {
+		usb = newDBMedium(slotUSB, lib)
+	}
+	s.answers.clear()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lib != nil {
+		s.held = slices.DeleteFunc(s.held, func(h heldSong) bool { return h.slot == slotUSB })
+	} else if s.Library != nil {
+		gone := &rekordbox.Library{Keys: s.Library.Keys, Artwork: map[uint32]string{}}
+		for _, h := range s.held {
+			if h.slot != slotUSB {
+				continue
+			}
+			gone.Tracks = append(gone.Tracks, h.t)
+			for id, p := range s.Library.Artwork {
+				if p == h.t.ArtworkPath {
+					gone.Artwork[id] = p
+				}
+			}
+			if h.analysis != nil {
+				s.answers.put(answerKey{slotUSB, h.t.ID, h.t.AnalysisPath}, h.analysis)
+			}
+		}
+		if len(gone.Tracks) > 0 {
+			usb = newDBMedium(slotUSB, gone)
+			usb.memory = true
+		}
+	} else {
+		usb = s.usb // still none
+	}
+	s.Library, s.Root, s.usb = lib, root, usb
 }
 
 // item is a song's row in a list.
@@ -329,6 +406,12 @@ type answerKey struct {
 }
 
 const answersKept = 8
+
+func (c *answerCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys, c.of = nil, nil
+}
 
 func (c *answerCache) get(k answerKey) *trackAnalysis {
 	c.mu.Lock()
@@ -416,6 +499,19 @@ func (s *DBServer) cover(m *dbMedium, id uint32, large bool) []byte {
 		return playerCover(s.Streams.Cover(id), large)
 	}
 	path := m.lib.Artwork[id]
+	if m.memory {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, h := range s.held {
+			if h.slot == m.slot && h.t.ArtworkPath == path && path != "" {
+				if large {
+					return h.large
+				}
+				return h.small
+			}
+		}
+		return nil
+	}
 	if path == "" {
 		return nil
 	}

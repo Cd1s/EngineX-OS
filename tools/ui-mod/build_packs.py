@@ -3743,7 +3743,7 @@ SERVICES_MAIN = """
 		if (c && c.len === trackLen && !c.dirty) return c.net
 		const tr = root.scTr("/Engine/Deck" + d + "/Track/TrackNetworkPath")
 		if (!c) {
-			c = { len: trackLen, net: "", dirty: false, watched: false }
+			c = { len: trackLen, net: "", uri: "", dirty: false, watched: false }
 			scDeckClockNetCache[d] = c
 		}
 		if (tr && tr.stateChanged && !c.watched) {
@@ -3753,6 +3753,8 @@ SERVICES_MAIN = """
 		c.len = trackLen
 		c.dirty = false
 		c.net = tr ? String(tr.string || "") : ""
+		const uri = root.scTr("/Engine/Deck" + d + "/Track/TrackUri") // a streamed song has no path
+		c.uri = uri ? String(uri.string || "") : ""
 		return c.net
 	}
 	function scDeckClockDeckProps(d, now) {
@@ -3773,12 +3775,13 @@ SERVICES_MAIN = """
 			original: root.scTr(prefix + "/OriginalBPM") || scShadowEmptyObject,
 			current: root.scTr(prefix + "/CurrentBPM") || scShadowEmptyObject,
 			beat: root.scTr(prefix + "/BeatNumber") || scShadowEmptyObject,
+			request: root.scTr(prefix + "/RequestMaster") || scShadowEmptyObject,
 			position: root.scTr(prefix + "/Track/TrackPosition") || scShadowEmptyObject,
 			rate: root.scTr(prefix + "/Track/SampleRate") || scShadowEmptyObject,
 			touch: root.scTr(prefix + "/ExternalScratchWheelTouch") || scShadowEmptyObject,
 			platter: root.scTr(prefix + "/PlatterUserAction") || scShadowEmptyObject
 		}
-		for (const t of [g.play, g.cueLED, g.touch, g.platter, g.loading])
+		for (const t of [g.play, g.cueLED, g.touch, g.platter, g.loading, g.master])
 			if (t && t.stateChanged) t.stateChanged.connect(root.scDeckClockWake)
 		scDeckClockProps[d] = g
 		return g
@@ -3866,10 +3869,13 @@ SERVICES_MAIN = """
 			const trackFrame = loaded ? Math.round(g.position.unnormalized || 0) : 0
 			o.deck = d; o.playing = playing; o.cue = cue; o.scratch = scratch; o.loading = loading; o.master = master; o.lead = master
 			o.bpm = bpm; o.currentBpm = currentBpm; o.beat = beat; o.positionMs = posMs; o.at = now
+			o.masterPress = typeof scMasterPresses === "function" ? scMasterPresses(d, g.request) : 0 // a CDJ on the link is asked for MASTER only when it was pressed here
 			o.net = typeof scDeckClockTrackNet === "function" ? scDeckClockTrackNet(d, loaded, trackLen) : ""
+			const path = !loaded || typeof scDeckClockNetCache === "undefined" ? null : scDeckClockNetCache[d]
+			o.streamUri = path ? path.uri || "" : ""
 			o.sampleRate = sr; o.totalFrames = trackLen; o.frame = trackFrame
 			count++
-			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ":" + o.net + ":" + trackFrame + ";"
+			sig += d + ":" + (playing ? 1 : 0) + ":" + (scratch ? 1 : 0) + ":" + (loading ? 1 : 0) + ":" + (master ? 1 : 0) + ":" + o.masterPress + ":" + Math.round(currentBpm * 100) + ":" + Math.round(beat * 1000) + ":" + o.net + ":" + trackFrame + ";"
 		}
 		out.length = count
 		const rate = (anyPlaying || anyLoading) ? 100 : 500
