@@ -62,6 +62,18 @@ def turning(speed, seconds, wow=0.0010, flutter=0.0006):
     return speed * (1 + wow * np.sin(2 * np.pi * t / 1.8 * speed) + flutter * np.sin(2 * np.pi * 6.3 * t) + flutter / 2 * np.sin(2 * np.pi * 22 * t))
 
 
+def record_clock(path, rate):
+    """For SBX_REC: from s of the output to s of the record that was heard then. A host that stutters shifts the two against each other in the middle of a run, so it is
+    looked at second by second (`path`: feel.rec.idx, one line for every block)."""
+    idx = np.fromfile(path, "<u8").reshape(-1, 2).astype(float)
+    apart, step = idx[:, 0] - idx[:, 1], max(1, int(rate / max(1.0, np.median(np.diff(idx[:, 1])))))  # blocks a second
+    middle = np.array([np.median(apart[max(0, i - step // 2):i + step // 2 + 1]) for i in range(0, len(apart), max(1, step // 8))])
+    at = idx[::max(1, step // 8), 1]
+    clock = lambda t: t + np.interp(np.asarray(t) * rate, at, middle) / rate
+    clock.moved = (float(middle.max()) - float(middle.min())) / rate
+    return clock
+
+
 UP = None  # the needle is up
 BESIDE = 1.03  # how fast the other turntable turns (SBX_BESIDE)
 MICS = ("JP21", "RMZ2")  # Deck 2's turntable is on MIC 1 and MIC 2 there, and its setting has a name of its own (ui_settings.go)

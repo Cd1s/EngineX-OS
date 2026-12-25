@@ -16,7 +16,7 @@ import time
 import wave
 
 import numpy as np
-from dvs_ask import RATE, UP, steady
+from dvs_ask import RATE, UP, record_clock, steady
 
 spec = importlib.util.spec_from_file_location("slip", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dvs-slip-check.py"))
 slip = importlib.util.module_from_spec(spec); spec.loader.exec_module(slip)
@@ -186,11 +186,10 @@ def run(ask):
     time.sleep(1.0); rows = ask.js("watchEnd()"); ask.stop(1.0)
 
     rec = np.fromfile(ask.root + "/tmp/feel.rec", "<i4").reshape(-1, 2)[:, 0] / 2.0 ** 31
-    idx = np.fromfile(ask.root + "/tmp/feel.rec.idx", "<u8").reshape(-1, 2).astype(int)
-    shift, rate = int(np.median(idx[:, 0] - idx[:, 1])), ask.input_rate()
-    heard, full = [(t + shift / rate, c) for t, c in slip.ticks(rec, rate, 1.0)], np.percentile(np.abs(rec), 99.9)
-    ask.say("heard %.1f s, %d ticks, Key Lock %s, SLIP %s" % (len(rec) / rate, len(heard), "on" if lock else "off", "on" if os.environ.get("SBX_SLIP") == "1" else "off"))
-    sound = lambda a, b: rec[max(0, int(a * rate) - shift):max(0, int(b * rate) - shift)]
+    rate = ask.input_rate(); clock = record_clock(ask.root + "/tmp/feel.rec.idx", rate); back = lambda t: t - (float(clock(t)) - t)  # s of the output for s of the record
+    heard, full = [(float(clock(t)), c) for t, c in slip.ticks(rec, rate, 1.0)], np.percentile(np.abs(rec), 99.9)
+    ask.say("heard %.1f s, %d ticks, the host moved the clock by %.0f ms, Key Lock %s, SLIP %s" % (len(rec) / rate, len(heard), clock.moved * 1000, "on" if lock else "off", "on" if os.environ.get("SBX_SLIP") == "1" else "off"))
+    sound = lambda a, b: rec[max(0, int(back(a) * rate)):max(0, int(back(b) * rate))]
     worst = 0.0
     for c in e.cases:
         at, place, begins = c["at"], c["place"], c["begins"]; end = len(place) / RATE
