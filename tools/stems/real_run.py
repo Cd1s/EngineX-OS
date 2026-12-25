@@ -5,6 +5,7 @@ what is needed, the real model, and the finished files. No test of the suites: i
   real_run.py check DRIVE SONGS     so many of them have Stems, and all parts together are the song
   real_run.py ask DRIVE COMMAND...  takes one away again, starts COMMAND at a keyboard and presses Enter at its question
   real_run.py twice COMMAND...      two windows at once: one installs, the other one waits for it
+  real_run.py file STEMS NUMBER     this file is the Stems of the stick's song with that number
 """
 import os
 from pathlib import Path
@@ -58,9 +59,33 @@ CREATE TABLE Track (id INTEGER PRIMARY KEY, length INTEGER, path TEXT, filename 
     print('stick:', sorted(os.listdir(root / 'Music')))
 
 
-def check(root, wanted):
+def measure(path, seed):
+    """A finished file against the song it was made from: our packets, eight channels, and all parts together are the song."""
     import av
     import numpy as np
+    c = av.open(str(path), format='mp4')
+    s = c.streams.audio[0]
+    dec = av.CodecContext.create('aac', 'r')
+    dec.extradata = s.codec_context.extradata
+    out = []
+    for pkt in c.demux(s):
+        b = bytes(pkt)
+        if not b:
+            continue
+        assert b[:16] == b'EngineX plain 1\0', b[:16]
+        out += [f.to_ndarray() for f in dec.decode(av.Packet(b[16:]))]
+    got = np.concatenate(out, 1)
+    song = music(int(seed))
+    got = got[:, 1024:1024 + song.shape[1]]
+    n = min(got.shape[1], song.shape[1])
+    both = got[0::2, :n].sum(0), got[1::2, :n].sum(0)
+    rest = np.sqrt(np.mean((np.stack(both) - song[:, :n] * 30000 / 32768) ** 2)) / np.sqrt(np.mean(song ** 2))
+    each = [round(float(np.sqrt(np.mean(got[k:k + 2] ** 2))), 4) for k in range(0, 8, 2)]
+    print('%s: %d channels, %.2f s, all parts together against the song: %.1f dB, each part %s' % (os.path.basename(path), got.shape[0], n / 44100, 20 * np.log10(rest), each))
+    assert got.shape[0] == 8 and abs(n - song.shape[1]) < 3000 and rest < 0.2 and sum(e > 0.001 for e in each) >= 2
+
+
+def check(root, wanted):
     ours = Path(root) / 'Engine Library' / '.enginex' / 'stems'
     print(sorted(os.listdir(ours)))
     for line in (ours / 'made.tsv').read_text().splitlines():
@@ -71,26 +96,7 @@ def check(root, wanted):
         if not p.exists():
             print(p.name, 'is not there')
             continue
-        c = av.open(str(p), format='mp4')
-        s = c.streams.audio[0]
-        dec = av.CodecContext.create('aac', 'r')
-        dec.extradata = s.codec_context.extradata
-        out = []
-        for pkt in c.demux(s):
-            b = bytes(pkt)
-            if not b:
-                continue
-            assert b[:16] == b'EngineX plain 1\0', b[:16]
-            out += [f.to_ndarray() for f in dec.decode(av.Packet(b[16:]))]
-        got = np.concatenate(out, 1)
-        song = music(i)
-        got = got[:, 1024:1024 + song.shape[1]]
-        n = min(got.shape[1], song.shape[1])
-        both = got[0::2, :n].sum(0), got[1::2, :n].sum(0)
-        rest = np.sqrt(np.mean((np.stack(both) - song[:, :n] * 30000 / 32768) ** 2)) / np.sqrt(np.mean(song ** 2))
-        each = [round(float(np.sqrt(np.mean(got[k:k + 2] ** 2))), 4) for k in range(0, 8, 2)]
-        print('%s: %d channels, %.2f s, all parts together against the song: %.1f dB, each part %s' % (p.name, got.shape[0], n / 44100, 20 * np.log10(rest), each))
-        assert got.shape[0] == 8 and abs(n - song.shape[1]) < 3000 and rest < 0.2 and sum(e > 0.001 for e in each) >= 2
+        measure(p, i)
         good += 1
     assert good == int(wanted), good
     print('CHECK OK:', good, 'songs')
@@ -141,4 +147,4 @@ def twice(*command):
 
 
 if __name__ == '__main__':
-    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice}[sys.argv[1]](*sys.argv[2:])
+    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure}[sys.argv[1]](*sys.argv[2:])
