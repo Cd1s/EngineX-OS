@@ -51,6 +51,8 @@ class Screens(check_eject.Eject):
         # Its first thread is gone long before its last one; while one is left, Engine takes itself for running already.
         wait_for(lambda: not any(os.path.exists(f"/proc/{pid}") for pid in old), timeout=60, label="Engine is gone")
         (twin.WORK / SIDE / "data/enginex/ui/boot-ready").unlink(missing_ok=True)
+        # What runs before every start on a unit: among other things it throws the compiled pages away when a Mod came or went (#514).
+        subprocess.run(twin.ns_chroot_cmd(SIDE, "/etc/enginex/engine-ui-guard pre"), check=True)
         t = time.monotonic()
         twin.start_engine(SIDE)
         wait_ui_pack_ready(SIDE, evj_fn=check_eject.console_ready if twin.GEN2 else None, max_wait=300)
