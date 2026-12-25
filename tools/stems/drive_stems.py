@@ -335,7 +335,8 @@ class StemsFile:
         turn = u(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
         long = lambda tag, b: bytes([tag, 0x80, 0x80, 0x80, len(b)]) + b
         config = long(4, b'\x40\x15\0\0\0' + u(bits, bits) + long(5, sound_config(rate)))
-        entry = box(b'mp4a', struct.pack('>6xH8xHHHHI', 1, 2, 16, 0, 0, (rate if rate < 65536 else 0) << 16), full(b'esds', 0, long(3, b'\0\1\0' + config + long(6, b'\2'))))
+        entry = box(b'mp4a', struct.pack('>6xH8xHHHHI', 1, 2, 16, 0, 0, (rate if rate < 65536 else 0) << 16), full(b'esds', 0, long(3, b'\0\1\0' + config + long(6, b'\2'))),
+                    full(b'btrt', 0, u(bits, bits)))
         table = box(b'stbl', full(b'stsd', 0, u(1), entry), full(b'stts', 0, u(1, n, FRAME)), full(b'stsc', 0, u(1, 1, n, 1)),
                     full(b'stsz', 0, u(0, n), u(*self.sizes)), full(b'stco', 0, u(1, len(self.head) + 8)),
                     full(b'sgpd', 1 << 24, b'roll', struct.pack('>IIh', 2, 1, -1)), full(b'sbgp', 0, b'roll', u(1, n, 1)))
@@ -384,10 +385,12 @@ def place(lib, name, part, line, made='made.tsv'):
         os.remove(os.path.join(ours, '._' + name))  # macOS' second file on a FAT drive
     except OSError:
         pass
-    p = os.path.join(ours, made)
-    cut = os.path.exists(p) and os.path.getsize(p) and open(p, 'rb').read()[-1:] != b'\n'
-    with open(p, 'a', encoding='utf-8', newline='') as f:
-        f.write(('\n' if cut else '') + line)
+    with open(os.path.join(ours, made), 'a+b') as f:
+        end = f.seek(0, os.SEEK_END)
+        if end:
+            f.seek(end - 1)
+            line = ('' if f.read(1) == b'\n' else '\n') + line  # the last one was cut off
+        f.write(line.encode())
         to_the_drive(f)
     folder_to_the_drive(ours)
 

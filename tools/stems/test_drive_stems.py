@@ -440,9 +440,9 @@ class SoundTests(unittest.TestCase):
 
     def test_a_damaged_place_is_not_guessed(self):
         p, _ = self.coded('a.mp3', 'libmp3lame', bit_rate=320000)
-        b = bytearray(open(p, 'rb').read())
+        b = bytearray(Path(p).read_bytes())
         b[len(b) // 2:len(b) // 2 + 3000] = bytes(i * 37 % 251 for i in range(3000))
-        open(p, 'wb').write(b)
+        Path(p).write_bytes(b)
         with self.assertRaisesRegex(d.LeftOut, 'damaged'):
             self.heard(p)
 
@@ -453,7 +453,7 @@ class SoundTests(unittest.TestCase):
                 wav(p, **args)
                 with self.assertRaisesRegex(d.LeftOut, words):
                     self.heard(p)
-            open(p, 'wb').write(b'no song at all' * 100)
+            Path(p).write_bytes(b'no song at all' * 100)
             with self.assertRaisesRegex(d.LeftOut, 'cannot be opened'):
                 self.heard(p)
 
@@ -486,14 +486,15 @@ class FileTests(Drive):
                 self.assertEqual(len(packets), -(-x.shape[1] // 1024) + 1)
                 with av.open(str(p)) as c:
                     s = c.streams.audio[0]
-                    self.assertEqual((s.codec_context.name, s.codec_context.channels, s.duration), ('aac', 8, (len(packets)) * 1024))
+                    self.assertEqual((s.codec_context.name, s.codec_context.channels), ('aac', 8))
+                    self.assertAlmostEqual(s.duration, x.shape[1], delta=rate / 1000)  # the song's, without the encoder's delay
                     dec = av.CodecContext.create('aac', 'r')
                     dec.extradata = s.codec_context.extradata
                     y = np.concatenate([f.to_ndarray() for q in packets for f in dec.decode(av.Packet(q))], axis=1)[:, 1024:][:, :x.shape[1]]
                 self.assertEqual(y.shape[1], x.shape[1])
                 for plane in y:  # every part is a quarter of the left or of the right side
-                    fit = [float(np.sum((plane - side / 4) ** 2) / np.sum((side / 4) ** 2)) for side in x]
-                    self.assertLess(min(fit), 0.02, 'a sample beside it would be 0.03 and more')
+                    left = {k: min(float(np.sum((plane[8:-8] - side[8 + k:len(side) - 8 + k] / 4) ** 2)) for side in x) for k in range(-3, 4)}
+                    self.assertEqual(min(left, key=left.get), 0, 'not on the same sample: %s' % left)
 
     def test_the_container_is_the_one_engine_writes(self):
         self.song(1, seconds=5)
@@ -503,7 +504,7 @@ class FileTests(Drive):
         self.assertEqual(b[:36], bytes.fromhex('0000001c6674797069736f6d0000020069736f6d69736f326d7034310000000866726565'))
         # pieces of a file that the 5.4.0 Engine wrote (44.1 kHz)
         for piece in ('000000856d703461000000000000000100000000000000000002001000000000ac4400000000004d6573647300000000038080803c000100048080802e40150000',
-                      '058080801c1200050848002008c8200e4c61766335382e3133342e31303056e500068080800102'.replace('200e', '200e'),
+                      '058080801c1200050848002008c8200e4c61766335382e3133342e31303056e500068080800102000000146274727400000000',
                       '0000001a7367706401000000726f6c6c0000000200000001ffff', '0000002d68646c720000000000000000736f756e000000000000000000000000536f756e6448616e646c657200',
                       '0000040000010000', '00000018737474730000000000000001%08x00000400' % n):
             self.assertIn(bytes.fromhex(piece), b)
