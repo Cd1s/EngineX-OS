@@ -791,9 +791,9 @@
           "PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2, the Mixstreams and the players do not have the setting: no turntable signal reaches their software by itself."
         ) },
         { k: "note", x: L(
-          "已有 PRIME 4 用户在真机上用两台唱机打碟；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。第一次开启前，请先把 MASTER 调小。",
-          "已有 PRIME 4 使用者在實機上用兩台唱盤打碟；PRIME 4 G2 與 SYSTEM ONE 還沒有人在實機上試過。第一次開啟前，請先把 MASTER 調小。",
-          "A PRIME 4 owner plays with two turntables on the real unit; on PRIME 4 G2 and SYSTEM ONE nobody has tried it yet. Turn MASTER down before you switch DVS on for the first time."
+          "已有 PRIME 4 用户在真机上用两台唱机打碟；PRIME 4 G2、SYSTEM ONE 与 SC LIVE 4 还没有人在真机上试过。第一次开启前，请先把 MASTER 调小。",
+          "已有 PRIME 4 使用者在實機上用兩台唱盤打碟；PRIME 4 G2、SYSTEM ONE 與 SC LIVE 4 還沒有人在實機上試過。第一次開啟前，請先把 MASTER 調小。",
+          "A PRIME 4 owner plays with two turntables on the real unit; on PRIME 4 G2, SYSTEM ONE and SC LIVE 4 nobody has tried it yet. Turn MASTER down before you switch DVS on for the first time."
         ) },
         { k: "h", id: "start", x: L("接线与开启", "接線與開啟", "Connect and switch on") },
         { k: "steps", items: [
@@ -815,6 +815,9 @@
           L("**接线**：碟轨 1 的唱机接 AUX，需要唱头放大器（或把唱机拨到 LINE）。碟轨 2 的唱机接麦克风输入，**不要经过唱头放大器**：把唱机拨到 PHONO，白色插头经 RCA 转 XLR 接 MIC 1，红色插头经 RCA 转 6.35 毫米单声道插头接 MIC 2。唱机的地线接到机身的金属处，否则会有嗡声。",
             "**接線**：碟軌 1 的唱盤接 AUX，需要唱頭放大器（或把唱盤撥到 LINE）。碟軌 2 的唱盤接麥克風輸入，**不要經過唱頭放大器**：把唱盤撥到 PHONO，白色插頭經 RCA 轉 XLR 接 MIC 1，紅色插頭經 RCA 轉 6.35 公釐單聲道插頭接 MIC 2。唱盤的地線接到機身的金屬處，否則會有嗡聲。",
             "**Cables**: Deck 1's turntable goes to AUX, with a phono preamp (or with its own switch on LINE). Deck 2's goes to the microphone inputs, **without a preamp**: put its switch on PHONO, the white plug through an RCA to XLR adapter into MIC 1, the red one through an RCA to mono 1/4\" adapter into MIC 2. Put the turntable's ground wire on bare metal of the unit, or it hums."),
+          L("**第一次接线前先确认**：说明书没有提到这两个输入带幻象电源。有万用表的话，请在碟机开机时确认 MIC 1 与 MIC 2 插座上的直流电压是 0 V；那里如果有电压，会损坏唱头。",
+            "**第一次接線前先確認**：說明書沒有提到這兩個輸入帶幻象電源。有三用電表的話，請在播放機開機時確認 MIC 1 與 MIC 2 插座上的直流電壓是 0 V；那裡如果有電壓，會損壞唱頭。",
+            "**Before the first cable**: the manuals name no phantom power on these two inputs. If you have a multimeter, make sure that MIC 1 and MIC 2 show 0 V DC with the unit switched on. A voltage there would damage a cartridge."),
           L("**麦克风**：碟轨 2 的 DVS 开着时，两支麦克风在主输出、Booth、耳机、录音和直播里都没有声音。关闭 DVS 并停下唱片，约一秒后又是普通麦克风。只为碟轨 1 开启 DVS 时，麦克风照常使用。",
             "**麥克風**：碟軌 2 的 DVS 開著時，兩支麥克風在主輸出、Booth、耳機、錄音和直播裡都沒有聲音。關閉 DVS 並停下唱片，約一秒後又是普通麥克風。只為碟軌 1 開啟 DVS 時，麥克風照常使用。",
             "**Microphones**: while Deck 2 has DVS on, both microphones are silent on Main, Booth, headphones, recording and live stream. Switch it off and stop the record, and about a second later they are microphones again. With DVS on Deck 1 alone they work as usual."),
