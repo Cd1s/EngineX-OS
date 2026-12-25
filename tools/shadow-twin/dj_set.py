@@ -941,7 +941,7 @@ class Dj:
                 if self.r.random() < 0.5:
                     U[s].js(f"W.P('/Engine/Deck{at(n)}/Play').state=false")
                 else:
-                    U[s].js("var p=W.P('/Client/Preferences/Profile/Application/LockPlayingDeck');p.index=0;return p.string")
+                    U[s].js("W.P('/Client/Preferences/Profile/Application/LockPlayingDeck').translator.string='Off';return 'x'")  # `index` is something else: the lock stayed on
             U[s].js(f"W.P('/Client/Librarian/{b['who']}/CurrentIndex').unnormalized={row};return 'x'")
             time.sleep(0.15)
             code = f"W.press('/Client/Librarian/LoadToDeck{at(n)}',100);return String(Date.now())"
