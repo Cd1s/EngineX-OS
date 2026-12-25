@@ -733,7 +733,7 @@ d.main()
 class ProgramTests(Drive):
     def test_a_title_that_the_console_cannot_show(self):
         code = ("import sys, drive_stems as d\nclass M:\n model = 'htdemucs'\n def make(self, path, out, tell): out.write(b'x'); return 3.0\n"
-                "d.Maker = lambda high: M()\nd.ask_worker = lambda: ['standard']\nimport worker, types\nworker.available_engine = lambda: 'torch'\n"
+                "d.Maker = lambda high: M()\nd.ask_worker = lambda: (['standard'], '')\nimport worker, types\nworker.available_engine = lambda: 'torch'\n"
                 "sys.modules['engine_aac'] = types.SimpleNamespace(EngineEncoder=lambda *a: 1)\nd.awake = lambda: None\nsys.exit(d.main(sys.argv[1:]))")
         self.song(1)
         self.db.execute("UPDATE Track SET title = '\u6625\u306e\u6b4c \U0001f3b5'")
@@ -741,6 +741,41 @@ class ProgramTests(Drive):
         r = subprocess.run([sys.executable, '-c', code, '--drive', str(self.root)], capture_output=True, cwd=d.HERE, env=dict(os.environ, PYTHONIOENCODING='cp1252', PYTHONUTF8='0'))
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         self.assertIn(b'Ready: 1 song made.', r.stdout)
+
+    def test_high_is_found_where_the_network_helper_finds_it(self):
+        """#576: the drive helper asked the worker without --backend, and that one spoke of a way that has Standard only. `--better` was refused on a
+        computer that had High, and without it every drive got Standard ones. The real worker answers here; only the big packages are stand-ins."""
+        fake = self.root.parent / 'fake'
+        for name, text in {'torch/__init__.py': 'version = type("V", (), {"cuda": None})', 'torch/hub.py': 'def download_url_to_file(*a, **k): pass',
+                           'demucs/__init__.py': '', 'julius/__init__.py': ''}.items():
+            (fake / name).parent.mkdir(parents=True, exist_ok=True)
+            (fake / name).write_text(text + '\n')
+        env = dict(os.environ, PYTHONPATH=str(fake), STEMS_DEMUCS_ENGINE='torch', PYTHONDONTWRITEBYTECODE='1')
+        env.pop('ENGINEX_STEMS_BACKEND', None)
+
+        def ask(what_the_model_does):
+            (fake / 'demucs/pretrained.py').write_text('def get_model(name):\n    %s\n    return name\n' % what_the_model_does)
+            r = subprocess.run([sys.executable, '-c', 'import json, drive_stems as d; print(json.dumps(d.ask_worker()))'],
+                               capture_output=True, text=True, cwd=d.HERE, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr[-600:])
+            return json.loads(r.stdout)
+        self.assertEqual(ask('pass'), [['standard', 'high'], ''])
+        can, why = ask('raise OSError("the disk gave up")')
+        self.assertEqual(can, ['standard'])
+        self.assertIn('the disk gave up', why, 'the reason is said')
+
+    def test_the_words_when_high_is_not_there(self):
+        self.song(1)
+        code = "import sys, drive_stems as d\nd.able = lambda: None\nd.ask_worker = lambda: (['standard'], %r)\nsys.exit(d.main(sys.argv[1:]))"
+        for why, more in (('', ()), ('the disk gave up', ('the disk gave up. Start',)), ('To add High, start the worker once with --high-quality', ())):
+            for how in (['--better'], ['--quality', 'high']):
+                r = subprocess.run([sys.executable, '-c', code % why, '--drive', str(self.root), *how], capture_output=True, text=True, cwd=d.HERE)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(r.stdout.count('--high-quality'), 1, r.stdout)
+                for word in more:
+                    self.assertIn(word, r.stdout)
+        r = subprocess.run([sys.executable, str(Path(d.__file__)), '--drive', str(self.root), '--better', '--quality', 'standard'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout)
 
     def test_list_and_words(self):
         self.song(1)

@@ -559,10 +559,13 @@ def run(drive, high, better=False, part=(1, 1), maker=None):
         return make_all(lib, high, better, part, maker)
 
 
+HOW_TO_HIGH = 'Start the helper once with --high-quality (-HighQuality on Windows).'
+
+
 def make_all(lib, high, better, part, maker):
     songs, uuid = songs_of(lib)
     if better and not high:
-        raise Stop('Better Stems need the High quality on this computer: start the helper once with --high-quality (-HighQuality on Windows).')
+        raise Stop('Better Stems need the High quality on this computer. ' + HOW_TO_HIGH)
     none, other, _ = wanted(songs, lib, better, part)
     todo = none + other
     ours = our_folder(lib)
@@ -941,6 +944,8 @@ def main(argv=None):
         if len(there) != 1:
             p.error('name the drive with --drive%s' % (': ' + ', '.join(there) if there else '; there is none with an Engine library'))
         a.drive = there[0]
+    if a.better and a.quality == 'standard':
+        p.error('--better makes High Stems, it does not go with --quality standard')
     try:
         if a.join:
             say('Copied: %s.' % count(join(a.drive, a.join), 'Stems file'))
@@ -958,9 +963,10 @@ def main(argv=None):
         why = able()
         if why:
             raise Stop(why + ' Start this with run-home-worker, it installs what is needed.')
-        high = a.quality != 'standard' and 'high' in ask_worker()
-        if a.quality == 'high' and not high:
-            raise Stop('High quality is not installed on this computer: start the helper once with --high-quality (-HighQuality on Windows).')
+        can, why = ask_worker() if a.quality != 'standard' else (['standard'], '')
+        high = 'high' in can
+        if (a.quality == 'high' or a.better) and not high:
+            raise Stop('This computer cannot make High Stems now. ' + (why if '--high-quality' in why else (why + '. ' if why else '') + HOW_TO_HIGH))
         if high:
             with contextlib.suppress(OSError):
                 open(high_file(), 'w').close()
@@ -986,9 +992,11 @@ def main(argv=None):
 
 
 def ask_worker():
-    """The qualities this computer can make now, asked in a process of its own as enginex-stemsd does."""
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'worker.py'), '--print-qualities'], capture_output=True, text=True)
-    return (r.stdout.split() or [''])[-1].split(',')
+    """The qualities this computer can make now, and why High is not one of them. Asked in a process of its own, with the words of enginex-stemsd: without
+    --backend the worker speaks of its lightest way of taking a song apart, which has one quality only, so no drive ever got High ones (#576)."""
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'worker.py'), '--backend', 'demucs', '--print-qualities'], capture_output=True, text=True)
+    can = (r.stdout.split() or [''])[-1].split(',')
+    return can, '' if 'high' in can else (r.stderr.strip().splitlines() or [''])[-1].strip()
 
 
 if __name__ == '__main__':
