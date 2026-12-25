@@ -215,8 +215,12 @@ class Glide(Screen):
         self.speed(a, 0.5)
         self.press(f"/Engine/Deck{a}/RequestMaster")
         time.sleep(0.6)
+        self.play(b, False)  # SYSTEM ONE takes SYNC on a playing deck only with its motor platters, which the sandbox has not: the official program too
+        time.sleep(0.4)
         self.press(f"/Engine/Deck{b}/Sync")
-        time.sleep(1.5)
+        time.sleep(1.2)
+        self.play(b)
+        time.sleep(0.6)
         self.speed(a, 0.65)
         lead, follows = self.deck(a), self.deck(b)
         if self.say(lead["lead"] and follows["sync"] != "Off", f"deck {b} follows deck {a}", [lead, follows]):
