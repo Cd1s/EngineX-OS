@@ -54,7 +54,7 @@ function tr(path) {
 }
 const Planck = { getProperty: path => ({ path, get translator() { return tr(path) } }) };
 const Config = { device: { hardwarePadsCount: 8 } };
-const g = { shift: false, leftParameter: false, scStemsFx: false, scCustomPadDecks: 2, scBeatJumpDecks: 0, scCustomBeatJumpDecks: 0, scHasCustomPads: true, scCustomPads: [], pCustomPads: [], scPadJobAll: eval(IN.all) };
+const g = { shift: false, leftParameter: false, scStemsFx: false, scCustomPadDecks: 2, scBeatJumpDecks: 0, scCustomBeatJumpDecks: 0, scHasCustomPads: true, scCustomPads: [], pCustomPads: [], pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty('/GUI/Scripted/EngineXStemsFxOut' + n)), scPadJobAll: eval(IN.all) };
 for (const [name, src] of Object.entries(IN.functions)) g[name] = fn([g, { Planck, Config, scGlobalConfig: g }], src);
 const deckConfig = { name: 'Left', padIndexOffset: 0, activeDeckPath: '/Engine/Deck1/', activeDeckTrackPath: '/Engine/Deck1/Track/' };
 const T = '/Engine/Deck1/Track/', S = '/Engine/Deck1/Stems/', LENGTHS = IN.lengths;
@@ -97,7 +97,7 @@ class CustomPadsTest(unittest.TestCase):
 
     def run_js(self, body, pads="ActionPads.qml"):
         names = ["scBeatJumpBit", "scIsCustomPads", "scSetCustomPads", "scTakeCustomPads", "scCustomToken", "scCustomPage2", "scPadJob", "scPadLength", "scPadJobOf", "scPadTranslator",
-                 "scPadJobPress", "scPadJobRelease", "scPadCueIsLoop"]
+                 "scPadJobPress", "scPadJobRelease", "scPadCueIsLoop", "scStemsFxMask", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent"]
         official = (QRC / "airAssignments/InputAssignment/ActionOutput.qml").read_text(encoding="utf-8")
         out = (self.pack / CS / pads).read_text(encoding="utf-8")
         given = {"functions": {n: function(self.config, n) for n in names}, "all": re.search(r"scPadJobAll: (.*)", self.config).group(1), "lengths": bp.PAD_LENGTHS, "rolls": ROLLS,
@@ -138,6 +138,14 @@ put('STEMFX_BASS'); assert.deepEqual(tap(1), []);
 g.scStemsFx = true; assert.deepEqual(tap(1), [S + 'AcapellaEcho=true', S + 'Bass=true']); assert.deepEqual(tap(1, true), []);
 put('STEM_BASS'); assert.deepEqual(tap(1, true), [], 'eight pads: the FX have pads of their own');
 Config.device.hardwarePadsCount = 4; assert.deepEqual(tap(1, true), [S + 'AcapellaEcho=true', S + 'Bass=true'], 'four pads: Shift, as in the Stems mode'); assert.deepEqual(tap(1), [S + 'Bass=true']);
+// A part that such a pad took out is known (#511), and only that.
+const bass = tr(S + 'BassBackgroundActive'), went = () => g.scStemsFxIsOut('/Engine/Deck1/', 3), sw = (n, shift) => { tap(n, shift); return went() };
+bass._v = 1;
+Object.defineProperty(tr(S + 'Bass'), 'state', { get: () => false, set(v) { if (v) bass._v = 1 - bass._v } });
+put('STEM_BASS', 'STEMFX_BASS');
+assert.deepEqual([sw(1), sw(1), sw(1, true), sw(1), bass._v], [false, false, true, true, 1], 'the plain pad; Shift and it; back, which the screen writes down (scStemsFxBack)');
+assert.deepEqual([sw(2, false), sw(2), sw(2), bass._v], [true, false, true, 0], 'a pad with the FX job');
+delete props[S + 'Bass'];
 Config.device.hardwarePadsCount = 8; put('STEMFX_BASS');
 missing.delete(S + 'BassFx'); assert.deepEqual(tap(1), [S + 'BassFx=true']);
 // Parameter + a cue pad: load that saved loop with the song, as in the Hot Cue mode.
