@@ -259,7 +259,12 @@ static inline double dvs_tempo_feed(struct dvs_tempo *t, const int16_t *pcm, uin
         const double way = (double)dvs_motion_sample(&t->motion, &t->coef, (float)pcm[i * 2u], (float)pcm[i * 2u + 1u]) / (double)carrier;
         t->way += way;
         t->block += way;
+        const double hums = t->hums;
         dvs_tempo_moved(t, way, rate);
+        if (t->motion.blind) {       /* a spin that nobody hears: neither hum nor a needle that comes down on a turning record */
+            t->hums = hums;
+            t->slow = 1.0;
+        }
         if (!t->motion.moving) t->rest += 1.0 / (double)rate;
         if (t->motion.blind) t->air += 1.0 / (double)rate;
         else if (t->air > 0.0) {

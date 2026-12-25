@@ -897,8 +897,8 @@ void dvs_decoder_process(struct dvs_decoder *dec,
      * Another record is put on with the platter turning. */
     const double was = fabs(dec->tempo.block) * 1000.0 / dt_ms; /* the speed in the block before this one */
     const bool creeps = dec->had_lock && was < DVS_LISTEN_SPEED;
-    /* A record spun back at ten times its speed was taken for its other side, and the deck ran forwards (#333). */
-    if (dec->had_lock && was > DVS_LISTEN_TOP)
+    /* A record spun back at ten times its speed was taken for its other side, and the deck ran forwards (#333). A needle that hops is no better. */
+    if (dec->had_lock && (was > DVS_LISTEN_TOP || dec->tempo.motion.blind || dec->tempo.motion.after))
         dec->listen_at = dec->now + (uint64_t)DVS_LISTEN_SPUN_MS * dec->sample_rate / 1000u;
     if (is_silent || creeps || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
         if (dec->unlocked_signal_samples)

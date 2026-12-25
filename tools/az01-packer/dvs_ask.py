@@ -178,8 +178,9 @@ class Ask:
         a = self.state(d); time.sleep(seconds); b = self.state(d)
         return (b["pos"] - a["pos"]) / (b["at"] - a["at"])
 
-    def record(self, profile, moves, name="/tmp/dvs-scenario.wav"):
-        """moves: [(seconds into the record where the needle goes down, speeds at every sample) or (UP, seconds)], one after the other."""
+    def record(self, profile, moves, name="/tmp/dvs-scenario.wav", needle=None):
+        """moves: [(seconds into the record where the needle goes down, speeds at every sample) or (UP, seconds)], one after the other.
+        needle: one that hops when the record is spun (gen_record.c)."""
         pcm = []
         self.rate_in = self.input_rate()
         for start, what in moves:
@@ -188,7 +189,7 @@ class Ask:
             if self.rate_in != RATE:  # as many samples as the unit takes in that time, each of them a smaller step
                 speeds = speeds[np.minimum((np.arange(int(len(speeds) * self.rate_in / RATE)) * RATE / self.rate_in).astype(int), len(speeds) - 1)] * RATE / self.rate_in
             speeds.astype("<f4").tofile(raw)
-            subprocess.run([self.work + "/gen_record", profile, str(start or 0), raw, wav], check=True)
+            subprocess.run([self.work + "/gen_record", profile, str(start or 0), raw, wav, *([needle] if needle else [])], check=True)
             pcm.append(np.fromfile(wav, "<i2")[22:])
         pcm = np.concatenate(pcm)
         with wave.open(self.root + name + ".new", "wb") as w:

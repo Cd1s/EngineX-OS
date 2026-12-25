@@ -117,6 +117,47 @@ static inline void tc_turntable_sample(const struct tc_synth *s, struct tc_turnt
     for (int c = 0; c < 2; c++) out[c] = (int16_t)lrint(v[c] > 32767.0 ? 32767.0 : v[c] < -32768.0 ? -32768.0 : v[c]);
 }
 
+/* A real needle in a fast spin, as a film of a PRIME 4+ with a Traktor record shows it (#333): its tip has a weight, and a tone from `hz` on is more than it can
+ * follow. It hops: some milliseconds in the air, a moment in the groove, and a record that turns backwards pushes it outwards meanwhile, so it often lands a groove or
+ * more further out. What is heard in the air: the arm that thumps, hiss, or next to nothing. */
+enum tc_air { TC_THUMPS, TC_HISS, TC_QUIET, TC_AIRS };
+struct tc_hops {
+    double hz;                       /* 0 = a needle that never leaves its groove */
+    enum tc_air air;
+    double grooves;                  /* so many a second, while it hops */
+    uint32_t rng;
+    double left, thump, pitch, tilt; /* s until it lands or takes off again; the arm */
+    int up;
+    double out;                      /* s of the record that it is further in than the groove it began in; negative = further out */
+};
+
+static inline double tc_hops_draw(struct tc_hops *h, double low, double high) {
+    h->rng ^= h->rng << 13; h->rng ^= h->rng >> 17; h->rng ^= h->rng << 5;
+    return low + (high - low) * (double)(h->rng & 0xffffffu) / 16777216.0;
+}
+
+/* One sample. tone: the record's frequency now, with its direction. Returns how much of the groove is heard, 0 to 1, and adds what the arm does to v. */
+static inline double tc_hops_sample(struct tc_hops *h, double tone, double rate, double level, double v[2]) {
+    if (h->hz <= 0.0 || (fabs(tone) < h->hz && !h->up)) return 1.0;
+    h->left -= 1.0 / rate;
+    if (h->left <= 0.0) {
+        h->up = !h->up && fabs(tone) >= h->hz;
+        h->left = h->up ? tc_hops_draw(h, 0.003, 0.015) : tc_hops_draw(h, 0.001, 0.004);
+        if (h->up) {
+            h->thump = level * tc_hops_draw(h, 0.7, 2.5);
+            h->pitch = tc_hops_draw(h, 60.0, 300.0);
+            h->tilt = tc_hops_draw(h, 0.3, 2.8);
+        } else {
+            h->out += (tone < 0.0 ? -1.8 : 1.8) * floor(h->grooves * 0.0115 + tc_hops_draw(h, 0.0, 1.0)); /* one hop and the moment before it: 11.5 ms, as a mean */
+        }
+    }
+    if (!h->up) return 1.0;
+    h->thump *= 1.0 - 60.0 / rate;
+    const double at = 2.0 * M_PI * h->pitch * h->left;
+    for (int c = 0; c < 2; c++) v[c] += h->air == TC_THUMPS ? h->thump * sin(at + c * h->tilt) : h->air == TC_HISS ? 0.5 * level * tc_synth_noise(&h->rng) : 0.0;
+    return h->air == TC_QUIET ? 0.0 : 0.02;
+}
+
 /* The speed of a turntable session, 31 s: the platter starts with the needle on the record (0.7 s to full speed), steady,
  * wow and flutter, slow and fast scratches, a hand stop with a release, and a stop longer than the 2 s after which a deck
  * goes back to the DJ. */
