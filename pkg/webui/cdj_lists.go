@@ -894,7 +894,11 @@ func (a *cdjComing) ReadAt(p []byte, off int64, wait time.Duration) (int, error)
 			return 0, err
 		}
 		if st.Size() >= need {
-			return a.file.ReadAt(p[:need-off], off)
+			n, err := a.file.ReadAt(p[:need-off], off)
+			if err != io.EOF || int64(n) == need-off {
+				return n, err
+			}
+			// The line was cut, and the download has just emptied the file to begin again: this piece comes once more.
 		}
 		a.f.mu.Lock()
 		over, bad := a.f.over, a.f.err
