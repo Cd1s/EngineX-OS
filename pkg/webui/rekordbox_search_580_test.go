@@ -118,6 +118,13 @@ func TestSearchFindsALinkedPlayersStick_580(t *testing.T) {
 	for _, q := range []string{"s", "st", "str", "stri", "strin", "string"} { // typing
 		search580(t, e.base, q, "")
 	}
+	// A unit that has not asked for the players' media in a while finds them at the first letter all the same.
+	rbxMediaChecks.Lock()
+	rbxMediaChecks.m["127.63.0.9"].seen = time.Now().Add(-time.Minute)
+	rbxMediaChecks.Unlock()
+	if got, _ := search580(t, e.base, "cafe mar", ""); got != "Café del Mar" {
+		t.Errorf("after a pause: %q", got)
+	}
 	// Both slots, once each at most (the empty SD slot is remembered): no request per letter.
 	if n := asked.Load() - before; n > 2 {
 		t.Errorf("the player was asked %d times while typing", n)

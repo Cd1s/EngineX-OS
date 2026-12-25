@@ -33618,22 +33618,36 @@ assert.equal(show('genre', 'streaming://TIDAL/Track/42', true, 'deezer'), 'own g
 """)
 
     def test_a_search_of_a_linked_library_is_asked_again_after_a_sort_choice(self):
-        """#580: Engine's search controller has no refresh, and the same words set again ask nothing."""
+        """#580: Engine's search controller has no refresh, and the same words set again ask nothing. The words are changed, and
+        changed back only once that search is answered: both in one turn left Engine with an empty list on a busy machine."""
         reload = self.function(bp.SERVICES_MAIN, "scReloadStreamList")
+        back = extract_qml_js_block(bp.SERVICES_MAIN, "onTriggered:", bp.SERVICES_MAIN.index("id: scSearchBack"))
         self.run_js("""
 const CollectionNameStreamingSearch = 'StreamingSearch', CollectionNameStreamingFiles = 'StreamingFiles';
 const set = [];
-let shown = 'StreamingSearch', words = 'cab';
+let shown = 'StreamingSearch', words = 'cab', refreshes = 0;
 const string = {get string() { return words }, set string(v) { words = v; set.push(v) }};
-let refreshes = 0;
+const interfaceController = {isSearching: false, refreshStreamingTracklist() { refreshes++ }};
 const Planck = {getProperty: name => name === '/Client/Librarian/Collections' ? {translator: {string: shown}} : {translator: string},
     librarianController: {currentCollectionController: {isCurrentCollectionStreaming: true},
-        streamingPlaylistsController: {canRefreshTracklist: false}, streamingInterfaceController: {refreshStreamingTracklist() { refreshes++ }}}};
+        streamingPlaylistsController: {canRefreshTracklist: false}, streamingInterfaceController: interfaceController}};
 const root = {scScope: 'rekordbox'};
 const scSortAgain = {wait() {}};
+const scSearchBack = {running: false, words: '', left: 0, restart() { this.running = true }};
+function stop() { scSearchBack.running = false }
+function tick() { new Function('Planck', 'stop', 's', 'with (s) ' + """ + json.dumps(back) + """)(Planck, stop, scSearchBack) }
 """ + reload + """
 scReloadStreamList();
-assert.deepEqual([set, refreshes], [['cab ', 'cab'], 0]);
+assert.deepEqual([set, refreshes], [['cab '], 0]);
+interfaceController.isSearching = true; tick();
+assert.deepEqual(set, ['cab '], 'not back while that search runs');
+scReloadStreamList(); // the arrow, before the words are back
+assert.deepEqual(set, ['cab ', 'cab  '], 'another change, so another search');
+interfaceController.isSearching = false; tick();
+assert.deepEqual(set, ['cab ', 'cab  ', 'cab']);
+assert.equal(scSearchBack.running, false);
+set.length = 0; scReloadStreamList(); words = 'cabl'; tick();
+assert.deepEqual(set, ['cab '], 'a letter typed meanwhile stays');
 set.length = 0; words = ''; scReloadStreamList();
 assert.deepEqual(set, [], 'no words, nothing to ask');
 words = 'cab'; root.scScope = 'deezer'; scReloadStreamList();

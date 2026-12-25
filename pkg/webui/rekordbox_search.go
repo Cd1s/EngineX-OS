@@ -121,8 +121,11 @@ func rbxMediumCatalog(ctx context.Context, address string, slot byte) *rbxCatalo
 		}
 		dial, cancel := context.WithTimeout(ctx, rbxProbeTime)
 		defer cancel()
-		link, err := openMedia(dial, net.ParseIP(address), slot)
-		if err != nil {
+		switch link, err := openMedia(dial, net.ParseIP(address), slot); {
+		case err == nil:
+			lib = link.rbxMediaLib
+		case lib.lib != nil: // not answered in time: the export that was read is what there is
+		default:
 			if ctx.Err() == nil {
 				rbxMediaNone.Lock()
 				if len(rbxMediaNone.at) > 32 {
@@ -133,7 +136,6 @@ func rbxMediumCatalog(ctx context.Context, address string, slot byte) *rbxCatalo
 			}
 			return nil
 		}
-		lib = link.rbxMediaLib
 	}
 	lib.search.once.Do(func() {
 		m := &mediaLink{rbxMediaLib: lib}
@@ -369,6 +371,50 @@ func rbxSortHits(hits []rbxHit, role, order string) []rbxHit {
 	return sorted
 }
 
+// rbxSearchPlayers are the players on the link that may have an export, and whether each was seen with one. Not
+// rbxPlayers: that goes by a look at the media at most ten seconds old, which a unit that asks seldom does not have,
+// and the first letter after a pause would find nothing of the player.
+func (s *Server) rbxSearchPlayers() (out []prolink.Device, seen []bool) {
+	s.uiMu.Lock()
+	on := s.loadUI().ProlinkShare
+	s.uiMu.Unlock()
+	if !on {
+		return nil, nil
+	}
+	for _, d := range s.mergedDevices() {
+		name := strings.ToUpper(d.Name)
+		if d.Number < 1 || d.Number > 6 || prolink.IsRekordbox(d) || !strings.HasPrefix(name, "CDJ") && !strings.HasPrefix(name, "XDJ") ||
+			time.Since(d.LastSeen) > prolink.DeviceTimeout || net.ParseIP(d.Address) == nil ||
+			slices.ContainsFunc(out, func(o prolink.Device) bool { return o.Address == d.Address }) {
+			continue
+		}
+		rbxMediaReady(d.Address) // keeps the look going
+		rbxMediaChecks.Lock()
+		p := rbxMediaChecks.m[d.Address]
+		out, seen = append(out, d), append(seen, p != nil && !p.seen.IsZero())
+		rbxMediaChecks.Unlock()
+	}
+	slices.SortFunc(out, func(a, b prolink.Device) int { return int(a.Number) - int(b.Number) })
+	return out, seen
+}
+
+// rbxSearchComputer is the address of the computer with rekordbox a search looks in: the one that is offered now, or
+// the one whose collection was read and that is still on the link (the same lapse as for a player).
+func (g *tidalGateway) rbxSearchComputer() string {
+	if host := g.s.rekordboxHost(); host != nil {
+		return host.IP
+	}
+	g.rbxIndex.mu.Lock()
+	ip := g.rbxIndex.ip
+	g.rbxIndex.mu.Unlock()
+	for _, d := range g.s.mergedDevices() {
+		if ip != "" && d.Address == ip && prolink.IsRekordbox(d) && time.Since(d.LastSeen) <= prolink.DeviceTimeout {
+			return ip
+		}
+	}
+	return ""
+}
+
 // rbxSearchHits is every track of the source's libraries that has the query's words, and whether a library that
 // should have been searched could not be read. The answer of a moment ago is given again for the same question.
 func (g *tidalGateway) rbxSearchHits(ctx context.Context, query, role, order string) (hits []rbxHit, unreadable bool) {
@@ -388,24 +434,26 @@ func (g *tidalGateway) rbxSearchHits(ctx context.Context, query, role, order str
 			k.what, k.at, k.hits, k.unreadable = what, time.Now(), hits, unreadable
 		}
 	}()
-	if host := g.s.rekordboxHost(); host != nil {
-		if c := g.rbxIndexNamed(ctx, host.IP); c != nil {
-			hits = c.find(host.IP, words, hits)
+	computer := g.rbxSearchComputer()
+	if computer != "" {
+		if c := g.rbxIndexNamed(ctx, computer); c != nil {
+			hits = c.find(computer, words, hits)
 		} else {
 			unreadable = ctx.Err() == nil
 		}
 	}
-	for _, d := range g.s.rbxPlayers() {
+	players, seen := g.s.rbxSearchPlayers()
+	for i, d := range players {
 		read := false
 		for _, slot := range []byte{3, 2} {
 			if c := rbxMediumCatalog(ctx, d.Address, slot); c != nil {
 				hits, read = c.find(rbxMediaKey(d.Address, slot), words, hits), true
 			}
 		}
-		unreadable = unreadable || !read && ctx.Err() == nil
+		unreadable = unreadable || seen[i] && !read && ctx.Err() == nil
 	}
-	if h := g.s.rekordboxHost(); h != nil {
-		g.rbxIndexColumn(ctx, h.IP, role, hits)
+	if computer != "" {
+		g.rbxIndexColumn(ctx, computer, role, hits)
 	}
 	return rbxSortHits(hits, role, order), unreadable
 }

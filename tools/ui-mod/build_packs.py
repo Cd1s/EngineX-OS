@@ -7636,12 +7636,16 @@ SERVICES_MAIN = """
 		// #580: Engine searches with a controller of its own that has no refresh, and the same words set again ask nothing: what a linked
 		// player's search found is asked for again by changing its words and back, so that the sort menu works on it as on a list.
 		const shown = Planck.getProperty && Planck.getProperty("/Client/Librarian/Collections")
+		// (Back only once that search is answered: both changes in one turn can leave Engine with nothing.)
 		if (typeof root !== "undefined" && root && root.scScope === "rekordbox" && shown && shown.translator && shown.translator.string === CollectionNameStreamingSearch) {
 			const search = Planck.getProperty("/Client/Librarian/StreamingCollection/Search")
-			const words = search && search.translator ? String(search.translator.string) : ""
+			const now = search && search.translator ? String(search.translator.string) : ""
+			const words = scSearchBack.running && now.trim() === scSearchBack.words.trim() ? scSearchBack.words : now
 			if (words) {
-				search.translator.string = words + " "
-				search.translator.string = words
+				search.translator.string = now === words + " " ? words + "  " : words + " "
+				scSearchBack.words = words
+				scSearchBack.left = 40
+				scSearchBack.restart()
 			}
 			return
 		}
@@ -7656,6 +7660,19 @@ SERVICES_MAIN = """
 		// Engine asks for the list itself when it is told to sort, and the save may be answered before that list is here.
 		if (ctrl.isTrackListUpdating) scSortAgain.wait(cc)
 		else ctrl.refreshStreamingTracklist()
+	}
+	Timer {
+		id: scSearchBack
+		property string words: ""
+		property int left: 0
+		interval: 150; repeat: true
+		onTriggered: {
+			const c = Planck.librarianController && Planck.librarianController.streamingInterfaceController
+			if (--left > 0 && c && c.isSearching) return
+			stop()
+			const search = Planck.getProperty("/Client/Librarian/StreamingCollection/Search")
+			if (search && search.translator && String(search.translator.string).trim() === words.trim()) search.translator.string = words
+		}
 	}
 	// #579: what the sort menu and the column beside a title need of the linked player's list on show: whether it has a play order
 	// and years, and the values of the rows on screen ("column:id" -> text; scRbxValuesRev moves when they do).
