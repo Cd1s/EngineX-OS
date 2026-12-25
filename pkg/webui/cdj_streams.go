@@ -628,8 +628,12 @@ func (c *cdjStreams) rememberLocked(id uint32, m *cdjMade) {
 	c.made[id] = m
 }
 
-// keep stores what was made and tells who waits for it.
+// keep stores what was made and tells who waits for it. A worker that a card held up beyond the end of the service (close) writes nothing any
+// more: the unit has let go of its cards by then.
 func (c *cdjStreams) keep(song *cdjSong, m *cdjMade) {
+	if c.ctx.Err() != nil {
+		return
+	}
 	dir := filepath.Dir(c.madePath(song.id))
 	if free, _, ro, err := freeSpace(c.s.offlineStreamDir()); err == nil && !ro && free > cdjMadeFree && os.MkdirAll(dir, 0o700) == nil {
 		if err := cdjWriteMade(dir, c.madePath(song.id), m); err != nil {

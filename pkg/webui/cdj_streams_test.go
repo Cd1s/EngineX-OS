@@ -446,3 +446,20 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 		}
 	}
 }
+
+// The service does not wait for a worker that a card holds up. When the card answers after all, that one writes nothing to it any more.
+func TestNothingIsWrittenAfterTheEndOfTheService(t *testing.T) {
+	state, stream := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, offlineLibraryFile), []byte(cdjIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := newCDJBench(t, state, stream)
+	b.put("soundcloud-77.wav", clickWAV(120, 2))
+	song := b.c.song(b.library().Tracks[0].ID)
+	made := &cdjMade{Size: song.size, Mod: song.mod.UnixNano(), Bins: make([]byte, 3000), PerSecond: 105}
+	b.s.Close()
+	b.c.keep(song, made)
+	if _, err := os.Stat(b.c.madePath(song.id)); !os.IsNotExist(err) {
+		t.Fatal("written after the end:", err)
+	}
+}
