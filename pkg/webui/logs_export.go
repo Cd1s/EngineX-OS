@@ -79,7 +79,7 @@ var (
 	// Engine lines worth keeping for the whole boot. Engine writes everything at the
 	// journal's info priority, so the text decides.
 	logEngineEvent = regexp.MustCompile(`^(?:Setting up prerequisites|Starting application)` +
-		`|^engine-ui-hook: (?:Engine |ALSA one-shot|.*\b(?:fail|failed|error|refus|abort|crash|not installed|skipp|unsupported|fallback|safe mode|timed out|timeout))` +
+		`|^engine-ui-hook: (?:Engine |ALSA one-shot|that gap: |.*\b(?:fail|failed|error|refus|abort|crash|not installed|skipp|unsupported|fallback|safe mode|timed out|timeout))` +
 		`|^engine-ui-guard: ` +
 		`|^\[[CEF]\] ` +
 		`|^\[W\] .*(?:EventError|[Ll]ogout|logged out|Failed|failed|[Ee]rror|[Tt]imeout|crash|abort|denied|refused)` +

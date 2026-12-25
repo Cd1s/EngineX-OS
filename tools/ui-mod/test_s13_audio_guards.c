@@ -388,6 +388,25 @@ static void test_what_was_late(void) {
     assert(pread(file, text, sizeof text - 1, 0) > 0);
     assert(strstr(text, "engine-ui-hook: audio xruns=") && strstr(text, "engine-ui-hook: that gap: the card took ") && strstr(text, " ms of work, pushed aside ") && strstr(text, "a block lasts 10.0 ms; core ") &&
            strstr(text, "the last input came ") && strstr(text, " ms after the one before\n"));
+    /* a card that fails at every block does not fill the log: two hundred of them are told, then only how many there were */
+    fflush(stderr);
+    dup2(file, 2);
+    for (int look = 0; look < 20; look++) {
+        for (int i = 0; i < SC_GAPS; i++) gap_round(0, 0, 0, 0, -EPIPE);
+        xrun_publish_once();
+    }
+    fflush(stderr);
+    dup2(err, 2);
+    int lines = 0, counts = 0;
+    char line[512];
+    FILE *log = fopen(said, "r");
+    assert(log);
+    while (fgets(line, sizeof line, log)) {
+        lines += !!strstr(line, "engine-ui-hook: that gap: ");
+        counts += !!strstr(line, "engine-ui-hook: audio xruns=");
+    }
+    fclose(log);
+    assert(lines == 200 && counts == 21);
     alsa_xrun_path = old_path;
     unlink(state);
     unlink(said);

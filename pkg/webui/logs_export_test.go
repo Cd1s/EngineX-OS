@@ -295,6 +295,27 @@ func TestLogDownloadEventsSurviveAStartupFlood_451(t *testing.T) {
 	}
 }
 
+// #506: what was late at each gap in the sound stands in the events, however many there were in an evening: one line of a kind is as good as another
+// for most messages, but not for these.
+func TestLogDownloadKeepsWhatWasLateAtEachGap_506(t *testing.T) {
+	setBootID(t, "boot-now")
+	const now = 1797600000
+	var lines []journalLine
+	for i := range 40 {
+		lines = append(lines, journalLine{sec: int64(now - 60*i), unit: "engine.service", message: fmt.Sprintf("engine-ui-hook: that gap: the card took %d.1 ms, then 0.0 ms until the sound was begun, 0.5 ms for it", i)})
+	}
+	fakeDeckJournal(t, lines, nil)
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	body := downloadLogText(t, s)
+	if n := strings.Count(section(body, "Events this boot"), "that gap: the card took "); n != 40 {
+		t.Errorf("%d of 40 gaps in the events", n)
+	}
+	if n := strings.Count(section(body, "Recent log"), "that gap: the card took "); n > logRepeatKeep+1 {
+		t.Errorf("%d of them in the recent log as well", n)
+	}
+}
+
 // #451: the journal is in RAM on these decks, so the hour before a reboot was gone. The
 // copy saved during the boot (and when stream-sync stops) is in the next boot's download,
 // and it holds no credential.

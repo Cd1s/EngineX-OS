@@ -3679,9 +3679,11 @@ static void xrun_publish_once(void) {
             long unused = syscall(SYS_write, STDERR_FILENO, msg, (size_t)mn);
             (void)unused;
         }
-        static uint32_t told;
+        static uint32_t told, said;
         struct sc_gap_times t;
         while (sc_gap_read(&sound_gap, &told, &t)) {
+            if (said >= 200) continue; // a card that fails at every block would push everything else out of the log
+            said++;
             char before[48] = "";
             if (t.before && t.before < 60000000u) snprintf(before, sizeof before, "; %.1f ms after the one before", t.before / 1e3);
             fprintf(stderr, "engine-ui-hook: that gap: the card took %.1f ms, then %.1f ms until the sound was begun, %.1f ms for it (%.1f ms of work, pushed aside %u times, "
