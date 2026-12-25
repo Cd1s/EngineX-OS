@@ -55,6 +55,11 @@ type RekordboxTrack struct {
 	Key           string
 	DurationMS    int64
 	Rating        int // stars, 0 to 5; a computer is only asked for them when a list is sorted by them (Ratings)
+	// What a list can be sorted by besides (#579). A player's medium has all four in its export. A computer is asked for
+	// genre, comment and the date when a list is sorted by one (Column); rekordbox has no sort order that names the year.
+	Genre, Comment string
+	Year           int
+	Added          string // the day it joined the collection, YYYY-MM-DD
 }
 
 // RekordboxLink is one dbserver session with a computer running rekordbox. Not for
@@ -307,6 +312,36 @@ func (l *RekordboxLink) Ratings(playlist uint32, collection bool) (map[uint32]in
 		}
 	}
 	return stars, err
+}
+
+// rbxSortColumns are the values of a list's rows that rekordbox gives as the second text of a sort order, asked for
+// only when a list is sorted by one: the genre (order 6, the row kind's high byte 0x06), the comment (7, 0x23) and
+// the date the track was added (17, 0x2e).
+var rbxSortColumns = map[string]struct{ sort, kind uint32 }{
+	"genre":        {6, 0x06},
+	"comment":      {7, 0x23},
+	"dateImported": {0x11, 0x2e},
+}
+
+// Column is one of those values ("genre", "comment" or "dateImported") for every track of a playlist, or of the whole
+// collection, by track id. Tracks without one are not in the map.
+func (l *RekordboxLink) Column(playlist uint32, collection bool, column string) (map[uint32]string, error) {
+	c, ok := rbxSortColumns[column]
+	if !ok {
+		return nil, fmt.Errorf("prolink: rekordbox has no sort order for %q", column)
+	}
+	kind, args := uint16(0x1105), []uint32{c.sort, playlist, 0}
+	if collection {
+		kind, args = 0x1004, []uint32{c.sort}
+	}
+	rows, err := l.menu(kind, args...)
+	values := map[uint32]string{}
+	for _, r := range rows {
+		if (r.Kind&0xffff)>>8 == c.kind && r.Second != "" {
+			values[r.ID] = r.Second
+		}
+	}
+	return values, err
 }
 
 // Path asks where a track's audio file is on the computer.

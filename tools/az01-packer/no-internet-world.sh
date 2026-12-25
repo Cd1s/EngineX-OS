@@ -7,6 +7,7 @@
 #   OFFLINE_LOGIN=own   Engine has our stand-in's sign-in, as engine-ui-guard puts it there at every start (what most units have)
 #   OFFLINE_LOGIN=out   that sign-in without its tokens, as Engine leaves it when it signs out
 #   OFFLINE_CABLE=later the cable is not plugged in yet; case `later` of the driver does it
+#   OFFLINE_STICK=<dir>  the unit's own stick: a rekordbox stick (tools/shadow-twin/rb_stick.py) imported by rb-bridge
 #   OFFLINE_STATE=idle  ConnMan's word for the network at the start (default ready: an address, but no internet)
 # The Wi-Fi also holds a WebDAV server with an address of its own, 192.168.77.2. The CDJ's stick is <work-dir>/cdj-stick (no-internet-driver.py --stick).
 net=${OFFLINE_NET:-cable}
@@ -56,6 +57,10 @@ case ${OFFLINE_LOGIN:-tidal} in
     out) printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\"}"\n}\n' > "$R/data/StreamingAccounts.json" ;;
     *) echo "OFFLINE_LOGIN=$OFFLINE_LOGIN: tidal, own, out or none" >&2; exit 2 ;;
 esac
+if [ -n "${OFFLINE_STICK:-}" ]; then # a rekordbox stick the unit has in its own port, imported as EngineX does (#579)
+    cp -a "$OFFLINE_STICK/." "$R/media/STICK/"
+    chroot "$R" /mnt/ex/enginex-suite rb-bridge --mount-path /media/STICK >> "$O/rb-bridge.log" 2>&1 || true
+fi
 in_peer "$W/cdj-peer" -ip 169.254.20.2 -root "$W/cdj-stick" 2> "$O/cdj.log" &
 sync_args+=(--embed-prolink=true --prolink-state-file /tmp/enginex-prolink.json)
 [ -z "${OFFLINE_EXTRA:-}" ] || . "$OFFLINE_EXTRA" # one's own change of the world, for a trial
