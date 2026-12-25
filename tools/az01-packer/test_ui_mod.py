@@ -33198,5 +33198,95 @@ for (const [val, want] of [['off', 'off'], ['echo', 'echo'], ['same', 'same'], [
         self.assertIn('root.scSlide("micFx2Amount", Math.round(value))', slider)
 
 
+
+class MicEchoBeatsTests(unittest.TestCase):
+    """#547: MIXER -> Microphone -> Echo Speed on PRIME 4 G2 and SYSTEM ONE offers parts of a beat of the lead deck after the official speeds."""
+
+    ITEM = "Skins/Embedded/Views/MixerMenu/Pages/MicrophonePage/Items/MixerMenuMicFxSpeed.qml"
+
+    def test_the_row_in_the_real_packs(self):
+        qrc = LAB / "5.4.0/qrc"
+        if not qrc.is_dir():
+            self.skipTest("requires the stock 5.4.0 QML")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "packs"
+            packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
+            page = (out / "en" / self.ITEM).read_text(encoding="utf-8")
+            self.assertIn(bp.MIC_ECHO_SPEEDS, page)
+            self.assertEqual(page.count("setMicFxSpeed("), 1)
+            self.assertIn("active: controller && effectName === controller.micFxEffectName", page)  # as official: only while Echo is chosen
+        for word in ("Echo Speed", "Slow", "Med", "Fast"):
+            row = bp.load_dict()[word]
+            self.assertTrue(len(row) == 3 and all(row.values()), word)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rules")
+    def test_one_choice_among_the_speeds_and_the_beats(self):
+        source = BUILD_PACKS.read_text(encoding="utf-8")
+        block = bp.MIC_ECHO_SPEEDS
+        rule = lambda name: re.search(r"^        (?:readonly property \w+ )?%s: (.+?)(?=^        \S)" % name, block + "        x", re.S | re.M).group(1).strip()
+        script = r"""
+const assert = require('node:assert/strict');
+const ElementsSettings = {ListEntryStyles: {Style: {Row: 'row', SpinBox: 'spin'}}};
+const parts = ["0.25", "0.5", "0.75", "1"];
+function row(has, beats, official, name = 'Echo', speeds = ['Slow', 'Med', 'Fast']) {
+    const calls = [], root = {scHasMicEchoBeats: has, scMicEchoBeats: beats, scMicEchoParts: parts, scCall: q => calls.push(q)};
+    const entry = {effectName: name, effectsWithSpeedIndex: 0, controller: {micFxAvailableSpeeds: () => speeds, micFxSpeeds: [official], setMicFxSpeed: (i, n) => calls.push([i, n])}};
+    const o = {root, entry, ElementsSettings, calls};
+    const run = (code, known) => new Function(...Object.keys(known), code)(...Object.values(known));
+    o.scSpeeds = run('return ' + %(speeds)s, o);
+    o.scBeats = run('return ' + %(beats)s, o);
+    o.values = run(%(values)s, o);
+    o.style = run('return ' + %(style)s, o);
+    o.lit = run('return ' + %(lit)s, o);
+    o.tap = run('return ' + %(tap)s, o);
+    return o;
+}
+// every other model, and with the hook's part switched off: the official row
+for (const speeds of [['Slow', 'Med', 'Fast'], ['a', 'b', 'c', 'd', 'e']]) {
+    const r = row(false, '0.5', speeds[1], 'Echo', speeds);
+    assert.deepEqual([r.values, r.lit, r.style], [speeds, speeds[1], speeds.length > 4 ? 'spin' : 'row']);
+    r.tap(2);
+    assert.deepEqual(r.calls, [[0, 2]]);
+}
+// an effect of another name keeps its own speeds
+assert.deepEqual(row(true, '0.5', 'Med', 'Delay').values, ['Slow', 'Med', 'Fast']);
+// the two models: buttons, the official speed lit until a part of a beat is chosen
+let r = row(true, 'off', 'Med');
+assert.deepEqual([r.values, r.lit, r.style], [['Slow', 'Med', 'Fast', '1/4', '1/2', '3/4', '1'], 'Med', 'row']);
+for (let i = 0; i < 4; i++) r.tap(3 + i);
+assert.deepEqual(r.calls, parts.map(p => 'micEchoBeats=' + p));
+r.calls.length = 0;
+r.tap(0);
+assert.deepEqual(r.calls, [[0, 0]], 'an official speed alone is Engine\'s own');
+parts.forEach((p, i) => assert.equal(row(true, p, 'Fast').lit, ['1/4', '1/2', '3/4', '1'][i]));
+// an official speed takes the beat back, first
+r = row(true, '1', 'Fast');
+r.tap(1);
+assert.deepEqual(r.calls, ['micEchoBeats=off', [0, 1]]);
+// what stream-sync reports, and what a tap sets at once
+for (const [v, want] of [[{}, 'off'], [{micEchoBeats: 'off'}, 'off'], [{micEchoBeats: '0.75'}, '0.75'], [{micEchoBeats: '1'}, '1'], [{micEchoBeats: '2'}, 'off']])
+    assert.equal(new Function('v', 'scMicEchoParts', 'let ' + %(applied)s + '; return scMicEchoBeats')(v, parts), want, JSON.stringify(v));
+for (const [val, want] of [['off', 'off'], ['0.25', '0.25'], ['x', 'off']])
+    assert.equal(new Function('key', 'val', 'scMicEchoParts', 'let scMicEchoBeats; ' + %(keyed)s + '; return scMicEchoBeats')('micEchoBeats', val, parts), want, val);
+// the lead deck's tempo is sent while a part of a beat is chosen, and for the SC LIVE's own echo as before
+const tr = (o) => new Function('scHasMicFx', 'scMicFx', 'scMic2Fx', 'scHasMicEchoBeats', 'scMicEchoBeats', 'root', 'return ' + %(tempo)s)(o.own, o.mic || 'off', o.mic2 || 'same', o.has, o.beats || 'off', {scTr: p => p});
+assert.equal(tr({has: true, beats: '0.5'}), '/Engine/Master/MasterTempo');
+assert.equal(tr({has: true}), null);
+assert.equal(tr({has: false, beats: '0.5'}), null);
+assert.equal(tr({own: true, mic: 'echo'}), '/Engine/Master/MasterTempo');
+assert.equal(tr({own: true, mic: 'reverb', beats: '0.5'}), null);
+// which models: the 64-bit ones, with Engine's own Mic FX there and the hook's part on
+const has = (az04, view, off) => new Function('scIsAZ04', 'scOff', 'PlanckGUI', 'return ' + %(has)s)(az04, n => off === n, {views: {micFx: view}});
+assert.deepEqual([has(true, {}), has(false, {}), has(true, null), has(true, {}, 'dsp-guards')], [true, false, false, false]);
+""" % {k: json.dumps(v) for k, v in {
+            "speeds": rule("scSpeeds"), "beats": rule("scBeats"), "values": rule("values").strip("{}"), "style": rule("style"), "lit": rule("currentValues"), "tap": rule("onValueSelected") + "}",
+            "applied": re.search(r'^\t\tscMicEchoBeats = .*$', source, re.M).group(0).strip(),
+            "keyed": re.search(r'else (if \(key === "micEchoBeats"\) .*)$', source, re.M).group(1),
+            "tempo": re.search(r"readonly property var scMicTempoTr: (.*)", source).group(1),
+            "has": re.search(r"readonly property bool scHasMicEchoBeats: (.*)", source).group(1)}.items()}
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

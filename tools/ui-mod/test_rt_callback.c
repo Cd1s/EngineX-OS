@@ -377,6 +377,43 @@ static void rt_mic_block(int frames) {
     mic_fx_process(NULL, rt_mic_io);
 }
 
+#if defined(__aarch64__)
+/* #547: the official microphone echo on the beat, with a stand-in for Engine's echo. The part of a beat, the tempo and the official speed change as it runs. */
+static struct rt_echo { uintptr_t class; char body[MEB_LIST + 64]; } rt_echo_inner;
+static struct { float beats; char name[MEB_LIST_ROW - 4]; } rt_echo_rows[3] = {{2, ""}, {1, ""}, {0.5f, ""}};
+static char rt_echo_list[0xf0] __attribute__((aligned(16))), rt_echo_self[0xe0] __attribute__((aligned(16)));
+static struct sc_meb_ring rt_echo_ring = {192100};
+static unsigned rt_echo_calls;
+static void rt_echo_engine(void *self, void *in, void *to, size_t frames) {
+    assert(self == rt_echo_self && in == pair && to == pair && frames);
+    rt_echo_calls++;
+}
+static void rt_mic_echo_block(int frames) {
+    static struct rt_echo *parts[1] = {&rt_echo_inner};
+    static unsigned blocks;
+    struct sc_meb_delay *d = (struct sc_meb_delay *)((char *)&rt_echo_inner + MEB_DELAY);
+    if (!blocks) {
+        *(void **)(rt_echo_self + MEB_PARTS) = parts;
+        *(void **)(rt_echo_self + MEB_PARTS + 8) = parts + 1;
+        *(const void **)(rt_echo_list + MEB_LIST_ROWS) = rt_echo_rows;
+        *(const void **)(rt_echo_list + MEB_LIST_ROWS + 8) = rt_echo_rows + 3;
+        *(void **)((char *)&rt_echo_inner + MEB_LIST) = rt_echo_list;
+        *(uintptr_t *)rt_echo_list = mic_echo_list_class = 2;
+        rt_echo_inner.class = mic_echo_inner_class = 1;
+        *d = (struct sc_meb_delay){.ring = &rt_echo_ring, .rate = 44100, .bpm = 120, .beats = 1};
+        mic_echo_on = mic_echo_off = rt_echo_engine;
+    }
+    const float beats = blocks % 7 == 6 ? 0 : 0.25f * (float)(1 + blocks % 4), bpm = 90 + (float)(blocks % 60);
+    __atomic_store_n((uint64_t *)(rt_echo_list + MEB_LIST_AT), blocks % 3, __ATOMIC_RELEASE);
+    memcpy(&meb_beats_bits, &beats, sizeof beats);
+    memcpy(&meb_bpm_bits, &bpm, sizeof bpm);
+    const unsigned before = rt_echo_calls;
+    (blocks & 1 ? hook_mic_echo_on : hook_mic_echo_off)(rt_echo_self, pair, pair, (size_t)frames);
+    assert(rt_echo_calls == before + 1 && d->beats == (beats > 0 ? beats : rt_echo_rows[blocks % 3].beats) && d->bpm == (beats > 0 ? bpm : 120));
+    blocks++;
+}
+#endif
+
 static uint32_t rt_one_read(double at, void *self, uint32_t channels, float *o) {
     (void)self; (void)channels;
     o[0] = o[1] = 0.1f * wave[(uint32_t)at & (WAVE - 1)];
@@ -688,6 +725,9 @@ static void audio_block(int channels, int frames) {
     rt_copy_max = 0;
     in_audio = 1;
     rt_mic_block(frames);
+#if defined(__aarch64__)
+    rt_mic_echo_block(frames);
+#endif
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);

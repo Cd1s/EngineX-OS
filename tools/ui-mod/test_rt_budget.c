@@ -49,6 +49,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "master_limiter.h"
 #include "output_eq.h"
 #include "mic_fx.h"
+#include "mic_echo_beat.h"
 #include "stem_fx.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
@@ -177,6 +178,30 @@ static unsigned song_blocks(void)
         missed += misses;
     }
     return missed;
+}
+
+/* #547: the numbers of the official microphone echo, with another part of a beat, another tempo and back to the official speed in turn, so that every
+ * block writes them. A thousandth of the block is all they may take. */
+static unsigned mic_echo_blocks(void)
+{
+    static const float parts[] = {0.25f, 0.5f, 0.75f, 1.0f, 0.0f};
+    static struct sc_meb_ring ring = {192100};
+    static struct sc_meb_delay delay = {.ring = &ring, .rate = 44100.0f, .bpm = 120.0f, .beats = 1.0f};
+    const uint64_t budget = (uint64_t)225 * 1000000u / 96000u;
+    uint64_t least = UINT64_MAX;
+    for (unsigned pass = 0; pass < 64u; ++pass) {
+        struct sc_meb state = {0};
+        uint64_t start = now_ns();
+        for (unsigned block = 0; block < BLOCKS; ++block) {
+            sc_meb_block(&state, &delay, parts[block % 5u], 90.0f + (float)(block % 84u), 2.0f);
+            observed = (float)delay.want;
+        }
+        uint64_t elapsed = (now_ns() - start) / BLOCKS;
+        if (elapsed < least) least = elapsed;
+    }
+    assert(delay.want > 0 && (uint64_t)delay.want < ring.room);
+    report("mic-echo-beat", 225, 0, budget, least, least > budget);
+    return least > budget;
 }
 
 /* #544: the end of the time stretcher of four decks with key lock in the same block. Each has 512 samples of its song at a time, so this comes once in
@@ -359,6 +384,7 @@ int main(void)
     }
     failures += song_blocks();
     failures += keylock_blocks();
+    failures += mic_echo_blocks();
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {
