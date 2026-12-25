@@ -295,6 +295,10 @@ func TestConsoleAutoMix_578(t *testing.T) {
 			t.Errorf("%s is not there in four languages", key)
 		}
 	}
+	// A hidden row that is nobody's kid is named under "This unit does not have": the three below the first one are not missing, they only stand under it.
+	if !strings.Contains(string(page), `['sync','bars','back'].includes(r.dataset.automix))r.classList.add('kid')`) || strings.Count(string(page), "data-automix=\"") != 4 {
+		t.Error("a row of Auto Mix would be named as missing")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -303,15 +307,15 @@ func TestConsoleAutoMix_578(t *testing.T) {
 	if block == nil {
 		t.Fatal("no block for it in the page")
 	}
-	script := `const v=JSON.parse(process.argv[1]),off=JSON.parse(process.argv[2]),set={},rows=['main','sync','bars','back','mod'].map(k=>({dataset:{automix:k},hidden:false}));
-const document={querySelectorAll:s=>s==='[data-automix]'?rows:[]},setVal=(k,x)=>set[k]=x;
+	script := `const v=JSON.parse(process.argv[1]),off=JSON.parse(process.argv[2]),set={},rows=['main','sync','bars','back'].map(k=>({dataset:{automix:k},hidden:false}));
+const sub={dataset:{}},box={},t=k=>k,$=()=>box,document={querySelectorAll:s=>s==='[data-automix]'?rows:[],querySelector:s=>s==='[data-automix=main] .sub'?sub:null},setVal=(k,x)=>set[k]=x;
 ` + string(block) + `
-process.stdout.write(rows.filter(r=>!r.hidden).map(r=>r.dataset.automix).join(' ')+' | '+JSON.stringify(set))`
+process.stdout.write(rows.filter(r=>!r.hidden).map(r=>r.dataset.automix).join(' ')+' | '+JSON.stringify(set)+(sub.textContent==='autoMixMod'&&box.disabled?' the Mod is on':''))`
 	for _, c := range []struct{ v, off, want string }{
 		{`{"autoMix":false,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"}`},
 		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"8","autoMixReturn":false}`, `[]`, `main sync bars back | {"autoMix":"1","autoMixSync":"1","autoMixBars":"8","autoMixReturn":"0"}`},
 		{`{"autoMix":true,"autoMixSync":false,"autoMixBars":"2","autoMixReturn":true}`, `[]`, `main sync bars | {"autoMix":"1","autoMixSync":"0","autoMixBars":"2","autoMixReturn":"1"}`},
-		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true,"autoMixMod":true}`, `[]`, `mod | {"autoMix":"1","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"}`},
+		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true,"autoMixMod":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"} the Mod is on`},
 		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `["stems"]`, ` | {"autoMix":"1","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"}`},
 	} {
 		if out, err := exec.Command(node, "-e", script, c.v, c.off).CombinedOutput(); err != nil || string(out) != c.want {
