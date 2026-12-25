@@ -19,6 +19,7 @@
 # ENGINEX_STEMSD=/path).
 # Python packages go into ~/.enginex-stems/venv.
 set -eu
+export PIP_DISABLE_PIP_VERSION_CHECK=1
 here=$(cd "$(dirname "$0")" && pwd)
 home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
@@ -193,8 +194,12 @@ is_apple_silicon=0
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
   is_apple_silicon=1
 fi
+first_start() {
+  [ -n "${told:-}" ] || echo "EngineX OS: this is the first start: the Stems model and what it needs are fetched now. That can take several minutes." >&2
+  told=1
+}
 prepare_mlx() {
-  "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || "$py" -m pip install -q demucs-mlx || return 1
+  "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || { first_start; "$py" -m pip install -q demucs-mlx; } || return 1
   "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
 }
 # Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
@@ -202,6 +207,7 @@ prepare_mlx() {
 # not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
 install_torch() {
   ! "$py" -c 'import demucs, torch, julius' 2>/dev/null || return 0
+  first_start
   "$py" -m pip install -q --only-binary sphn,lameenc demucs 2>/dev/null || {
     "$py" -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm &&
       "$py" -m pip install -q --no-deps demucs || return 1

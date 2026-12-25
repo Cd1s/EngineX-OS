@@ -93,7 +93,13 @@ def drives():
 
 
 def drive_name(drive):
-    return os.path.basename(os.path.normpath(drive)) or drive
+    name = os.path.basename(os.path.normpath(drive))
+    if not name and os.name == 'nt':  # the path of a whole drive has no name in it, only a letter
+        import ctypes
+        letter, label = os.path.splitdrive(drive)[0], ctypes.create_unicode_buffer(261)
+        if letter and ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(letter + '\\'), label, 261, None, None, None, None, 0) and label.value:
+            return '%s (%s)' % (label.value, letter)
+    return name or drive
 
 
 class Song:

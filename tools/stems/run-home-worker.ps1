@@ -30,6 +30,7 @@ param(
     [string]$Join = '',
     [switch]$List
 )
+$env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
 $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
@@ -103,6 +104,7 @@ function Add-Basics {
 function Add-Demucs {
     & $py -c 'import demucs, torch, julius' 2>$null
     if (-not $LASTEXITCODE) { return $true }
+    Write-Host 'EngineX OS: this is the first start: the Stems model and what it needs are fetched now. That can take several minutes.'
     # pip's default Windows torch is CPU-only; an NVIDIA card wants the CUDA build.
     foreach ($index in $torchIndexes) {
         & $py -m pip install -q torch torchaudio --index-url "https://download.pytorch.org/whl/$index" 2>$null | Out-Host

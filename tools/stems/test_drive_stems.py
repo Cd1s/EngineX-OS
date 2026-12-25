@@ -172,6 +172,12 @@ class LibraryTests(Drive):
             with self.assertRaisesRegex(d.Stop, 'rekordbox drive has no Engine library yet'):
                 d.run(other, True, maker=PlainMaker())
 
+    def test_the_name_a_dj_knows_the_drive_by(self):
+        self.assertEqual(d.drive_name(str(self.root)), 'STICK')
+        if os.name == 'nt':  # it was "S:\\" in the question, for a stick with a name
+            letter = os.environ['SystemDrive']
+            self.assertRegex(d.drive_name(letter + '\\'), r'^(.+ \(%s\)|%s\\)$' % (letter, letter))
+
     def test_two_songs_under_one_name_are_left_out(self):
         self.song(1, origin=(DESK, 5))
         self.song(2, origin=(DESK, 5))
