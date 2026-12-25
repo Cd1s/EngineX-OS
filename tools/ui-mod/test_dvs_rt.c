@@ -99,13 +99,16 @@ static void test_board_matrix(void) {
             assert(dvs_rt_capture_pair_for_board("JC11", o) != dvs_rt_capture_pair_for_board("JC11", d) ||
                    dvs_rt_capture_pair_for_board("JC11", d) == DVS_RT_PAIR_INVALID);
     }
-    assert(dvs_rt_capture_pair_for_board("JP21", 1) == 0u && dvs_rt_capture_pair_for_board("JP21", 2) == DVS_RT_PAIR_INVALID);
+    /* SC LIVE 4: AUX (upper halves) is Deck 1's, MIC 1 and MIC 2 (lower halves) are Deck 2's. */
+    assert(dvs_rt_capture_pair_for_board("JP21", 1) == 0u && dvs_rt_capture_pair_for_board("JP21", 2) == 1u);
+    assert(dvs_rt_capture_pair_for_board("JP21", 3) == DVS_RT_PAIR_INVALID && dvs_rt_capture_pair_for_board("JP21", 4) == DVS_RT_PAIR_INVALID);
     /* SYSTEM ONE: AUX (channels 3/4) is Deck 1's, MIC 1 and MIC 2 (channels 1/2) are Deck 2's, and channels 5/6 nobody's: its platters. */
     assert(dvs_rt_capture_pair_for_board("RMZ2", 1) == 1u && dvs_rt_capture_pair_for_board("RMZ2", 2) == 0u);
     assert(dvs_rt_capture_pair_for_board("RMZ2", 3) == DVS_RT_PAIR_INVALID && dvs_rt_capture_pair_for_board("RMZ2", 4) == DVS_RT_PAIR_INVALID);
-    const char *no_mics[] = {"JC11", "JC11S", "JP24", "JP21", "JP07", "JC16", ""};
+    const char *no_mics[] = {"JC11", "JC11S", "JP24", "JP20", "JP07", "JC16", ""};
     for (size_t i = 0; i < sizeof no_mics / sizeof *no_mics; i++) assert(dvs_rt_mic_pair(no_mics[i]) == DVS_RT_PAIR_INVALID && dvs_rt_sound_channels(no_mics[i]) == 0u);
     assert(dvs_rt_mic_pair("RMZ2") == 0u && dvs_rt_sound_channels("RMZ2") == 4u);
+    assert(dvs_rt_mic_pair("JP21") == 1u && dvs_rt_sound_channels("JP21") == 0u && dvs_rt_mic_pair(NULL) == DVS_RT_PAIR_INVALID);
     assert(dvs_rt_pairs_in(DVS_BOARD_PACKED_AUX_MIC, 2u) == 2u && dvs_rt_pairs_in(DVS_BOARD_STEREO, 6u) == 3u && dvs_rt_pairs_in(DVS_BOARD_STEREO, 8u) == 4u);
     /* PRIME 4 G2: CH3 is Deck 3's, CH4 Deck 4's, and Deck 1 and Deck 2 may use them; never the microphones on pair 1. */
     assert(dvs_rt_capture_pair_for_board("JP24", 3) == 1u && dvs_rt_capture_pair_for_board("JP24", 4) == 2u);

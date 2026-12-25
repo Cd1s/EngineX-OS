@@ -658,8 +658,12 @@ static void test_cursor_unit(void) {
 }
 
 /* SYSTEM ONE: AUX (channels 3/4) is Deck 1's turntable, MIC 1 and MIC 2 (channels 1/2) are Deck 2's, and Engine plays both itself. A record turns on both all
- * the time, so whatever is not silent is heard by everybody in the room. Channels 5/6 are the platters' words. */
+ * the time, so whatever is not silent is heard by everybody in the room. Channels 5/6 are the platters' words.
+ * SC LIVE 4: the same with two words a frame, AUX in the upper halves (pair 1), the microphones in the lower ones (pair 2). */
 enum { ONE = 6 };
+static int live4;                   /* which of the two */
+static unsigned one_mics, one_aux = 1u; /* their pairs, from 0 */
+static uint32_t one_words[256 * 2]; /* what SC LIVE 4 captures */
 static uint64_t one_clock(void) { return fake_ms; }
 static double one_at[2];
 static int32_t one_block[256 * ONE];
@@ -672,6 +676,17 @@ static void one_play(double aux, double mics, int voice) { /* speeds; voice: som
         one_block[i * ONE + 3] = (int32_t)(2.6e8 * __builtin_cos(a) * (aux != 0.0));
         one_block[i * ONE + 4] = (int32_t)(0xA0000000u | i << 8); one_block[i * ONE + 5] = (int32_t)(0x30000000u | i << 8);
         one_at[0] += (voice ? 1.0 : mics) / 44100.0; one_at[1] += aux / 44100.0;
+    }
+    if (live4) { /* as its panel chip does it, and back again */
+        for (unsigned i = 0; i < 256; i++)
+            for (unsigned c = 0; c < 2u; c++) one_words[i * 2u + c] = ((uint32_t)one_block[i * ONE + 2u + c] & 0xffff0000u) | (uint32_t)one_block[i * ONE + c] >> 16;
+        (void)dvs_rt_capture_tap_and_mute(&dvs_ring, one_words, 256, DVS_ALSA_FMT_S32_LE, 2u, 8u, 44100u);
+        for (unsigned i = 0; i < 256; i++)
+            for (unsigned c = 0; c < 2u; c++) {
+                one_block[i * ONE + 2u + c] = (int32_t)(one_words[i * 2u + c] & 0xffff0000u);
+                one_block[i * ONE + c] = (int32_t)(one_words[i * 2u + c] << 16);
+            }
+        return;
     }
     (void)dvs_rt_capture_tap_and_mute(&dvs_ring, one_block, 256, DVS_ALSA_FMT_S32_LE, ONE, ONE * 4u, 44100u);
     for (unsigned i = 0; i < 256; i++) assert(one_block[i * ONE + 4] == (int32_t)(0xA0000000u | i << 8) && one_block[i * ONE + 5] == (int32_t)(0x30000000u | i << 8));
@@ -702,17 +717,21 @@ static void one_turn(uint32_t records) {
 }
 static void one_decks(uint32_t on) {
     for (unsigned d = 0; d < 4u; d++) dvs_requested_modes[d] = on >> d & 1u ? 1 : 0;
-    dvs_refresh_deck_bindings("RMZ2", 3u);
+    dvs_refresh_deck_bindings(live4 ? "JP21" : "RMZ2", live4 ? 2u : 3u);
 }
 static void one_run(int blocks, double aux, double mics, int voice, uint32_t allowed) { /* allowed: what may be heard in every one of these blocks */
     for (int i = 0; i < blocks; i++) {
         one_play(aux, mics, voice);
         assert((one_heard() & ~allowed) == 0u);
-        one_turn((aux != 0.0 ? 2u : 0u) | (mics != 0.0 && !voice ? 1u : 0u));
+        one_turn((aux != 0.0 ? 1u << one_aux : 0u) | (mics != 0.0 && !voice ? 1u << one_mics : 0u));
     }
 }
 
-static void test_system_one(void) {
+static void test_system_one(int sc_live4) {
+    live4 = sc_live4;
+    one_mics = live4 ? 1u : 0u;
+    one_aux = live4 ? 0u : 1u;
+    __atomic_store_n(&dvs_ring.packed_aux_mic, live4, __ATOMIC_RELEASE);
     dvs_clock = one_clock;
     one_decks(0u); drain(); dvs_inputs_forget(&inputs);
     assert(!(dvs_ring.hush & ~3u)); /* whatever was before: the platters' words are never silenced */
@@ -722,19 +741,19 @@ static void test_system_one(void) {
 
     /* Two records at once, each deck on its own one, and neither is heard from the first block on. */
     one_decks(3u);
-    assert(dvs_ring.active_mask == 3u && dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 1) == 0u);
+    assert(dvs_ring.active_mask == 3u && dvs_rt_deck_pair(&dvs_ring, 0) == one_aux && dvs_rt_deck_pair(&dvs_ring, 1) == one_mics);
     one_run(400, 1.0, 1.0, 0, 0u);
     assert(dvs_ring.carrier[0] == 1000 && dvs_ring.carrier[1] == 1000);
     one_run(200, 1.0, 0.0, 0, 0u); one_run(200, 0.0, 1.0, 0, 0u); /* one stands, the other turns: nobody changes places */
-    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u && dvs_rt_deck_pair(&dvs_ring, 1) == 0u);
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == one_aux && dvs_rt_deck_pair(&dvs_ring, 1) == one_mics);
 
     /* Deck 1 alone: the microphones are microphones, also when both of them hear one steady note like a record's. */
     one_decks(0u); one_run(400, 0.0, 0.0, 0, 3u);
     assert(!dvs_ring.hush);
     one_decks(1u);
-    one_run(400, 1.0, 1.0, 0, 1u); one_play(1.0, 1.0, 1); assert(one_heard() == 1u); one_turn(2u);
-    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u);
-    one_run(400, 0.0, 1.0, 0, 1u); assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u); /* and its record has stopped */
+    one_run(400, 1.0, 1.0, 0, 1u); one_play(1.0, 1.0, 1); assert(one_heard() == 1u); one_turn(1u << one_aux);
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == one_aux);
+    one_run(400, 0.0, 1.0, 0, 1u); assert(dvs_rt_deck_pair(&dvs_ring, 0) == one_aux); /* and its record has stopped */
 
     /* DVS off while the records turn: they stay unheard; they stop, and a second later somebody can speak. */
     one_decks(3u); one_run(200, 1.0, 1.0, 0, 0u);
@@ -751,12 +770,13 @@ static void test_system_one(void) {
         one_run(1000, 0.0, 0.0, 1, 0u);
         const double a = aux ? 1.0 : 0.0, m = aux ? 0.0 : 1.0;
         one_run(170, a, m, 0, 0u);
-        assert(dvs_rt_deck_pair(&dvs_ring, 1) == (unsigned)aux && dvs_deck2_on == (unsigned)aux + 1u);
+        const unsigned on = aux ? one_aux : one_mics;
+        assert(dvs_rt_deck_pair(&dvs_ring, 1) == on && dvs_deck2_on == on + 1u);
         one_run(200, a, m, 0, 0u); assert(dvs_ring.hush == 0u && dvs_ring.carrier[1] == 1000);
-        dvs_refresh_deck_bindings("RMZ2", 3u); /* some other setting is changed */
+        one_decks(2u); /* some other setting is changed */
         if (aux) { one_run(4000, 0.0, 0.0, 1, 1u); one_play(1.0, 1.0, 0); assert(one_heard() == 1u); one_turn(3u); }
         else { one_run(4000, 0.0, 0.0, 0, 0u); one_play(1.0, 1.0, 0); assert(one_heard() == 2u); one_turn(3u); }
-        assert(dvs_rt_deck_pair(&dvs_ring, 1) == (unsigned)aux);
+        assert(dvs_rt_deck_pair(&dvs_ring, 1) == on);
         one_decks(0u); one_run(500, 0.0, 0.0, 0, 3u);
     }
 
@@ -799,6 +819,7 @@ static void *race_settings(void *arg) {
 }
 static void test_system_one_race(void) {
     pthread_t w, set;
+    race_over = 0;
     one_decks(3u);
     assert(!pthread_create(&w, NULL, race_worker, NULL) && !pthread_create(&set, NULL, race_settings, NULL));
     int32_t block[32 * ONE];
@@ -806,8 +827,8 @@ static void test_system_one_race(void) {
     unsigned long blocks = 0;
     while (mono_ms_now() < end) {
         for (unsigned i = 0; i < 32 * ONE; i++) block[i] = 0x12345678;
-        (void)dvs_rt_capture_tap_and_mute(&dvs_ring, block, 32, DVS_ALSA_FMT_S32_LE, ONE, ONE * 4u, 44100u);
-        for (unsigned i = 0; i < 32 * ONE; i++) assert(block[i] == (i % ONE < 4u ? 0 : 0x12345678));
+        (void)dvs_rt_capture_tap_and_mute(&dvs_ring, block, 32, DVS_ALSA_FMT_S32_LE, live4 ? 2u : ONE, live4 ? 8u : ONE * 4u, 44100u);
+        for (unsigned i = 0; i < 32 * (live4 ? 2u : ONE); i++) assert(block[i] == (live4 || i % ONE < 4u ? 0 : 0x12345678));
         blocks++;
     }
     __atomic_store_n(&race_over, 1, __ATOMIC_RELEASE);
@@ -830,8 +851,12 @@ int main(void) {
     test_scratch_buffer(dir);
     test_key_lock(dir);
     test_mmap_single_tap(dir);
-    test_system_one();
-    test_system_one_race();
+    for (int k = 0; k < 2; k++) {
+        test_system_one(k);
+        test_system_one_race();
+        one_decks(0u);
+        __atomic_store_n(&dvs_ring.hush, 0u, __ATOMIC_RELEASE);
+    }
     char cmd[400];
     snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", dir);
     assert(system(cmd) == 0);

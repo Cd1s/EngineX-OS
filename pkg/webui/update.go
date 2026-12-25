@@ -568,18 +568,16 @@ var dvsBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": 
 
 // dvsMicBoards take Deck 2's turntable on their two microphone inputs, MIC 1 left and MIC 2 right (dvs_rt_mic_pair): both are silent
 // for as long as Deck 2 has DVS on.
-var dvsMicBoards = map[string]bool{"SYSTEMONE": true}
+var dvsMicBoards = map[string]bool{"SYSTEMONE": true, "SCLIVE4": true}
 
 // dvsDecks is how many decks, from Deck 1 on, a turntable can play on a board: SC LIVE 4 and SYSTEM ONE have one line input for it
-// (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board).
+// (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); Deck 2's goes to their microphones.
 func dvsDecks(board string) int {
 	switch {
 	case !dvsBoards[board]:
 		return 0
 	case dvsMicBoards[board]:
 		return 2
-	case board == "SCLIVE4":
-		return 1
 	}
 	return 4
 }

@@ -800,6 +800,17 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
+    { /* SC LIVE 4 with two turntables: four channels in two words, both decks read, all of it silent for Engine */
+        static struct dvs_rt_ring both;
+        both.slots = dvs_ring.slots;
+        both.packed_aux_mic = 1;
+        both.active_mask = both.hush = 3u;
+        both.tail = both.head;
+        static int32_t words[MAX_FRAMES * 2];
+        for (int i = 0; i < frames * 2; i++) words[i] = (int32_t)((uint32_t)rt_dvs_tone[(rt_dvs_at + (unsigned)i / 2u) % 48u][i & 1] & 0xffff0000u) | ((rt_dvs_tone[(rt_dvs_at + (unsigned)i / 2u) % 48u][i & 1] >> 16) & 0xffff);
+        assert(dvs_rt_capture_tap_and_mute(&both, words, (uint32_t)frames, DVS_ALSA_FMT_S32_LE, 2u, 8u, 44100u) == 1);
+        for (int i = 0; i < frames * 2; i++) assert(words[i] == 0);
+    }
     /* This is a second input: tapped as well, it would come in between the record's tone. In the four-deck layout the decks hear their record alone, and all four
      * keep the key, with their Stems. */
     const uint32_t records = dvs_ring.active_mask;

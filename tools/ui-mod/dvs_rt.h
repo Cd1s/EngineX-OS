@@ -8,9 +8,11 @@
  *
  * Per-model stock ALSA capture layout:
  *  - Standalone players (JP07, JP08, JP13, JP14): no audio input -> DVS_BOARD_NONE.
- *  - JP21 (SC LIVE 4): hw:0 capture is 2ch S32_LE @ 48 kHz carrying packed
+ *  - JP21 (SC LIVE 4): hw:0 capture is 2ch S32_LE @ 44.1 kHz carrying packed
  *    upper-16b AUX L/R and lower-16b MIC1/MIC2. The upper halves are pair 1 and the lower ones pair 2; each is muted
- *    without a bit of the other changing.
+ *    without a bit of the other changing. The chip behind its front panel takes four converter channels from two wires and
+ *    puts them together so for every sample, whatever the switch MIC 2 / AUX on the back says: that is a message to Engine
+ *    (note 42), which then plays one of the two. AUX is Deck 1's turntable, MIC 1 (left) and MIC 2 (right) are Deck 2's.
  *  - PRIME 4 / PRIME 4+ (JC11 / JC11S): the internal "PRIME 4 Audio" PCM is
  *    eight-channel S32_LE. Which stereo pair a deck reads is decided off the audio
  *    thread (dvs_pairs_choose) and published in ring->pair.
@@ -136,10 +138,11 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
     return deck >= 1u && deck <= 4u ? deck - 1u : 0u;
 }
 
-/* The pair that is MIC 1 (left) and MIC 2 (right) and takes a second turntable, Deck 2's. SYSTEM ONE: both microphones have converters of
- * their own, sampled in one frame with AUX, and nothing between those and Engine changes them. */
+/* The pair that is MIC 1 (left) and MIC 2 (right) and takes a second turntable, Deck 2's. SYSTEM ONE and SC LIVE 4: both microphones have
+ * converters of their own, sampled in one frame with AUX, and nothing between those and Engine changes them. */
 static inline unsigned dvs_rt_mic_pair(const char *board_code) {
-    return board_code && dvs_rt_ascii_eq_ci(board_code, "RMZ2") ? 0u : DVS_RT_PAIR_INVALID;
+    if (dvs_rt_ascii_eq_ci(board_code, "RMZ2")) return 0u;
+    return dvs_rt_ascii_eq_ci(board_code, "JP21") ? 1u : DVS_RT_PAIR_INVALID;
 }
 
 /* How many of the captured channels are sound (dvs_rt_ring.sounds). */

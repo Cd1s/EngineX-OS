@@ -249,7 +249,7 @@ static void blocks(const int16_t *pcm, const double *pos, double *moved) {
     q.w = w;
     sum = dvs_motion_take(&q, out, 256, 1.0f, SR, SR);
     CHECK(fabs(sum - 25.6) < 0.5 && q.w - q.r <= 1u, "taking over plays old movement: %.1f, %u left", sum, q.w - q.r);
-    /* SC LIVE 4 captures at 48 kHz: a deck rendering at 44.1 kHz still turns with the record, and at 96 kHz too */
+    /* An input at 48 kHz: a deck rendering at 44.1 kHz still turns with the record, and at 96 kHz too */
     static const unsigned decks[] = {44100u, 48000u, 96000u};
     for (int k = 0; k < 3; k++) {
         double at = 0.0, due = 0.0;
@@ -344,7 +344,13 @@ static void pairs(void) {
     assert(home[0] == 1u && home[1] == 0u && home[2] == none && home[3] == none && order[0] == none);
     for (uint32_t asked = 0u; asked < 16u; asked++) /* only Deck 2 by itself looks, and only at sound inputs */
         assert(dvs_rt_deck2_looks("RMZ2", asked, 3u, order) == (asked == 2u) && (asked != 2u || (order[0] == 0u && order[1] == 1u && order[2] == none)) &&
-               !dvs_rt_deck2_looks("JP24", asked, 3u, order) && !dvs_rt_deck2_looks("JP21", asked, 2u, order) && !dvs_rt_deck2_looks("JC11", asked, 4u, order));
+               !dvs_rt_deck2_looks("JP24", asked, 3u, order) && !dvs_rt_deck2_looks("JC11", asked, 4u, order));
+    /* SC LIVE 4 the same, with AUX as pair 1 and the microphones as pair 2. */
+    dvs_rt_pairs_for_board("JP21", 2u, home, order);
+    assert(home[0] == 0u && home[1] == 1u && home[2] == none && home[3] == none && order[0] == none);
+    for (uint32_t asked = 0u; asked < 16u; asked++)
+        assert(dvs_rt_deck2_looks("JP21", asked, 2u, order) == (asked == 2u) && (asked != 2u || (order[0] == 1u && order[1] == 0u && order[2] == none)));
+    assert(!dvs_rt_deck2_looks("JP21", 2u, 1u, order));
     assert(!dvs_rt_deck2_looks("RMZ2", 2u, 1u, order));
     dvs_rt_pairs_for_board("RMZ2", 3u, home, order);
     assert(dvs_pairs_choose(home, order, 1u, 0u, 0u, 1, pair) == 1 && pair[0] == 2u);

@@ -31164,12 +31164,12 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
         listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
         self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
-        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one, and Deck 2 as well where the two
-        # microphone inputs take its turntable. The hook has the same list.
-        self.assertIn('readonly property int scDvsDecks: !scHasDvs ? 0 : scDvsMics ? 2 : scBoard === "JP21" ? 1 : 4\n', src)
+        # A row only for a deck that has an input: all four on the PRIME 4s; Deck 1 (AUX) and Deck 2 where the two microphone inputs take its turntable.
+        # The hook has the same list.
+        self.assertIn('readonly property int scDvsDecks: !scHasDvs ? 0 : scDvsMics ? 2 : 4\n', src)
         mics = json.loads(re.search(r'property bool scDvsMics: (\[[^\]]*\])\.indexOf\(scBoard\) >= 0\n', src)[1])
         body = re.search(r'dvs_rt_mic_pair\(const char \*board_code\) \{\n(.*?)\n\}', hook, re.S)[1]
-        self.assertEqual(mics, re.findall(r'"([A-Z0-9]+)"', body))
+        self.assertEqual((mics, mics), (re.findall(r'"([A-Z0-9]+)"', body), ["RMZ2", "JP21"]))
         # Whoever turns the row on is told what it costs, before and after, in every language.
         said = re.search(r'objectName: "EngineX_DvsMics"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
         self.assertEqual(said[1], "root.scDvsDecks >= 2 && root.scDvsMics")
