@@ -498,26 +498,25 @@ cm_back() { # the first `pre` after it, whatever ended it
     ! command -v az01-usbmux-switch >/dev/null 2>&1 || az01-usbmux-switch internal >/dev/null 2>&1 || :
     cm_say 'over, the DJ software starts'
 }
-# The mount points of drives: what lies in /media, but not the unit's own memory, and wherever else a USB or SATA disk is mounted
-# (edisksd-hook's view of an HFS+ drive has the drive itself mounted elsewhere).
+# The mount points of drives: what lies in /media, but not the unit's own memory, and the HFS+ drives behind edisksd-hook's views.
 cm_drives() {
-    awk -v m="${ENGINEX_BOOT_MEDIA_ROOT:-/media}/" '
+    awk -v m="${ENGINEX_BOOT_MEDIA_ROOT:-/media}/" -v h="${ENGINEX_HFS_VIEWS:-/run/enginex-hfs-views}/" '
         index($2 "/", m "az01-internal/") == 1 { next }
-        index($2, m) == 1 || $1 ~ "^/dev/sd[a-z]" { print $2 }' "${ENGINEX_PROC_MOUNTS:-/proc/self/mounts}" 2>/dev/null
+        index($2, m) == 1 || index($2, h) == 1 { print $2 }' "${ENGINEX_PROC_MOUNTS:-/proc/self/mounts}" 2>/dev/null
 }
 # Drives come off before the USB ports change sides, the way Engine takes them off: the drive service is asked, which ends what works on
 # them and flushes them. On a first-generation unit nothing is mounted yet (Engine asks for the mounts); on a second-generation unit the
 # official Engine that starts first may have. Nothing is left mounted, or there is no Computer Mode.
 cm_drives_off() {
     [ -n "$(cm_drives)" ] || return 0
-    cm_end=$(($(uptime_seconds) + 40)) cm_paths=
+    cm_end=$(($(uptime_seconds) + 20)) cm_paths=
     while :; do
         [ -n "$cm_paths" ] || cm_paths=$(busctl --system --timeout=5 --list tree "$cm_drive_service" 2>/dev/null)
         for cm_block in "$watch_sys"/class/block/sd* "$watch_sys"/class/block/mmcblk*p*; do
             cm_block=${cm_block##*/}
             for cm_path in $cm_paths; do
                 [ "${cm_path##*/}" = "$cm_block" ] || continue
-                busctl --system --timeout=20 call "$cm_drive_service" "$cm_path" "$cm_drive_service.Filesystem" Unmount 'a{sv}' 0 >/dev/null 2>&1 || :
+                busctl --system --timeout=14 call "$cm_drive_service" "$cm_path" "$cm_drive_service.Filesystem" Unmount 'a{sv}' 0 >/dev/null 2>&1 || :
             done
         done
         [ -n "$(cm_drives)" ] || { cm_say 'the drives are taken off'; return 0; }
@@ -548,6 +547,21 @@ cm_panel() {
     done
     return 1
 }
+# cm_close <amidi> <tenths of a second it may still take>: then it is ended. A control panel that hangs must not hold the start.
+cm_close() {
+    cm_ticks=$2
+    for cm_signal in TERM KILL; do
+        while [ "$cm_ticks" -gt 0 ] && kill -0 "$1" 2>/dev/null; do sleep .1; cm_ticks=$((cm_ticks - 1)); done
+        kill -0 "$1" 2>/dev/null || return 0
+        kill -"$cm_signal" "$1" 2>/dev/null || :
+        cm_ticks=10
+    done
+}
+cm_tell() { # <what the panel is told>
+    [ -n "$1" ] || return 0
+    amidi -p "$cm_port" -S "$1" >/dev/null 2>&1 < /dev/null &
+    cm_close $! 20
+}
 # button: VIEW is pressed while the unit starts. The panels say that a button goes down or up, never that one is held already (their own
 # programs; the "power-on button state" Engine asks for knows only the factory's combination), so a press or a release counts. The panel is
 # listened to for three seconds, and its port is closed again before Engine or planck-remote-screen opens it. Everything it said is logged.
@@ -562,8 +576,7 @@ cm_button() {
         ! grep -q "^[89]$cm_view" "$cm_heard" 2>/dev/null || { cm_hit=1; break; }
         sleep .1
     done
-    kill "$cm_amidi" 2>/dev/null || :
-    wait "$cm_amidi" 2>/dev/null || :
+    cm_close "$cm_amidi" 0
     cm_said=$(grep '^[89]' "$cm_heard" 2>/dev/null | head -n 24 | tr '\n' ',')
     cm_say "VIEW $([ -n "$cm_hit" ] || printf 'not ')pressed (9$cm_view); buttons the control panel spoke of: ${cm_said:-none}"
     [ -n "$cm_hit" ]
@@ -575,8 +588,8 @@ cm_enter() { # `launch` in place of Engine
     # The panel hears what it hears before every Computer Mode.
     cm_board_read
     if cm_panel; then
-        [ -z "$cm_hello" ] || amidi -p "$cm_port" -S "$cm_hello" >/dev/null 2>&1 < /dev/null || :
-        [ -z "$cm_bye" ] || amidi -p "$cm_port" -S "$cm_bye" >/dev/null 2>&1 < /dev/null || :
+        cm_tell "$cm_hello"
+        cm_tell "$cm_bye"
     fi
     printf ControllerMode > "${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}" || :
 }

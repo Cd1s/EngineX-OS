@@ -16,7 +16,7 @@ import (
 func TestSettingsSelectsPostWithoutABody_507(t *testing.T) {
 	values := map[string]string{
 		"spotifySource": "deezer", "trackGain": "-3", "stemsTarget": "auto", "stemsQuality": "high",
-		"analyzer": "engine", "performanceMode": "club", "rbLibraryView": "merged", "stemsEqPast": "only", "stemsHome": "enginex",
+		"analyzer": "engine", "performanceMode": "club", "rbLibraryView": "merged", "stemsEqPast": "only", "stemsHome": "enginex", "computerModeStart": "off",
 	}
 	page, err := os.ReadFile("index.html")
 	if err != nil {

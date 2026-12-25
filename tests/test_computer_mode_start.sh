@@ -26,6 +26,7 @@ SH
 stand_in amidi <<'SH'
 #!/bin/sh
 echo "$*" >> "$T_CALLS.amidi"
+if [ -n "${T_HANGS:-}" ]; then trap '' TERM; while :; do sleep .1; done; fi
 case " $* " in *" -d "*) ;; *) exit 0 ;; esac
 trap 'echo closed >> "$T_CALLS.amidi"; exit 0' TERM
 cat "$T_PANEL" 2>/dev/null
@@ -243,8 +244,8 @@ want 'the drives are off' no grep -q 'STICK\|/media/SD' "$T_MOUNTS"
 want 'the own memory stays' grep -q az01-internal "$T_MOUNTS"
 want 'and is not asked for' no grep -q mmcblk0 "$T_CALLS.busctl"
 over; rm -f "$W/reason"; start; over
-boot; printf '%s\n' '/dev/sda1 /run/view/backing hfsplus rw 0 0' 'tmpfs /media/HFS tmpfs ro 0 0' > "$T_MOUNTS"
-sed 's/^\([^#]*\)+ 40))/\1+ 1))/' "$GUARD" > "$W/guard-quick"; cmp -s "$GUARD" "$W/guard-quick" && fail 'the time limit was not found'
+boot; printf '%s\n' '/dev/sda1 /run/enginex-hfs-views/view-1/backing hfsplus rw 0 0' 'tmpfs /media/HFS tmpfs ro 0 0' > "$T_MOUNTS"
+sed 's/^\([^#]*\)+ 20))/\1+ 1))/' "$GUARD" > "$W/guard-quick"; cmp -s "$GUARD" "$W/guard-quick" && fail 'the time limit was not found'
 T_BUSY=sda1 sh "$W/guard-quick" pre >> "$W/log" 2>&1
 want 'a drive that stays: no Computer Mode' no test -e "$ENGINEX_COMPUTER_MODE_RUN"
 want 'and that is not a cut start' no test -e "$try"
@@ -269,5 +270,16 @@ want 'what the panel said is in the log' grep -q 'VIEW not pressed (9F 10); butt
 want 'the port is closed' grep -qx closed "$T_CALLS.amidi"
 over; rm -f "$W/snd/platform-ff190000.serial"; boot; start; want 'no panel port' in_engine; over
 echo 'PASS button'
+# a panel whose port hangs holds nothing up, neither the button's three seconds nor the way in
+: > "$W/snd/platform-ff190000.serial"
+for word in button always; do
+    rm -f "$try"; echo $word > "$set_file"; boot; from=$SECONDS
+    T_HANGS=1 start
+    [ $((SECONDS - from)) -le 12 ] || fail "$word: a hanging panel took $((SECONDS - from)) s"
+    if [ $word = button ]; then want 'a hanging panel: Engine' in_engine; else want 'a hanging panel: Computer Mode' in_computer_mode; fi
+    over
+    want "$word: nothing of it is left" no pgrep -f "$B/amidi" > /dev/null
+done
+echo 'PASS a control panel that hangs'
 [ ! -e /run/enginex/computer-mode ] || fail 'the test wrote to the host'
 echo 'PASS all'
