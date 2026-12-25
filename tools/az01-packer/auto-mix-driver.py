@@ -757,6 +757,16 @@ def case_night(names, ends):
         time.sleep(0.2)
     w.stop = True
     mixes = transitions(w.looks)
+    mixed = {(m[0]["decks"][DECKS.index(m[0]["into"])]["song"], m[0]["frames"]) for m in mixes}
+    for k in spans(w.looks)[1:]:  # what did not come in with a transition, and what the page said and did in the 20 s before
+        if not any(song_ == k[0] and abs(f - k[2]) < 3 * RATE for song_, f in mixed):
+            before = [q for q in w.looks if k[2] - 20 * RATE < q["frames"] <= k[2]]
+            steps = []
+            for q in before:
+                x = [q["phase"], q["why"], q["into"]]
+                if not steps or steps[-1][1:] != x:
+                    steps.append([round((q["frames"] - k[2]) / RATE, 1)] + x)
+            say("INFO", "Continue brought %s on deck %d" % (k[0], k[1]), steps)
     check(done >= count and len(mixes) >= count - 2, "%d songs one after the other" % count, "%d songs, %d transitions, %.0f s" % (done, len(mixes), time.time() - t0))
     if len(rss) > 20:
         third = len(rss) // 3
