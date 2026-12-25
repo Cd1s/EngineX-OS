@@ -50,7 +50,11 @@ jobs:
           if /tmp/a32; then
             echo "It does."
           else
-            sudo apt-get install -qy --no-install-recommends qemu-user-static binfmt-support && /tmp/a32
+            # Ubuntu's package leaves 32-bit ARM to an ARM computer, so the kernel is told by hand.
+            sudo apt-get install -qy --no-install-recommends qemu-user-static
+            echo ':qemu-arm:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-arm-static:F' |
+              sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
+            /tmp/a32
             echo "It does not: emulated, without the tests that measure time."
             echo 'LEAVE=|rt-callback-armhf|rt-budget-armhf' >> "$GITHUB_ENV"
           fi
