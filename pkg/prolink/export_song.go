@@ -42,6 +42,15 @@ func (r *exportRun) songLocked(file string) *exportSong {
 	if file == "" {
 		return nil
 	}
+	streamed := r.streamedLocked()
+	if streamed != r.songsStreamed { // a song that was not among them can be there now: it was fetched for the deck that plays it
+		r.songsStreamed = streamed
+		for f, s := range r.songs {
+			if s == nil {
+				delete(r.songs, f)
+			}
+		}
+	}
 	if s, known := r.songs[file]; known {
 		return s
 	}
@@ -55,7 +64,7 @@ func (r *exportRun) songLocked(file string) *exportSong {
 	}
 	if s == nil {
 		if of, ok := r.streams.(interface{ SongOf(file string) uint32 }); ok {
-			if id := of.SongOf(file); id != 0 && r.streamedLocked() != nil {
+			if id := of.SongOf(file); id != 0 && streamed != nil {
 				s = &exportSong{slot: slotSD, id: id}
 			}
 		}

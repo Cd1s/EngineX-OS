@@ -564,6 +564,7 @@ type exportRun struct {
 	tried             string                 // the drive whose library could not be read (driveStamp)
 	byFile            map[uint64]uint32      // songKey -> the song's number in lib
 	songs             map[string]*exportSong // the files our decks play; nil: a file we do not hand out
+	songsStreamed     *rekordbox.Library     // the streaming songs when that was looked up
 	positionWake      chan struct{}
 	heardAt           *atomic.Int64
 	streams           Streams // our SD slot, nil: there is none
@@ -1434,11 +1435,15 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 		r.mu.Lock()
 		r.heardLocked(addr.IP, b[:n])
 		if b[10] == 5 && r.player != 0 && b[0x2b] == r.player {
-			switch {
-			case b[0x2f] == slotUSB && r.driveLocked():
-				r.sendLocked(r.status, r.mediaPacket(), addr)
-			case b[0x2f] == slotSD && r.streamedLocked() != nil:
-				r.sendLocked(r.status, r.streamMediaPacket(), addr)
+			switch b[0x2f] {
+			case slotUSB:
+				if r.driveLocked() {
+					r.sendLocked(r.status, r.mediaPacket(), addr)
+				}
+			case slotSD:
+				if lib := r.streamedLocked(); lib != nil { // asked once: the last song can go at any moment
+					r.sendLocked(r.status, r.streamMediaPacket(lib), addr)
+				}
 			}
 		}
 		r.mu.Unlock()
@@ -1740,8 +1745,8 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 		if r.player != 0 && r.driveLocked() {
 			r.sendLocked(r.status, r.mediaPacket(), r.media)
 		}
-		if r.player != 0 && r.streamedLocked() != nil {
-			r.sendLocked(r.status, r.streamMediaPacket(), r.media)
+		if lib := r.streamedLocked(); r.player != 0 && lib != nil {
+			r.sendLocked(r.status, r.streamMediaPacket(lib), r.media)
 		}
 		r.mu.Unlock()
 	}
@@ -1820,7 +1825,7 @@ func (r *exportRun) streamedLocked() *rekordbox.Library {
 }
 
 // streamMediaPacket is the media information of the streaming songs. A CDJ-2000nexus says the date of its export and "1000" with it.
-func (r *exportRun) streamMediaPacket() []byte {
+func (r *exportRun) streamMediaPacket(lib *rekordbox.Library) []byte {
 	b := r.linkPacket(6, 0xc0, 11)
 	b[0x21] = r.player
 	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
@@ -1833,7 +1838,6 @@ func (r *exportRun) streamMediaPacket() []byte {
 	text(0x2c, StreamFolder)
 	text(0x6c, time.Now().Format("2006-01-02"))
 	text(0x84, "1000")
-	lib := r.streamedLocked()
 	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(lib.Tracks), 65535)))
 	b[0xaa] = 1
 	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(lib.Playlists), 65535)))
