@@ -99,13 +99,13 @@ func TestSectionsComeFromTheFileThatIsNamed(t *testing.T) {
 	if n := len(old.detail()); n != 20+1500 {
 		t.Errorf("blue detail from the colour one: %d bytes", n)
 	}
-	// The coloured cue list as our own reader of rekordbox has it: size, hot cue, kind, place in ms, name, colour.
+	// The coloured cue list as rekordbox sends it to a CDJ-3000: size, hot cue, kind, place in ms, name, colour.
 	list := a.cueArgsColor()
 	b := list[1].data
 	if b[4] == 0 { // the memory cue stands first
 		b = b[binary.LittleEndian.Uint32(b):]
 	}
-	if list[2].n != 2 || binary.LittleEndian.Uint32(b) != uint32(0x4e+10+4+0x10) || b[4] != 1 || b[6] != 1 || binary.LittleEndian.Uint32(b[12:]) != 510 || binary.LittleEndian.Uint16(b[0x48:]) != 10 || b[0x4a] != 'D' {
+	if list[2].n != 2 || binary.LittleEndian.Uint32(b) != uint32(0x4a+10+4+0x2c) || b[4] != 1 || b[6] != 1 || binary.LittleEndian.Uint32(b[12:]) != 510 || binary.LittleEndian.Uint16(b[0x48:]) != 10 || b[0x4a] != 'D' {
 		t.Errorf("coloured cues % x", b[:0x60])
 	}
 	if at := 0x4e + 10; b[at+1] != 0x28 || b[at+2] != 0xe2 || b[at+3] != 0x14 || b[at] == 0 {

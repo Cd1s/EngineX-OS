@@ -168,6 +168,10 @@ func (s *NFSServer) Close() {
 	}
 }
 
+// nfsServed is the most a READ brings at once. NFSv2 ends at 8 KB; a CDJ-3000 asks for 16 to 32 KB and gets them from rekordbox
+// in one datagram, so a shorter answer would look like the end of the song.
+const nfsServed = 60 << 10
+
 const (
 	// streamReadWait is the longest a player waits for a piece of a song that is still coming in; then it is told that it cannot
 	// read it, its ordinary "cannot load". A real player waited 0.9 s for one READ and did not repeat it (S15a of Deep Symmetry's
@@ -178,6 +182,7 @@ const (
 )
 
 func (s *NFSServer) serve(c *net.UDPConn, port uint32) {
+	_ = c.SetWriteBuffer(1 << 20) // several answers of nfsServed at once
 	buf := make([]byte, 9000)
 	for {
 		n, addr, err := c.ReadFromUDP(buf)
@@ -291,6 +296,12 @@ func (s *NFSServer) call(b []byte, port uint32, late *func() []byte) []byte {
 			out.u32(nfsOK)
 			out.Write(s.fh(streamHandle))
 		default:
+			linkNote("a player wants to mount a medium we do not have (%q)", strings.Map(func(r rune) rune {
+				if r > ' ' && r < 0x7f {
+					return r
+				}
+				return -1
+			}, p[:min(len(p), 8)]))
 			out.u32(nfsNoEnt)
 		}
 		return out.Bytes()
@@ -344,10 +355,12 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr, late *func() []byte) [
 		}
 		child, st := s.child(rel, name)
 		if st != nfsOK {
+			noteLookup(rel, name, st)
 			return out.u32(st).Bytes()
 		}
 		fi, st := s.stat(child)
 		if st != nfsOK {
+			noteLookup(rel, name, st)
 			return out.u32(st).Bytes()
 		}
 		out.u32(nfsOK)
@@ -365,9 +378,10 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr, late *func() []byte) [
 		}
 		var data []byte
 		if st == nfsOK {
-			data, st = s.read(rel, off, min(count, nfsChunk))
+			data, st = s.read(rel, off, min(count, nfsServed))
 		}
 		if st != nfsOK {
+			linkNote("a player could not read %s at %d KB: state %d", fileKind(rel), off>>10, st)
 			return out.u32(st).Bytes()
 		}
 		out.u32(nfsOK)
@@ -447,12 +461,15 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 		}
 		child, ok := s.files.lookup(rel, name)
 		if !ok {
+			noteLookup("streams/"+rel, name, nfsNoEnt)
 			return out.u32(nfsNoEnt).Bytes()
 		}
 		i, st := s.files.stat(child)
 		if out.u32(st); st == nfsOK {
 			out.Write(s.fh(streamHandle + "/" + child))
 			attr(out, child, i)
+		} else {
+			noteLookup("streams/"+rel, name, st)
 		}
 	case 6: // READ
 		off, count := r.u32(), r.u32()
@@ -469,7 +486,7 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 		}
 		head := append([]byte(nil), out.Bytes()...)
 		reply := func(wait time.Duration) ([]byte, error) {
-			data, st, err := s.files.read(rel, int64(off), int(min(count, nfsChunk)), wait)
+			data, st, err := s.files.read(rel, int64(off), int(min(count, nfsServed)), wait)
 			again := &xdr{}
 			again.Write(head)
 			if again.u32(st); st == nfsOK {
@@ -517,6 +534,24 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 		return out.u32(3).Bytes() // PROC_UNAVAIL
 	}
 	return out.Bytes()
+}
+
+// noteLookup says what a player looked for and did not find, without its name.
+func noteLookup(dir, name string, st uint32) {
+	level := 1
+	if dir != "" {
+		level += 1 + strings.Count(dir, "/")
+	}
+	linkNote("a player looked for %s on level %d of a medium and did not get it: state %d", fileKind(name), level, st)
+}
+
+// fileKind is a file's ending when it is one that a player reads.
+func fileKind(name string) string {
+	switch ext := strings.ToLower(path.Ext(name)); ext {
+	case ".mp3", ".m4a", ".mp4", ".aac", ".flac", ".wav", ".aif", ".aiff", ".pdb", ".db", ".dat", ".ext", ".2ex", ".jpg":
+		return "a " + ext + " file"
+	}
+	return "a folder or another file"
 }
 
 // child resolves one path component below dir. Names that are not a single
