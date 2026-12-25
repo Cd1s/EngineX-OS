@@ -2,15 +2,29 @@
  *   gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mod_sound_hook.c -ldl -lpthread -lm -o /tmp/t && /tmp/t */
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
+/* A computer that has no room for another thread. Not with a memory limit: where 32-bit programs are emulated (qemu, GitHub's newer ARM machines) the
+ * emulator leaves that limit away, and the thread starts all the same. */
+#define _GNU_SOURCE /* as the hook says it, before the first header */
+#include <errno.h>
+#include <pthread.h>
+static int no_thread;
+#define pthread_create(...) (no_thread ? EAGAIN : (pthread_create)(__VA_ARGS__))
 #include "engine_ui_hook.c"
 #include <assert.h>
 #include <math.h>
-#include <sys/resource.h>
 
 #define N 225
 #define RATE 48000
 static int failed;
-#define CHECK(ok, ...) do { int good_ = (ok); printf("%s: ", good_ ? "ok" : "FAIL"); printf(__VA_ARGS__); puts(""); failed += !good_; } while (0)
+static char failures[32][240]; /* said once more at the end: a runner may show the last lines only */
+#define CHECK(ok, ...) do { \
+    int good_ = (ok); \
+    char line_[240]; \
+    snprintf(line_, sizeof line_, __VA_ARGS__); \
+    printf("%s: %s\n", good_ ? "ok" : "FAIL", line_); \
+    if (!good_ && failed < 32) memcpy(failures[failed], line_, sizeof line_); \
+    failed += !good_; \
+} while (0)
 
 static char dir[] = "/tmp/mod-sound-hook-XXXXXX";
 static void put_file(const char *name, const char *text) {
@@ -52,7 +66,8 @@ static void block(void) {
     for (int i = 0; i < 8; i++) out[i] = buf[i];
     if (alias >= 0) out[alias] = buf[alias ^ 2];
     bt_key = &host;
-    bt_render = RATE; /* what is measured on a unit */
+    bt_render = RATE; /* what is measured on a unit. Not here: how fast this machine goes through the blocks says nothing about a sample rate */
+    bt_m_ns = bt_last_ns = 0;
     bt_unknown = 0;
     assert(hook_master_output(&host, NULL, 0, NULL, channels, out, N) == (uint32_t)channels);
 }
@@ -72,6 +87,21 @@ static struct heard hear(int blocks, int pair) {
         usleep(b % 4 ? 4000 : 4700); /* as fast as a unit */
     }
     return h;
+}
+/* Blocks until `done` is so, ten seconds at the most: how many a thread of its own takes depends on the machine. */
+#define UNTIL(done) ({ int so_ = 0; for (int b_ = 0; b_ < 2200 && !(so_ = (done)); b_++) { block(); usleep(4500); } so_; })
+static int sounds(void) { return mod_sound && MS_GET(mod_sound->mod[0].playing); }
+static int rests(void) { return !mod_sound || MS_GET(mod_sound->quiet); }
+/* The loudest in the headphones, looked for until `want` is there; the other channels as in hear(). */
+static struct heard hear_until(float want, int pair) {
+    struct heard all = {.extra = 0};
+    for (int k = 0; k < 500; k++) {
+        const struct heard h = hear(k ? 4 : 20, pair);
+        for (int c = 0; c < 8; c++) all.touched[c] |= h.touched[c];
+        all.extra = fmaxf(all.extra, h.extra);
+        if (all.extra >= want) break;
+    }
+    return all;
 }
 static int only(const struct heard *h, int pair) { /* -1: nothing at all */
     for (int c = 0; c < channels; c++) if (h->touched[c] && c / 2 != pair) return 0;
@@ -101,15 +131,18 @@ static void fader_is(uintptr_t vtable, float extra) {
 static void no_sender(void *self, const float *const *in, int frames) { (void)self; (void)in; (void)frames; }
 static float bluetooth(int pair) {
     float loud = 0;
+    UNTIL(sounds()); /* silence proves something only while the Mod is heard */
     __atomic_store_n(&stream_rate, 48000u, __ATOMIC_RELAXED);
     __atomic_store_n(&bt_out_pair, pair, __ATOMIC_RELAXED);
     bt_send_orig = no_sender;
     int sent = 0;
-    for (int b = 0; b < 60; b++) {
+    float phones = 0;
+    for (int b = 0; b < 60 || (b < 2200 && phones < 0.3f); b++) {
         __atomic_fetch_add(&bt_encodes, 1, __ATOMIC_RELAXED); /* the encoder runs */
         block();
         for (int i = 0; b >= 20 && i < bt_pend; i++, sent++) loud = fmaxf(loud, fmaxf(fabsf(bt_buf[0][i]), fabsf(bt_buf[1][i])));
         bt_pend = 0; /* the sender took them */
+        for (int i = 0; b >= 20 && i < N; i++) phones = fmaxf(phones, fabsf(buf[4][i]));
         usleep(4500);
     }
     bt_send_orig = NULL;
@@ -178,28 +211,21 @@ int main(void) {
     struct heard h = hear(40, 2);
     CHECK(only(&h, -1) && !mod_sound && !mod_sound_memory && !threads_named("enginex-modsnd"), "no Mod is allowed: every output to the bit, no reader, no memory");
 
-#if !defined(__SANITIZE_ADDRESS__)
     /* a thread that cannot be started is tried again */
-    struct rlimit room, none;
     static struct ms_sound memory;
     ms_init(&memory);
     mod_sound_memory = &memory;
     board("JP21");
     put_file(".list", "10 player\n");
-    assert(!getrlimit(RLIMIT_AS, &room));
-    none = room;
-    none.rlim_cur = 1 << 20;
-    assert(!setrlimit(RLIMIT_AS, &none));
+    no_thread = 1;
     mod_sound_poll();
-    assert(!setrlimit(RLIMIT_AS, &room));
-    const int refused = !threads_named("enginex-modsnd");
+    const int refused = !threads_named("enginex-modsnd") && !mod_sound;
+    no_thread = 0;
     mod_sound_poll();
-    usleep(50000);
-    CHECK(refused && threads_named("enginex-modsnd") == 1, "a reader that could not be started is there a second later");
+    CHECK(refused && UNTIL(threads_named("enginex-modsnd") == 1), "a reader that could not be started is there a second later");
     put_file(".list", "");
-    hear(120, 2);
+    CHECK(UNTIL(!threads_named("enginex-modsnd") && !mod_sound), "and ends when nobody is allowed any more");
     mod_sound_memory = NULL;
-#endif
 
     for (unsigned i = 0; i < sizeof boards / sizeof *boards; i++) {
         put_file(".list", "");
@@ -207,12 +233,13 @@ int main(void) {
         channels = boards[i].outputs;
         put_file(".list", "10 player\n");
         lim_poll_once(); /* once a second on a unit */
-        hear(60, boards[i].pair);
+        if (boards[i].pair) UNTIL((mod_fd = open(p, O_WRONLY | O_NONBLOCK)) >= 0); /* somebody reads */
+        else hear(60, 0), errno = 0, mod_fd = open(p, O_WRONLY | O_NONBLOCK);
+        const int why = errno;
         const int there = threads_named("enginex-modsnd");
-        mod_fd = open(p, O_WRONLY | O_NONBLOCK);
         if (!boards[i].pair) {
             h = hear(20, 0);
-            CHECK(!there && mod_fd < 0 && errno == ENXIO && only(&h, -1), "%s: no headphones, nobody listens, every output to the bit", *boards[i].code ? boards[i].code : "no board code");
+            CHECK(!there && mod_fd < 0 && why == ENXIO && only(&h, -1), "%s: no headphones, nobody listens, every output to the bit", *boards[i].code ? boards[i].code : "no board code");
             continue;
         }
         assert(mod_fd >= 0);
@@ -221,14 +248,15 @@ int main(void) {
         mod_stop = 0;
         dj = 0.3f;
         pthread_create(&t, NULL, mod_program, NULL);
-        hear(40, boards[i].pair);
+        UNTIL(sounds());
         dj = 0.0f; /* the decks are silent: what is in the headphones is the Mod */
         block();
-        h = hear(20, boards[i].pair);
         const float want = 0.25f * boards[i].full;
+        h = hear_until(0.99f * want, boards[i].pair);
         const int level = fabsf(h.extra - want) < 0.01f * want;
         dj = 0.3f;
         block();
+        UNTIL(sounds());
         const struct heard song_on = hear(20, boards[i].pair);
         CHECK(there == 1 && level && only(&h, boards[i].pair) && only(&song_on, boards[i].pair) && song_on.touched[boards[i].pair * 2],
               "%s: heard in pair %d (%.4f, a song in the cue: %.4f), the others to the bit", boards[i].code, boards[i].pair, (double)h.extra, (double)want);
@@ -256,7 +284,7 @@ int main(void) {
 
             /* the headphone pair is one of the four of that tap on eight models */
             board("JP11");
-            for (int b = 0; b < 120; b++) { block(); usleep(4500); }
+            hear_until(0.2f, 1);
             live_tap4 = &four;
             const uint32_t pos2 = four.write_pos;
             const unsigned from2 = at;
@@ -267,13 +295,13 @@ int main(void) {
             live_tap4 = NULL;
             CHECK(same && heard > 0.2f, "PRIME GO: that tap has the headphone pair without the Mod (%.3f in the headphones)", (double)heard);
             board("JP21");
-            for (int b = 0; b < 120; b++) { block(); usleep(4500); }
+            hear_until(0.2f, pair);
 
             /* the knob is Engine's own volume, and an object that is not that any more silences the Mod */
             dj = 0.0f;
             knob(0.1f);
             hear(4, pair);
-            h = hear(20, pair);
+            h = hear_until(0.0985f * want, pair);
             CHECK(fabsf(h.extra - 0.1f * want) < 0.002f * want, "the knob at a tenth: a tenth (%.4f)", (double)h.extra);
             knob(1.0f);
             hear(4, pair);
@@ -297,12 +325,12 @@ int main(void) {
 
             /* a PRIME 4 that hands CH3 over plays the pairs in other places */
             mi.armed = 1;
-            hear(4, pair);
+            UNTIL(rests());
             h = hear(20, pair);
             CHECK(only(&h, -1), "while the mixer hardware is asked for CH3 the Mod rests, to the bit");
             mi.armed = 0;
             hear(4, pair);
-            h = hear(20, pair);
+            h = hear_until(0.9f * want, pair);
             CHECK(h.extra > 0.9f * want, "and is heard again after it");
 
             /* one buffer for two outputs, an output less */
@@ -336,11 +364,10 @@ int main(void) {
         }
         /* the DJ switches it off */
         put_file(".list", "");
-        hear(120, boards[i].pair);
+        const int gone = UNTIL(!threads_named("enginex-modsnd") && !mod_sound);
         h = hear(20, boards[i].pair);
         mod_stop = 1;
         pthread_join(t, NULL);
-        const int gone = !threads_named("enginex-modsnd") && !mod_sound;
         if (!gone || !only(&h, -1)) CHECK(0, "%s: switched off, and the reader %s, the headphones are %s", boards[i].code, gone ? "ended" : "is still there", only(&h, -1) ? "untouched" : "not as they were");
     }
 
@@ -358,6 +385,7 @@ int main(void) {
     char cmd[100];
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd)) return 1;
+    for (int i = 0; i < failed && i < 32; i++) printf("FAIL: %s\n", failures[i]);
     puts(failed ? "FAILED" : "PASS");
     return failed != 0;
 }
