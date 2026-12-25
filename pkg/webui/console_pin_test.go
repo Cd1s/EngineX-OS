@@ -1,8 +1,10 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -113,6 +115,35 @@ func TestTheBrowserStaysSignedIn(t *testing.T) {
 	c.s.consoles.mu.Unlock()
 	if w := c.do("GET", "/api/ui", "", k.Value, "192.0.2.10"); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a sign-in of a month ago: %d", w.Code)
+	}
+}
+
+// Discussion 554: a phone was asked for the code again some hours later, and nothing said why. The log does, once a minute at the most, without
+// an address and without the sign-in itself.
+func TestTheLogSaysWhyABrowserIsAskedForTheCode(t *testing.T) {
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	c := newSignIn(t, t.TempDir())
+	ask := func(cookie string) string {
+		c.s.authMu.Lock()
+		c.s.signInSaid = time.Time{}
+		c.s.authMu.Unlock()
+		said.Reset()
+		c.do("GET", "/", "", cookie, "192.0.2.10")
+		c.do("GET", "/", "", cookie, "192.0.2.10")
+		return said.String()
+	}
+	if s := ask(""); strings.Count(s, "console: a browser is asked for the code (HTTP): it sent no sign-in; 0 signed in") != 1 {
+		t.Errorf("no cookie: %q", s)
+	}
+	_, mine := c.login("ABCD-EFGH", "192.0.2.10")
+	other := "s." + strings.Repeat("ab", 32)
+	if s := ask(other); strings.Count(s, "this unit does not know its sign-in, or it has ended; 1 signed in") != 1 || strings.Contains(s, other) || strings.Contains(s, "192.0.2") {
+		t.Errorf("a cookie of another unit: %q", s)
+	}
+	if s := ask(mine); strings.Contains(s, "is asked for the code") {
+		t.Errorf("a browser that is signed in: %q", s)
 	}
 }
 

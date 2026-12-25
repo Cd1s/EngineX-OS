@@ -324,6 +324,7 @@ type Server struct {
 	authFails      map[string]*authStrike // wrong access codes per client network
 	authSweepAfter time.Time
 	authOverflow   authStrike      // shared penalty for untracked networks at capacity
+	signInSaid     time.Time       // when the log last said why a browser is asked for the code
 	consoles       consoleSessions // console sign-ins; the cookie carries one of these, not the code
 	pin            consolePIN      // the owner's own PIN, for the sign-in page only
 	relayRefresh   relayRefresher  // status probes, off the request path (BH-GC2-12)
@@ -1530,6 +1531,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if ok, _ := s.authorized(w, r); !ok {
+		s.noteSignIn(r)
 		io.WriteString(w, s.signInPage())
 		return
 	}
@@ -1541,6 +1543,29 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := assets.ReadFile("index.html")
 	w.Write(b)
+}
+
+// noteSignIn says in the log why a browser is asked for the code, at most once a minute (discussion 554). A phone that was signed in may have
+// lost its cookie (a private tab, HTTPS the last time and plain HTTP now), or the unit does not know it any more; nobody could tell which.
+func (s *Server) noteSignIn(r *http.Request) {
+	now := time.Now()
+	s.authMu.Lock()
+	said := !s.signInSaid.IsZero() && now.Sub(s.signInSaid) < time.Minute
+	if !said {
+		s.signInSaid = now
+	}
+	s.authMu.Unlock()
+	if said {
+		return
+	}
+	why, by := "it sent no sign-in", "HTTP"
+	if _, err := r.Cookie("stream_sync"); err == nil {
+		why = "this unit does not know its sign-in, or it has ended"
+	}
+	if overHTTPS(r) {
+		by = "HTTPS"
+	}
+	log.Printf("console: a browser is asked for the code (%s): %s; %d signed in", by, why, s.consoles.count(s.cfg.StateDir))
 }
 
 // signInPage is the sign-in page; with a PIN it asks for that first.
