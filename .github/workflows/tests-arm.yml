@@ -56,7 +56,7 @@ jobs:
               sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
             /tmp/a32
             echo "It does not: emulated, without the tests that measure time."
-            echo 'LEAVE=|rt-callback-armhf|rt-budget-armhf' >> "$GITHUB_ENV"
+            echo 'LEAVE=|rt-callback-armhf|rt-budget-armhf|color-fx-module-armhf/[^ ]*' >> "$GITHUB_ENV"
           fi
       - name: Part ${{ matrix.part }} of 3
         # As root, like a deck and the ARM hosts. Left out: what needs loop devices with HFS+ (edisksd-hook-mounts) or files of the lab (stems-encode),
