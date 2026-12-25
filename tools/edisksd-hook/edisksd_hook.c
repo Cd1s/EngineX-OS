@@ -4311,11 +4311,13 @@ static unsigned find_holders(const char *target,struct holder out[HOLDERS]) {
             struct holder h={.pid=(int)pid};
             holder_look(h.pid,target,maps,&h);
             if(!h.path[0])continue;
-            char p[PATH_MAX];snprintf(p,sizeof p,"%s/%d/comm",HOLDER_PROC,h.pid);
+            // As it was started: Engine calls its first thread SceneGraph, and all of our services are one program.
+            char p[PATH_MAX],line[PATH_MAX]="";snprintf(p,sizeof p,"%s/%d/cmdline",HOLDER_PROC,h.pid);
             FILE *f=fopen(p,"re");
-            if(!f||!fgets(h.name,sizeof h.name,f))snprintf(h.name,sizeof h.name,"?");
-            if(f)fclose(f);
-            h.name[strcspn(h.name,"\n")]=0;
+            size_t got=0;if(f){got=fread(line,1,sizeof line-1,f);line[got]=0;fclose(f);}
+            const char *slash=strrchr(line,'/'),*name=slash?slash+1:*line?line:"?",*does=line+strlen(line)+1;
+            if(!strncmp(name,"enginex-suite",13)&&does<line+got&&*does&&*does!='-')name=does;
+            snprintf(h.name,sizeof h.name,"%.31s",name);
             out[n++]=h;
         }
         closedir(d);

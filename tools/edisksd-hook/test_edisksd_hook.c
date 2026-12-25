@@ -776,7 +776,11 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
 // 554: an Eject that fails with "target is busy" names the program and the file, so that the next report answers itself.
 static void a_process(const char *pid,const char *name,const char *fd,const char *path) {
     char d[PATH_MAX],p[PATH_MAX];join(d,test_proc,pid);join(p,d,"fd");assert(!make_dirs(p));
-    join(p,d,"comm");write_file(p,name);
+    join(p,d,"cmdline");int c=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);assert(c>=0);
+    // The program, a zero, what it was given. Our services are one program, enginex-suite, that is given the service's name.
+    const char *suite=!strcmp(name,"stream-sync")?"/data/enginex/bin/enginex-suite":NULL;
+    if(suite)assert(write(c,suite,strlen(suite)+1)==(ssize_t)strlen(suite)+1);
+    assert(write(c,name,strlen(name)+1)==(ssize_t)strlen(name)+1&&write(c,"--a/b",6)==6&&!close(c));
     if(fd){char f[PATH_MAX];join(f,d,"fd");join(p,f,fd);unlink(p);assert(!symlink(path,p));}
 }
 static char refused_text[4096];
@@ -793,10 +797,10 @@ static void test_refused_eject_names_who_holds_the_drive(const char *root) {
     join(vol,MEDIA_ROOT,"HELD");assert(!make_dirs(vol));join(song,vol,"Music/A Song.m4a");join(log,root,"refused.log");
     join(test_proc,root,"proc");
     snprintf(other,sizeof other,"%s2/Music/B.mp3",vol); // a drive whose name begins alike
-    a_process("101","Engine\n","33",song);join(p,vol,"Engine Library/Database2/m.db");a_process("101","Engine\n","34",p);
-    a_process("102","stream-sync\n","5",vol);
-    a_process("103","rb-bridge\n","5",other);
-    a_process("self","nobody\n","5",song);
+    a_process("101","/usr/Engine/Engine","33",song);join(p,vol,"Engine Library/Database2/m.db");a_process("101","/usr/Engine/Engine","34",p);
+    a_process("102","stream-sync","5",vol);
+    a_process("103","rb-bridge","5",other);
+    a_process("self","nobody","5",song);
     const char *said=refuse(vol,0,1,log);
     snprintf(want,sizeof want,"edisksd-hook: %s is still in use after 0 s: stream-sync (102) has open: its folder\n",vol);assert(strstr(said,want));
     snprintf(want,sizeof want,"edisksd-hook: %s is still in use after 0 s: Engine (101) has open: ",vol);assert(strstr(said,want));
@@ -812,7 +816,7 @@ static void test_refused_eject_names_who_holds_the_drive(const char *root) {
     assert(!unlink(p));
     said=refuse(vol,0,1,log);assert(strstr(said,": no program has a file of it open\n"));
     // An Eject that works and a drive that was pulled say nothing.
-    a_process("101","Engine\n","33",song);assert(!*refuse(vol,0,0,log)&&!*refuse(vol,1,0,log));
+    a_process("101","/usr/Engine/Engine","33",song);assert(!*refuse(vol,0,0,log)&&!*refuse(vol,1,0,log));
     test_proc[0]=0;
     puts("554: a refused Eject names who holds the drive, once per program and file: PASS");
 }
