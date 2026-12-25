@@ -7179,12 +7179,37 @@ assert(urls.every(u => /[/]v1[/]enginex[/]decks([/]alive)?[?]share=42$/.test(u))
 
 class UiModBuildTest(unittest.TestCase):
     def test_output_eq_is_offered_on_the_64_bit_mixers_511(self):
-        # The 64-bit Engine's Output Equalizer is licensed like the 32-bit one, so ours is offered there too, and still
-        # steps aside wherever Engine shows its own.
+        # No model is named: ours is offered on every mixer and steps aside wherever Engine shows its own. The software of the
+        # PRIME 4 G2 and SYSTEM ONE does (12-25), and would not on a unit without the official one.
         expr = re.search(r"readonly property bool scHasOutputEq: (.*)", BUILD_PACKS.read_text()).group(1)
         self.assertNotIn("scIsAZ04", expr)
         self.assertIn("!scIsPlayerBoard", expr)
         self.assertIn("!PlanckGUI.views.getOutputEQ()", expr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_two_output_equalizers_never_run_in_a_row_511(self):
+        # The Web Console offered ours on the PRIME 4 G2 and SYSTEM ONE, whose own Output EQ the unit's screen shows in its place: both could
+        # run, and nothing on the screen said so or switched ours off.
+        src = BUILD_PACKS.read_text(encoding="utf-8")
+        twice = re.search(r"readonly property bool scOutputEqTwice: (.*)", src).group(1)
+        acts = re.search(r"onScOutputEqTwiceChanged: (.*)", src).group(1)
+        script = """
+const assert = require('node:assert/strict');
+function unit(scOutputEq, scBoard, official) {
+    const sent = [], root = { scCall: q => sent.push(q) }, PlanckGUI = { views: { getOutputEQ: () => official } };
+    const scOutputEqTwice = %s;
+    assert.equal(typeof scOutputEqTwice, 'boolean');
+    %s
+    return sent.join();
+}
+assert.equal(unit(true, 'JP24', { low: 0 }), 'outputEq=0', 'the official one is there: ours goes off');
+assert.equal(unit(false, 'JP24', { low: 0 }), '', 'ours is off already');
+assert.equal(unit(true, 'JC11', null), '', 'the only one stays on');
+assert.equal(unit(true, 'JC11', undefined), '');
+assert.equal(unit(true, '', { low: 0 }), '', 'not before the unit is known');
+""" % (twice, acts)
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_crossfader_reverse_uses_the_stock_switch_in_all_languages(self):
         qrc = LAB / "5.4.0/qrc"

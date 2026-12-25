@@ -46,11 +46,18 @@ func TestOutputEQAndMicFXSettings_511_493(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "outputEq=0&micFx=off"); code != 200 || v.OutputEQ || v.OutputEQLow != -3 || strings.Contains(conf(), "\noutput_eq=1") || strings.Contains(conf(), "mic_fx=") {
 		t.Fatalf("switching off keeps the values, not the effect: %d %+v", code, v)
 	}
-	// Which models offer them: the Output EQ on every mixer, 64-bit too (Engine's own is licensed there as well), never on a player.
+	// Which models offer them: the Output EQ on every mixer whose Engine keeps its own to itself, never on a player. The software of
+	// the PRIME 4 G2 and SYSTEM ONE shows Engine's own, and two in a row would move every band twice.
 	for board, want := range map[string][3]bool{"PRIME4": {true, true, false}, "PRIME2": {true, false, false}, "SCLIVE4": {true, false, true}, "SCLIVE2": {true, false, true},
-		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {true, false, false}, "SYSTEMONE": {true, false, false}} {
+		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {}, "SYSTEMONE": {}} {
 		if c := boardCapabilities(board); [3]bool{c.OutputEQ, c.OutputEQBooth, c.MicFX} != want {
 			t.Errorf("%s: %v %v %v, want %v", board, c.OutputEQ, c.OutputEQBooth, c.MicFX, want)
+		}
+	}
+	// Nor does it come along with another unit's settings.
+	for _, key := range []string{"outputEq", "outputEqLow", "outputEqMid", "outputEqHigh"} {
+		if copyUISupported(key, "PRIME4G2") || copyUISupported(key, "SYSTEMONE") || !copyUISupported(key, "PRIME4") {
+			t.Errorf("%s is copied to the wrong models", key)
 		}
 	}
 }

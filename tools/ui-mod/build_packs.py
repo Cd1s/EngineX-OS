@@ -1868,6 +1868,10 @@ SERVICES_MAIN = """
 	property int scOutputEqMid: 0
 	property int scOutputEqHigh: 0
 	readonly property bool scHasOutputEq: !scIsPlayerBoard && scBoard !== "" && !scOff("dsp-guards") && !PlanckGUI.views.getOutputEQ()
+	// Two equalizers in a row would move every band twice: where Engine has its own (PRIME 4 G2 and SYSTEM ONE), one of ours that is
+	// still on from an older version or from another unit's settings goes off.
+	readonly property bool scOutputEqTwice: scOutputEq && scBoard !== "" && !!PlanckGUI.views.getOutputEQ()
+	onScOutputEqTwiceChanged: if (scOutputEqTwice) root.scCall("outputEq=0")
 	// #540: the official Headphone Gain serves the mixer chip of the PRIME 4 and PRIME 4+ only. Where Engine mixes the headphones itself, ours does it
 	// (engine_ui_hook.c, headphone_pair_of has the same models).
 	property int scHeadphoneGain: 0

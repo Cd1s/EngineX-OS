@@ -100,7 +100,8 @@ type uiCapabilities struct {
 	DVS        bool `json:"dvs"`
 	// DVSDecks: the decks that have an input for a turntable (Deck 1 only, or all four).
 	DVSDecks int `json:"dvsDecks"`
-	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. OutputEQBooth: the models
+	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. Not on the 64-bit models: their Engine shows its own
+	// (Settings > Mixer), and two in a row would move every band twice. OutputEQBooth: the models
 	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
@@ -160,7 +161,7 @@ func boardCapabilities(board string) uiCapabilities {
 		APFSShadow:       isAZ04,
 		DVS:              dvsBoards[board],
 		DVSDecks:         dvsDecks(board),
-		OutputEQ:         !isPlayer,
+		OutputEQ:         !isPlayer && !isAZ04,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
 		MicFX2:           board == "SCLIVE4",
