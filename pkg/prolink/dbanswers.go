@@ -415,7 +415,7 @@ func bandDetail(w rekordbox.Waveform) rekordbox.Waveform {
 		c := enginedb.WaveRGB(w, i)
 		copy(out[3*i:], c[:])
 	}
-	return rekordbox.Waveform{Tag: "PWV7", EntryBytes: 3, Data: out}
+	return rekordbox.Waveform{Tag: "PWV7", EntryBytes: 3, Data: playerRange(out)}
 }
 
 // playerCover is a cover as players keep them: a JPEG of 80 by 80 pixels, or 240 by 240 for one that asks for more. Engine's
