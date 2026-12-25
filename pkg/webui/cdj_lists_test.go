@@ -549,6 +549,52 @@ func TestACDJTakesAACThatComesInPieces(t *testing.T) {
 	}
 }
 
+// Who gives way: a song that can be read along after letGo, one that cannot after four times that, because its CDJ was told to take it again;
+// and for a third one only one of two, not the second as well while the first is still ending.
+func TestWhichSongsGiveWay(t *testing.T) {
+	b := newCDJBench(t, t.TempDir(), t.TempDir())
+	c := b.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	add := func(id uint32, ext string, quiet time.Duration, turned bool) *cdjFetch {
+		f := &cdjFetch{turn: make(chan struct{}), ext: ext, turned: turned}
+		f.ctx, f.stop = context.WithCancel(context.Background())
+		f.wanted.Store(time.Now().Add(-quiet).UnixNano())
+		if turned {
+			c.lists.turns++
+		}
+		c.lists.fetches[id] = f
+		return f
+	}
+	stopped := func(f *cdjFetch) bool { return f.ctx.Err() != nil }
+
+	c.lists.fetches = map[uint32]*cdjFetch{}
+	along, whole := add(1, ".wav", cdjLetGo+time.Second, true), add(2, "", cdjLetGo+time.Second, true)
+	c.dealLocked()
+	if !stopped(along) || stopped(whole) {
+		t.Fatalf("nobody wants it for %v: read along ended %v, not read along ended %v", cdjLetGo, stopped(along), stopped(whole))
+	}
+	whole.wanted.Store(time.Now().Add(-4*cdjLetGo - time.Second).UnixNano())
+	if c.dealLocked(); !stopped(whole) {
+		t.Fatal("a song that cannot be read along comes for ever")
+	}
+
+	c.lists.fetches, c.lists.turns = map[uint32]*cdjFetch{}, 0
+	first, second, third := add(1, ".wav", 9*time.Second, true), add(2, ".wav", 5*time.Second, true), add(3, "", 0, false)
+	for range 3 { // it is asked again and again until the first is over
+		c.dealLocked()
+	}
+	if !stopped(first) || stopped(second) || third.turned {
+		t.Fatalf("the first ended %v, the second %v, the third began %v", stopped(first), stopped(second), third.turned)
+	}
+	delete(c.lists.fetches, 1)
+	c.lists.turns--
+	if c.dealLocked(); !third.turned || stopped(second) {
+		t.Fatal("the third one does not get the place")
+	}
+	c.lists.fetches = map[uint32]*cdjFetch{}
+}
+
 // A song that a CDJ let go of still comes in when one of our decks waits for it, and a deck that asks a moment later gets it too.
 func TestALetGoSongStillComesForOurDeck(t *testing.T) {
 	song := clickWAV(120, 5) // 441 KB
