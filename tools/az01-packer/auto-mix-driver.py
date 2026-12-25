@@ -9,6 +9,7 @@ Cases (AM_CASES, default "list"):
   tempo   the same with the official Sync Mode on Tempo and with Beat, for three songs each: the beats fall together, and the setting stays
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
+  shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
   mod     the Mod Automix DJ is on (JP11, installed by SFX_BEFORE, with auto_mix=1 in SFX_SETTINGS): ours keeps out of the way, and the Mod mixes
   night   AM_NIGHT songs (default 60) with Engine's memory before and after
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
@@ -542,6 +543,40 @@ def case_touch(names, ends):
         time.sleep(1)
     w.stop = True
     quiet_decks()
+
+
+def case_shut(names, ends):
+    if PLAYER:
+        return
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=2")
+
+    def fader(d, v):
+        tr("/Engine/Mixer/Channel%d/Volume/Level" % d, v, "value")
+    for late in (False, True):
+        what = "the fader goes down when the song is there" if late else "every free deck's fader is down"
+        quiet_decks()
+        console()
+        for d in DECKS[1:]:
+            fader(d, 1.0 if late else 0.0)
+        time.sleep(9)  # a fader is a hand: the deck is left alone for 8 s
+        w = Watch()
+        w.start()
+        begin(names[2], 1)
+        time.sleep(1)
+        tr("/Engine/Deck1/Track/SetSongPosition", 1 - 26.0 / w.last()["decks"][0]["len"], "value")
+        if late:
+            v = w.wait(lambda v: v["phase"] == "ready", 15)
+            if not check(v, "%s: it is there" % what, (w.last() or {}).get("why")):
+                continue
+            time.sleep(1.5)
+            fader(v["into"], 0.0)
+        v = w.wait(lambda v: v["decks"][0]["plays"] and v["decks"][0]["song"] not in ("", names[2]), 45)
+        w.stop = True
+        check(v and v["decks"][0]["song"] == names[3], "%s: the next song plays on the same deck" % what, v and [(d["song"], d["plays"]) for d in v["decks"]])
+        check(not any(q["phase"] == "mix" for q in w.looks), "%s: no transition" % what, sorted({(q["phase"], q["why"]) for q in w.looks}))
+    quiet_decks()
+    console()
 
 
 ROW = "find(o => o.objectName === 'EngineX_Continue')"
