@@ -15052,7 +15052,7 @@ CONTINUE_TILE = """        CCContinue { visible: root.scMinimalVisuals }
 					model: ["Off", "Continue", "Auto Mix"]
 					Rectangle {
 						objectName: "ControlCenter_Continue_" + index
-						width: index === 0 ? 60 : 86
+						width: index === 0 ? 72 : 80
 						height: 56
 						opacity: index === 2 && root.scAutoMixMod ? 0.35 : 1
 						color: root.scContinueMode === index ? "#00c3e3" : continueTap.pressed ? "#6a6a6a" : "#4a4a4a"
