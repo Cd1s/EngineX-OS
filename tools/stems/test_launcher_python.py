@@ -121,13 +121,23 @@ class LauncherPython(unittest.TestCase):
                          ['3.14 venv venv', '3.14 pip numpy scipy', '3.14 pip av', '3.14 pip demucs --only-binary sphn,lameenc'])
         self.assertEqual(did.count('3.14 program venv'), 2)
 
+    def test_only_one_of_two_gets_the_turn_whatever_mkdir_says(self):
+        # Ubuntu 26.04's mkdir says "done" to two programs at the same moment. The lock must not lean on it.
+        self.launch({'3.14': []}, start='3.14')
+        (self.home / 'bin/mkdir').unlink()
+        (self.home / 'bin/mkdir').write_text('#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null\nexit 0\n')
+        (self.home / 'bin/mkdir').chmod(0o755)
+        shutil.rmtree(self.home / 'home')
+        both, did = self.launch({'3.14': []}, keep=True, windows=2, slow=0.3)
+        self.assertEqual([r.returncode for r in both], [0, 0], both)
+        self.assertEqual([x for x in did if ' venv ' in x], ['3.14 venv venv'])
+
     def test_the_turn_of_a_window_that_was_closed_is_nobodys(self):
         self.launch({'3.14': []}, start='3.14')
         gone = subprocess.Popen(['true'])
         gone.wait()
         for owner in (str(gone.pid), str(os.getpid())):     # nobody, and a program that has the number now
-            (self.home / 'home/installing').mkdir()
-            (self.home / 'home/installing/pid').write_text(owner + '\n')
+            (self.home / 'home/installing').write_text(owner + '\n')
             r, did = self.launch({'3.14': []}, keep=True)
             self.assertEqual((r.returncode, did, r.stderr.count('another window')), (0, ['3.14 model venv', '3.14 program venv'], 0), r.stderr)
             self.assertEqual(os.listdir(self.home / 'home'), ['venv'])

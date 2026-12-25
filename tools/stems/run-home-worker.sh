@@ -20,6 +20,7 @@
 # Python packages go into ~/.enginex-stems/venv.
 set -eu
 export PIP_DISABLE_PIP_VERSION_CHECK=1
+export HF_HUB_VERBOSITY="${HF_HUB_VERBOSITY:-error}" # the place the model comes from asks everybody for an account that nobody needs
 here=$(cd "$(dirname "$0")" && pwd)
 home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
@@ -124,21 +125,21 @@ if [ -z "$drive" ] && [ ! -x "$bin" ]; then
   exit 1
 fi
 # Two windows at once (somebody clicked twice): the second one waits until the first has everything ready. One that was closed in the middle
-# left its folder behind, and its number is nobody's now, or another program's.
+# left its file behind, and the number in it is nobody's now, or another program's. No mkdir here: that of Ubuntu 26.04 tells two programs at
+# the same moment that each of them made the folder.
 turn=$home_dir/installing
 mkdir -p "$home_dir"
-until mkdir "$turn" 2>/dev/null; do
-  owner=$(cat "$turn/pid" 2>/dev/null) || owner=
+until (set -C; echo $$ > "$turn") 2>/dev/null; do
+  owner=$(cat "$turn" 2>/dev/null) || owner=
   case "$owner:$(ps -ww -p "${owner:-0}" -o command= 2>/dev/null)" in
-    :*) [ "${no_owner:=0}" -lt 5 ] || { rm -rf "$turn"; continue; }; no_owner=$((no_owner + 1)) ;;
+    :*) no_owner=$((${no_owner:-0} + 1)); [ "$no_owner" -lt 5 ] || break ;;
     *run-home-worker*) ;;
-    *) rm -rf "$turn"; continue ;;
+    *) rm -f "$turn"; [ -e "$turn" ] || continue; break ;;
   esac
   [ -n "${waits:-}" ] || echo "EngineX OS: another window is getting everything ready; this one waits for it" >&2
   waits=1
   sleep 1
 done
-echo $$ > "$turn/pid"
 # The helper's own Python: made again when it was left half-made, or when the Python it belongs to is gone from this computer.
 "$venv/bin/python3" -c 'import pip' 2>/dev/null || { rm -rf "$venv"; python3 -m venv "$venv"; }
 py=$venv/bin/python3
@@ -377,7 +378,7 @@ if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
     [ "$prepared" != mlx ] || echo "EngineX OS: to fetch the ready-made model on its own (about 670 MB), run: \"$py\" -m demucs_mlx.hub download htdemucs_ft --output-dir \"${DEMUCS_MLX_CACHE_DIR:-$HOME/.cache/demucs-mlx}\" and start this script again" >&2
   fi
 fi
-rm -rf "$turn" # everything is ready: the next window's turn
+rm -f "$turn" # everything is ready: the next window's turn
 if [ -n "$drive" ]; then # #576: this computer alone, for the drive; the decks are not asked
   set -- "$py" "$here/drive_stems.py" --drive "$drive"
   [ -z "$drive_better" ] || set -- "$@" --better

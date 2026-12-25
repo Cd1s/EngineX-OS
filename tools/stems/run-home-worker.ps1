@@ -31,6 +31,7 @@ param(
     [switch]$List
 )
 $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
+if (-not $env:HF_HUB_VERBOSITY) { $env:HF_HUB_VERBOSITY = 'error' } # the place the model comes from asks everybody for an account that nobody needs
 # Not 'Stop': Windows PowerShell 5.1 would turn a probe's stderr (2>$null) into an error. Failures throw.
 $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
