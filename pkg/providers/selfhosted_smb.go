@@ -233,7 +233,7 @@ func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir s
 	}
 	u, _ := smbclient.Parse(p.cfg.URL)
 	// A truncated remote file must not be published as a complete download.
-	return saveStreamToFileLimited(destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()}, maxBytes)
+	return saveStreamComing(ctx, info.Size(), destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()}, maxBytes)
 }
 
 type smbDownload struct {

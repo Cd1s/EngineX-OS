@@ -8,6 +8,8 @@ software sits behind a network cable of its own (a veth pair and a network names
 
 LINK_SONGS=128,90,150: the tempos. LINK_ONLY=first: only the first beats after a hot cue, a seek, PLAY and a CDJ that comes. LINK_LONG=<seconds>: how long the first one plays on by itself.
 LINK_SETTINGS=four_deck_waveform=1,four_deck_role=13: more lines for settings.conf, here a player with the four-deck layout (SBX_BOARD=JP13).
+LINK_ONLY=loads: our deck plays on while the CDJ opens the lists of a music server in its network (a small WebDAV server, 2 MB a second, one list of LINK_MANY=3000 songs) on the
+card of our player and loads songs that are not on the unit: the beats and the sound go on, the song comes at once, waveform and grid a little after it. SBX_BG=1 with it is closer to a unit.
 With --cdj it is that player (it is started by the check).
 """
 import json
@@ -24,6 +26,198 @@ import wave
 OURS, THEIRS = "10.77.0.1", "10.77.0.2"
 NUMBER, MAGIC, NAME = 2, b"Qspt1WmJOL", b"CDJ-3000"
 SO_TIMESTAMPNS = 35
+
+
+# --- a CDJ that loads a song, and a music server ------------------------------------------------------------------------------------------------------------
+class Lists:
+    """One connection of a CDJ to the lists of our player's card (dbserver)."""
+
+    def __init__(self):
+        with socket.create_connection((OURS, 12523), 5) as s:
+            s.sendall(struct.pack(">I", 15) + b"RemoteDBServer\0"); port = struct.unpack(">H", self.exact(s, 2))[0]
+        self.s, self.tx = socket.create_connection((OURS, port), 5), 0
+        self.s.settimeout(20); self.s.sendall(b"\x11\0\0\0\1"); self.exact(self.s, 5); self.ask(0, NUMBER, 0x14)
+
+    @staticmethod
+    def exact(s, n):
+        b = b""
+        while len(b) < n:
+            more = s.recv(n - len(b))
+            if not more:
+                raise OSError("our player hung up")
+            b += more
+        return b
+
+    def ask(self, kind, *args):
+        self.tx += 1
+        b = bytes.fromhex("11872349ae11") + struct.pack(">I", self.tx if kind else 0xfffffffe) + b"\x10" + struct.pack(">H", kind) + bytes([0x0f, len(args), 0x14, 0, 0, 0, 12]) + bytes([6] * len(args) + [0] * (12 - len(args)))
+        self.s.sendall(b + b"".join(b"\x11" + struct.pack(">I", a) for a in args))
+        return self.hear()
+
+    def hear(self):
+        def field():
+            t = self.exact(self.s, 1)[0]
+            if t in (0x0f, 0x10, 0x11):
+                return int.from_bytes(self.exact(self.s, {0x0f: 1, 0x10: 2, 0x11: 4}[t]), "big")
+            n = struct.unpack(">I", self.exact(self.s, 4))[0]
+            return self.exact(self.s, n) if t == 0x14 else self.exact(self.s, 2 * n).decode("utf-16-be").rstrip("\0")
+        field(); field(); kind = field(); n = field(); kinds = field(); out = []
+        for i in range(n):
+            out.append(b"" if i and kinds[i] == 3 and out[i - 1] == 0 else field())  # a blob of no bytes is not on the wire at all
+        return kind, out
+
+    def rows(self, kind, where, *args):
+        k, a = self.ask(kind, where, *args)
+        if k != 0x4000 or a[1] in (0, 0xffffffff):
+            return []
+        k, _ = self.ask(0x3000, where, 0, a[1], 0, a[1], 0xc, 1, 0); out = []
+        while True:
+            k, a = self.hear()
+            if k != 0x4101:
+                return out
+            out.append(a)
+
+    MENU, LOAD = NUMBER << 24 | 1 << 16 | 2 << 8 | 1, NUMBER << 24 | 8 << 16 | 2 << 8 | 1
+
+    def open(self, *names):
+        at, rows = 0, self.rows(0x1105, self.MENU, 0, 0, 1)
+        for i, name in enumerate(names):
+            at = next((r[1] for r in rows if r[3] == name), None)
+            if at is None:
+                return {}
+            rows = self.rows(0x1105, self.MENU, 0, at, int(i < len(names) - 1))
+        return {r[3]: r[1] for r in rows}
+
+
+class Files:
+    """The files of the card, as a CDJ reads them (NFS 2)."""
+
+    def __init__(self):
+        self.s, self.xid, self.slowest, self.again = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0, 0.0, 0
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20); self.s.settimeout(1.2)
+        port = lambda prog, v: struct.unpack(">I", self.call(111, 100000, 2, 3, struct.pack(">4I", prog, v, 17, 0)))[0]
+        self.nfs, mount = port(100003, 2), port(100005, 1)
+        b = self.call(mount, 100005, 1, 1, self.name("/B/"))
+        if b[:4] != b"\0\0\0\0":
+            raise OSError("no card")
+        self.root = b[4:36]
+
+    @staticmethod
+    def name(n):
+        b = n.encode("utf-16-le"); return struct.pack(">I", len(b)) + b + b"\0" * (-len(b) % 4)
+
+    def call(self, port, prog, vers, proc, args):
+        self.xid += 1; b = struct.pack(">10I", self.xid, 0, 2, prog, vers, proc, 0, 0, 0, 0) + args; start = time.time()
+        for _ in range(4):
+            self.s.sendto(b, (OURS, port))
+            try:
+                while True:
+                    r = self.s.recv(65536)
+                    if struct.unpack_from(">I", r)[0] == self.xid:
+                        self.slowest = max(self.slowest, time.time() - start); return r[24:]
+            except socket.timeout:
+                self.again += 1
+        raise OSError("no answer to a file request")
+
+    def find(self, path):
+        h = self.root
+        for n in path.strip("/").split("/"):
+            r = self.call(self.nfs, 100003, 2, 4, h + self.name(n))
+            if r[:4] != b"\0\0\0\0":
+                raise OSError("%s is not there: state %d" % (n, struct.unpack_from(">I", r)[0]))
+            h = r[4:36]
+        return h
+
+    def read(self, h, size, first):
+        n = 0
+        while n < size:
+            r = self.call(self.nfs, 100003, 2, 6, h + struct.pack(">3I", n, 32 << 10, 0)); st = struct.unpack_from(">I", r)[0]
+            got = struct.unpack_from(">I", r, 72)[0] if st == 0 else 0
+            if not got:
+                raise OSError("the song stops at %d of %d: state %d" % (n, size, st))
+            n += got
+            if n == got:
+                first()
+
+
+def load(names, song, say):
+    """What a CDJ does from the tap on a song to its sound, and then what it asks for its screen."""
+    out = dict(load=song)
+    try:
+        lists = Lists()
+        for out["opened"] in range(1, 7):  # a list that is new to the unit takes a moment, and the DJ opens it again
+            rows = lists.open(*names)
+            if song in rows:
+                break
+            time.sleep(2)
+        else:
+            raise OSError("no %r in %s" % (song, " > ".join(names)))
+        start = time.time(); took = lambda: round(1000 * (time.time() - start))
+        k, a = lists.ask(0x2102, Lists.LOAD, rows[song])
+        if k != 0x4000:
+            raise OSError("cannot be loaded")
+        lists.ask(0x3000, Lists.LOAD, 0, a[1], 0, a[1], 0xc, 1, 0); info = []
+        while True:
+            k, a = lists.hear()
+            if k == 0x4201:
+                break
+            info.append(a)
+        path, size = next((r[3], r[0]) for r in info if str(r[3]).startswith("/Contents/")); out["known"] = took()
+        files = Files(); h = files.find(path); files.read(h, size, lambda: out.update(first=took())); out.update(whole=took(), size=size, slowest=round(1000 * files.slowest), again=files.again); say(**out)
+        word = lambda t: int.from_bytes(t, "little")
+        out = dict(screen=song); seen = time.time()
+        while time.time() - seen < 120 and "grid" not in out:
+            k, a = lists.ask(0x2c04, Lists.LOAD, rows[song], word(b"PWV7"), word(b"2EX\0"))
+            if "wave" not in out and k == 0x4f02 and len(a) > 3 and len(a[3]) > 1000:
+                out["wave"] = took()
+            k, a = lists.ask(0x2204, Lists.LOAD, rows[song])
+            if k == 0x4602 and len(a) > 3 and len(a[3]) > 640:
+                out["grid"] = took()
+            time.sleep(0.2)
+    except Exception as e:
+        out["error"] = "%s: %s" % (type(e).__name__, e)
+    say(**out)
+
+
+def server(folder, rate, many):
+    """A music server of the DJ's own (WebDAV): the folder Sets with songs, and a long one."""
+    import http.server
+    import urllib.parse
+    songs = {"/music/Sets/" + n: os.path.join(folder, n) for n in sorted(os.listdir(folder))}
+    dirs = {"/music/": ["/music/Sets/", "/music/Many/"], "/music/Sets/": list(songs), "/music/Many/": ["/music/Many/Song number %d.mp3" % i for i in range(many)]}
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def send(self, code, kind, b, **head):
+            self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(b)))
+            for k, v in head.items():
+                self.send_header(k.replace("_", "-"), v)
+            self.end_headers(); start = time.time()
+            for at in range(0, len(b), 16384):
+                self.wfile.write(b[at:at + 16384])
+                if len(b) > 1 << 20:
+                    time.sleep(max(0, start + at / rate - time.time()))
+
+        def do_PROPFIND(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0)); at = urllib.parse.unquote(self.path)
+            at = at if at.endswith("/") or at in songs else at + "/"
+            if at not in dirs:
+                return self.send(404, "text/plain", b"")
+            row = lambda p: "<D:response><D:href>%s</D:href><D:propstat><D:prop><D:displayname>%s</D:displayname><D:resourcetype>%s</D:resourcetype><D:getcontentlength>%d</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>" % (
+                urllib.parse.quote(p), p.strip("/").rsplit("/", 1)[-1], "<D:collection/>" if p in dirs else "", os.path.getsize(songs[p]) if p in songs else 0 if p in dirs else 9000000)
+            self.send(207, "application/xml", ('<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">' + "".join(row(p) for p in [at] + dirs[at]) + "</D:multistatus>").encode())
+
+        def do_GET(self):
+            path = songs.get(urllib.parse.unquote(self.path))
+            if not path:
+                return self.send(404, "text/plain", b"")
+            b = open(path, "rb").read(); part = self.headers.get("Range", ""); kind = "audio/mpeg" if path.endswith("mp3") else "audio/wav"
+            if part.startswith("bytes="):
+                x, y = part[6:].split("-"); x, y = (int(x), min(int(y or len(b) - 1), len(b) - 1)) if x else (len(b) - int(y), len(b) - 1)
+                return self.send(206, kind, b[x:y + 1], Content_Range="bytes %d-%d/%d" % (x, y, len(b)))
+            self.send(200, kind, b)
+    http.server.ThreadingHTTPServer((THEIRS, 4533), Answer).serve_forever()
 
 
 # --- the player -----------------------------------------------------------------------------------------------------------------------------------------------
@@ -132,6 +326,10 @@ def cdj():
     say(ready=1)
     for line in sys.stdin:
         q = json.loads(line)
+        if "serve" in q:
+            threading.Thread(target=server, args=(q["serve"], q["rate"], q["many"]), daemon=True).start()
+        if "load" in q:
+            threading.Thread(target=load, args=(q["from"], q["load"], say), daemon=True).start()
         if "ask" in q:
             socks[50001].sendto(hand(0x26, 0x28), (OURS, 50001))
         for k in ("play", "master", "off"):
@@ -230,6 +428,8 @@ def run(ask):
         ask.say("      deck %d: %s" % (d, ask.state(d)["bpm"]))
 
     first = 1
+    if os.environ.get("LINK_ONLY") == "loads":
+        loads(ask, play, span, tell, heard); return finish(ask, player, moves, heard, told)
     play(first); time.sleep(4); ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first); time.sleep(2)
     cue = lambda: ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first)
     begin("a hot cue", cue); begin("a hot cue again", cue)
@@ -285,6 +485,38 @@ def run(ask):
         play(d); span("%g BPM" % bpm, 8, 2); play(d, False); time.sleep(0.5)
     time.sleep(0.5)
     finish(ask, player, moves, heard, told)
+
+
+def loads(ask, play, span, tell, heard):
+    """A CDJ takes songs from a music server while our deck plays."""
+    folder, many = ask.work + "/server", int(os.environ.get("LINK_MANY", "3000")); os.makedirs(folder, exist_ok=True)
+    for name, bpm in (("Ebb", 126), ("High", 124), ("Low", 122), ("Neap", 121), ("Rip", 119)):  # the order of the list
+        wav = "%s/%s Tide.wav" % (folder, name); song(wav, bpm, 240)
+        if subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-b:a", "320k", wav[:-4] + ".mp3"]).returncode == 0:
+            os.remove(wav)
+    tell(serve=folder, rate=2_000_000, many=many); conf = os.path.dirname(ask.conf) + "/nas.json"
+    with open(conf + ".new", "w") as f:
+        json.dump({"webdav": [{"name": "My Server", "url": "http://%s:4533/music" % THEIRS, "enabled": True}]}, f)
+    os.rename(conf + ".new", conf); tell(off=True); time.sleep(4); tell(off=False)
+    r = urllib.request.Request("http://%s:4533/music/Sets/" % THEIRS, method="PROPFIND")
+    ask.check(b"Rip" in urllib.request.urlopen(r, timeout=5).read(), "the music server answers")
+    play(1); time.sleep(20); span("before", 8)
+
+    def take(name, seconds, *where):
+        n = len(heard); tell(load=name, **{"from": where}); span("a CDJ loads %s" % name, seconds)
+        got = next((h for h in heard[n:] if h.get("load") == name), {})
+        ask.check("first" in got and "error" not in got and got["first"] < 1500 and got["again"] == 0, "%s: %s" % (name, " ".join("%s %s" % (k, v) for k, v in got.items() if k != "load") or "no answer"))
+        return got
+    take("Rip Tide", 24, "My Server", "Sets")   # none of the first three, which are fetched ahead
+    span("its songs are analysed", 20)
+    tell(load="Song number 5", **{"from": ("My Server", "Many")}); span("it opens a list of %d songs, and a song that does not come" % many, 14)
+    bad = next((h for h in reversed(heard) if h.get("load") == "Song number 5"), {})
+    ask.check("cannot be loaded" in bad.get("error", ""), "a song that the server does not have: %s" % (bad or "no answer"))
+    take("Neap Tide", 24, "My Server", "Sets")  # with the long list on the card
+    take("Low Tide", 12, "My Server", "Sets")   # fetched ahead
+    for h in heard:
+        if "screen" in h:
+            ask.say("     ", h)
 
 
 def finish(ask, player, moves, heard, told):

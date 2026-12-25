@@ -590,13 +590,63 @@ func (j *Jobs) Fetch(wait context.Context, session string, t providers.Track, gu
 // FetchAt is Fetch for a track listed at NAS generation gen: once the NAS server,
 // share or root changed since, a NAS track is neither played nor filed (#335).
 func (j *Jobs) FetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64) (string, error) {
-	return j.fetchAt(wait, session, t, guest, gen, false)
+	return j.fetchAt(wait, session, t, guest, gen, false, nil)
 }
 
 // FetchNoImport downloads t into the local stream cache without queueing
 // Engine library import/SQLite writes (#49).
 func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, error) {
-	return j.fetchAt(wait, "", t, false, j.NASGen(), true)
+	return j.fetchAt(wait, "", t, false, j.NASGen(), true, nil)
+}
+
+// openFetch is a download for a player on the link: only from the source the track is listed at, and only when that hands out plain files.
+// coming hears of the file while it comes in (providers.WithIncoming).
+type openFetch struct {
+	coming func(path string, size int64)
+}
+
+var errNotOpen = errors.New("this source hands out no plain files")
+
+// openSource reports that a service hands out plain files of the DJ's own account or server. The others are copy protected, or play what
+// another service has: a player on the link is not offered their songs before they are on the unit.
+func openSource(provider string) bool {
+	switch provider {
+	case "soundcloud", "netease", "webdav", "subsonic", "plex", "smb":
+		return true
+	}
+	return false
+}
+
+// FetchOpen is FetchNoImport for a player on the link that takes a song which is not on the unit.
+func (j *Jobs) FetchOpen(wait context.Context, session string, t providers.Track, gen uint64, coming func(path string, size int64)) (string, error) {
+	if !openSource(t.Provider) || t.PreviewOnly {
+		return "", errNotOpen
+	}
+	return j.fetchAt(wait, session, t, false, gen, true, &openFetch{coming})
+}
+
+func (j *Jobs) acquireOpen(ctx context.Context, session string, t providers.Track) (providers.Track, *deemixclient.Download, error) {
+	switch t.Provider {
+	case "soundcloud":
+		dl, err := j.fromSoundCloud(ctx, t)
+		return t, dl, err
+	case "netease":
+		if dl := j.p.Deemix.Cached("netease-" + t.ID); dl != nil {
+			return t, dl, nil
+		}
+		j.mu.Lock()
+		lookup := j.netease
+		j.mu.Unlock()
+		if lookup != nil {
+			if n := lookup(session, false); n != nil {
+				return j.fromNetease(ctx, n, t)
+			}
+		}
+	case "webdav", "subsonic", "plex", "smb":
+		dl, err := j.fromSelfHosted(ctx, t)
+		return t, dl, err
+	}
+	return t, nil, errNotOpen
 }
 
 // StreamAppleMusic streams a helper response to write while atomically filling
@@ -797,7 +847,7 @@ func (j *Jobs) StreamAppleMusic(wait context.Context, session string, t provider
 	return finish(finalName, nil)
 }
 
-func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (result string, resultErr error) {
+func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (result string, resultErr error) {
 	if j.p.Catalog == nil || j.p.Deemix == nil {
 		return "", errors.New("pipeline is not configured")
 	}
@@ -874,7 +924,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	// the cache for the next load (S24).
 	go func() {
 		defer j.fetchWG.Done()
-		path, err := j.fetchOwned(deemixclient.WithFirst(j.ctx, ownerFlight.first), key, session, t, guest, gen, skipImport)
+		path, err := j.fetchOwned(deemixclient.WithFirst(j.ctx, ownerFlight.first), key, session, t, guest, gen, skipImport, open)
 		if path == "" && err == nil {
 			err = errors.New("fetch aborted")
 		}
@@ -896,10 +946,17 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
-func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
+func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (string, error) {
 	ctx, cancel := context.WithTimeout(providers.WithLinePatience(ctx), j.timeout())
 	defer cancel()
-	matched, dl, err := j.acquire(ctx, session, t, guest, nil)
+	var matched providers.Track
+	var dl *deemixclient.Download
+	var err error
+	if open != nil {
+		matched, dl, err = j.acquireOpen(providers.WithIncoming(ctx, open.coming), session, t)
+	} else {
+		matched, dl, err = j.acquire(ctx, session, t, guest, nil)
+	}
 	if err != nil {
 		return "", err
 	}

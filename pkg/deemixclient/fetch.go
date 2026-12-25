@@ -433,6 +433,13 @@ func overCuts(ctx context.Context, f *os.File, fetch func() error) error {
 	}
 }
 
+// coming tells whoever reads along where the file is and how long it will be.
+func coming(ctx context.Context, f io.Writer, size int64) {
+	if file, ok := f.(*os.File); ok {
+		providers.Incoming(ctx, file.Name(), size)
+	}
+}
+
 // splitBytes is the size of one ranged request; partsAtOnce of them fit in memory.
 const splitBytes = 2 << 20
 
@@ -462,6 +469,7 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
+		coming(ctx, f, resp.ContentLength)
 		n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
 		stalled := reqCtx.Err() != nil
 		cleanup()
@@ -483,6 +491,7 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		cleanup()
 		return errors.New("audio: unexpected byte range")
 	}
+	coming(ctx, f, total)
 	n, err := io.Copy(f, io.LimitReader(sr, to+2))
 	stalled := reqCtx.Err() != nil
 	cleanup()
@@ -857,6 +866,7 @@ func (c *Client) fetchWhole(ctx context.Context, f io.Writer, address string) er
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("audio: HTTP %d", resp.StatusCode)
 	}
+	coming(ctx, f, resp.ContentLength)
 	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
 	n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
 	sr.Stop()
