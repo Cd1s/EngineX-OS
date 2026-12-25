@@ -115,6 +115,36 @@ for (const d of [1, 2]) {
 }
 """)
 
+    def test_a_deck_comes_back_when_the_service_was_away_at_that_moment(self):
+        self.sim(self.LIST + """
+// stream-sync starts anew just when something ends: what was asked of it is lost, and the hook would go on with what it was told last
+{ // a hand in the middle of a mix: the old song would go on being faded out
+  const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(4000)
+  u.away = true; u.touchMixer(2, "Equalizer/EqLow", 0.1); u.run(2500); u.away = false; u.run(700)
+  assert.equal(u.root.scAm.phase, "wait"); assert.deepEqual([u.deck[1].gain, u.deck[2].gain], [1, 1], "a hand")
+}
+{ // switched off in the middle of it
+  const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(4000)
+  u.away = true; u.root.scAutoMixOn = false; u.root.scAmSwitched(); u.run(2500); u.away = false; u.run(700)
+  assert.deepEqual([u.deck[1].gain, u.deck[2].gain], [1, 1], "switched off"); const asked = u.requests.length
+  u.run(20000); assert.equal(u.requests.length, asked, "and then nothing is asked any more")
+}
+{ // the free deck, silent while its song is loaded: the DJ takes it for another one
+  const u = make({list, others: [song(77, 120, 200000)]}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "load" && s.root.scAm.pressed)
+  u.away = true; u.until(s => s.root.scAm.phase === "ready"); assert.equal(u.deck[2].gain, 0); u.run(1500); u.away = false; u.run(700)
+  assert.equal(u.deck[2].gain, 1, "as soon as the service is there again")
+}
+{ // it never comes back: nobody asks for the silence any more, so it ends
+  const u = make({list, loadMs: 9000}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "load" && s.root.scAm.pressed); u.run(3000)
+  u.away = true; const at = u.now; u.until(s => s.deck[2].gain === 1); assert.ok(u.now - at <= 12500, "silent for " + (u.now - at))
+}
+{ // a song that takes long to come: silent all the while, as before
+  const u = make({list, loadMs: 30000}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "load" && s.root.scAm.pressed); u.run(100)
+  let least = 0; u.run(28000, s => { least = Math.max(least, s.deck[2].gain) }); assert.equal(least, 0)
+  u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix")
+}
+""")
+
     def test_after_a_hand_the_old_song_ends_and_continue_does_not_start_a_third(self):
         self.sim(self.LIST + """
 const u = make({list}); u.begin(1, 0)

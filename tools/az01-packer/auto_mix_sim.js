@@ -121,6 +121,7 @@ function unit(source, opts) {
             return {open(method, url) { this.method = method; this.url = new URL(url) }, send() {
                 const x = this, q = this.url.searchParams, path = this.url.pathname.split("/").pop()
                 sim.requests.push([sim.now, path])
+                if (sim.away) { sim.later.push([sim.now + 5, () => { x.readyState = 4; x.status = 0; x.responseText = ""; x.onreadystatechange() }]); return } // stream-sync is starting anew
                 const answer = v => sim.later.push([sim.now + 20, () => { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify(v); x.onreadystatechange() }])
                 if (path === "fade") {
                     for (let d = 1; d <= 4; d++) if (q.get("d" + d)) {
@@ -184,7 +185,7 @@ function unit(source, opts) {
         for (const end = sim.now + ms; sim.now < end;) {
             sim.step(10)
             if (each && each(sim)) return true
-            if (sim.now >= next && !sim.frozen) { root.scAmTick(sim.now); next = sim.now + (root.scAmQuick ? 50 : 250) }
+            if (sim.now >= next && !sim.frozen && (root.scAutoMixOn || root.scAmQuick)) { root.scAmTick(sim.now); next = sim.now + (root.scAmQuick ? 50 : 250) }
         }
         return false
     }
