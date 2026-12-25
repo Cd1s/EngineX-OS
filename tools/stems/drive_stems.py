@@ -323,7 +323,9 @@ def sound(path):
                 if packet is None:
                     break
                 if whole and lead is None and packet.pts is not None:
-                    lead = max(0, round(-packet.pts * packet.time_base * rate))  # the encoder's delay
+                    lead = max(0, round(-packet.pts * packet.time_base * rate))  # the encoder's delay, as an edit list has it
+                    if codec == 'aac' and s.start_time is not None:  # iTunes names it in a tag (iTunSMPB) instead: the first packet is at 0, the song begins later
+                        lead = max(lead, round((s.start_time - packet.pts) * packet.time_base * rate))
                 frames = packet.decode()
             except av.error.FFmpegError as e:
                 if e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.ENOENT) or gone():
