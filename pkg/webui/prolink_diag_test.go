@@ -29,6 +29,27 @@ func TestListeningSockets(t *testing.T) {
 	}
 }
 
+func TestProlinkDiagReportsLegacySecurityMode(t *testing.T) {
+	d := prolinkDiag{}
+	d.Settings.ProlinkShare = true
+	d.Export = prolink.ExportStatus{Enabled: true, SecurityMode: prolink.ProlinkSecurityLegacy, Number: 4}
+	var found bool
+	for _, c := range d.checks() {
+		if c.Item == "Pro DJ Link security" {
+			found = true
+			if c.Level != "WARN" || !strings.Contains(c.Detail, "legacy-unencrypted") || !strings.Contains(c.Detail, "secure interop is unverified") || !strings.Contains(c.Detail, "operator confirmation") {
+				t.Fatalf("security diagnostic = %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing Pro DJ Link security diagnostic")
+	}
+	if report := d.markdown(); !strings.Contains(report, "security=legacy-unencrypted") {
+		t.Fatalf("markdown omitted security mode:\n%s", report)
+	}
+}
+
 func TestNFSPortProbe(t *testing.T) {
 	nfs := &prolink.NFSServer{Root: t.TempDir()}
 	if err := nfs.Listen("127.0.0.1:0"); err != nil {

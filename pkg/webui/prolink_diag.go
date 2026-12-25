@@ -273,6 +273,16 @@ func (d prolinkDiag) checks() []diagCheck {
 		} else {
 			add("FAIL", "Export running", "switched on but not running: insert a USB/SD with a Rekordbox export or an Engine library, or another program holds UDP 111 / TCP 12523")
 		}
+		if d.Export.Enabled {
+			switch d.Export.SecurityMode {
+			case prolink.ProlinkSecurityLegacy:
+				add("WARN", "Pro DJ Link security", "legacy-unencrypted; firmware 3.64 secure interop is unverified; the deck may request operator confirmation, which does not establish secure compatibility")
+			case prolink.ProlinkSecuritySecure:
+				add("FAIL", "Pro DJ Link security", "secure mode is not supported by this build")
+			default:
+				add("FAIL", "Pro DJ Link security", "unknown mode; refusing encrypted or unspecified traffic")
+			}
+		}
 	}
 	if d.Settings.FourDeckWaveform && d.Settings.FourDeckRoleActive == "" {
 		add("WARN", "4-deck role", "4-deck waveform is on but Engine has not applied a role yet: restart Engine")
@@ -303,7 +313,7 @@ func (d prolinkDiag) checks() []diagCheck {
 
 	if d.Settings.ProlinkShare && !d.UnknownForm.IsZero() {
 		add("WARN", "Unknown form of Pro DJ Link", "another player spoke a form of Pro DJ Link that EngineX does not know, last at "+d.UnknownForm.UTC().Format("15:04:05")+
-			" UTC. Players with AlphaTheta's encrypted Pro DJ Link (CDJ-3000 firmware 3.64, CDJ-3000X 1.83 and later) cannot link with units of other makers; the log has the first bytes")
+			" UTC. This may be a secure firmware path; EngineX has no authorized secure integration, and the log has the first bytes")
 	}
 	if d.Settings.ProlinkShare && len(d.Peers) == 0 {
 		add("WARN", "Discovery", "no other Pro DJ Link device seen: same switch/cable, CDJ powered on, LINK enabled")
@@ -346,7 +356,7 @@ func (d prolinkDiag) markdown() string {
 	p("### EngineX OS Pro DJ Link diagnostic\n\n")
 	p("| | |\n|---|---|\n| Version | %s |\n| Model / board | %s / %s |\n| Time (UTC) | %s |\n", d.Version, d.Model, d.Board, d.Time.Format(time.RFC3339))
 	p("| prolinkShare | %s |\n| fourDeckWaveform | %s |\n| fourDeckRoleActive | %s |\n", yes(d.Settings.ProlinkShare), yes(d.Settings.FourDeckWaveform), d.Settings.FourDeckRoleActive)
-	p("| Export | running=%s player=%d NFS=%s |\n| Shadow decks | %d |\n\n", yes(d.Export.Enabled), d.Export.Number, d.ExportNFS, d.ShadowDecks)
+	p("| Export | running=%s player=%d security=%s NFS=%s |\n| Shadow decks | %d |\n\n", yes(d.Export.Enabled), d.Export.Number, d.Export.SecurityMode, d.ExportNFS, d.ShadowDecks)
 	p("#### Checks\n\n| Result | Item | Detail |\n|---|---|---|\n")
 	for _, c := range d.Checks {
 		p("| %s | %s | %s |\n", c.Level, c.Item, c.Detail)

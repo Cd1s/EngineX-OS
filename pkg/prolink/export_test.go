@@ -85,6 +85,36 @@ func TestExportDefaultOffIsInert(t *testing.T) {
 	}
 	e.Close()
 }
+
+func TestExportReportsLegacySecurityMode(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	e := NewExporter(testExportConfig(root))
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Status().SecurityMode; got != ProlinkSecurityLegacy {
+		t.Fatalf("security mode %q, want %q", got, ProlinkSecurityLegacy)
+	}
+}
+
+func TestExportRejectsUnsupportedSecurityMode(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	for _, mode := range []string{ProlinkSecuritySecure, "unknown-encrypted"} {
+		cfg := testExportConfig(root)
+		cfg.SecurityMode = mode
+		e := NewExporter(cfg)
+		if err := e.SetEnabled(true); err == nil || !strings.Contains(err.Error(), "refusing to send") {
+			t.Fatalf("mode %q: error = %v", mode, err)
+		}
+		if got := e.Status(); got != (ExportStatus{}) {
+			t.Fatalf("mode %q started export: %+v", mode, got)
+		}
+	}
+}
+
 func TestExportToggleAndCollision(t *testing.T) {
 	root := t.TempDir()
 	testfixture.Export(t, root)
@@ -1190,7 +1220,7 @@ func TestExportFirmwareNotOlderThanPlayers(t *testing.T) {
 	r := &exportRun{player: 3}
 	ip := net.IPv4(127, 63, 0, 2)
 	for _, c := range []struct{ heard, want string }{
-		{"", "3.30"}, {"1.44", "3.30"}, {"3.41", "3.41"}, {"3.3\x00", "3.41"}, {"x.99", "3.41"}, {"9999", "3.41"}, {"3.30", "3.41"}, {"4.02", "4.02"}, {"1.85", "4.02"},
+		{"", "3.30"}, {"1.44", "3.30"}, {"3.41", "3.41"}, {"3.3\x00", "3.41"}, {"x.99", "3.41"}, {"9999", "3.41"}, {"3.30", "3.41"}, {"3.64", "3.64"}, {"4.02", "4.02"}, {"1.85", "4.02"},
 	} {
 		if c.heard != "" {
 			r.heardLocked(ip, status(c.heard))

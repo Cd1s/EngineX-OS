@@ -34,6 +34,11 @@ type ExportConfig struct {
 	MAC                                                          net.HardwareAddr
 	DBAddr, PortmapAddr, DiscoveryAddr, StatusAddr, AnnounceAddr string
 	ProbeDuration                                                time.Duration
+	// SecurityMode selects the wire security mode. The empty value is the
+	// supported legacy plaintext path. Secure Pro DJ Link is intentionally not
+	// implemented until an authorized integration supplies its protocol and
+	// authentication mechanism.
+	SecurityMode string
 	// Observe receives valid status packets captured on the shared status port.
 	Observe    func(Device)
 	MediaCache *MediaCache // optional incoming status enrichment; allocated only while ON
@@ -58,6 +63,7 @@ type ExportConfig struct {
 
 type ExportStatus struct {
 	Enabled          bool   `json:"enabled"`
+	SecurityMode     string `json:"securityMode,omitempty"`
 	Number           byte   `json:"number"`
 	Players          string `json:"players,omitempty"` // one per deck of this unit: "1,3"
 	Root             string `json:"root,omitempty"`
@@ -66,6 +72,14 @@ type ExportStatus struct {
 	DiscoveryAddress string `json:"discoveryAddress,omitempty"`
 	StatusAddress    string `json:"statusAddress,omitempty"`
 }
+
+const (
+	// ProlinkSecurityLegacy is the only wire mode implemented by this package.
+	ProlinkSecurityLegacy = "legacy-unencrypted"
+	// ProlinkSecuritySecure names the vendor-secure mode without claiming to
+	// implement it; selecting it must fail closed in startExport.
+	ProlinkSecuritySecure = "secure"
+)
 
 // Exporter is inert until SetEnabled(true): constructing it, asking its status,
 // or disabling it binds no sockets and starts no goroutines or timers.
@@ -484,7 +498,7 @@ func (e *Exporter) Status() ExportStatus {
 		players = append(players, strconv.Itoa(int(n)))
 	}
 	r.mu.Unlock()
-	st := ExportStatus{Enabled: true, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
+	st := ExportStatus{Enabled: true, SecurityMode: r.securityMode, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
 	r.mu.Lock()
 	st.Root = r.root
 	offered := r.driveLocked() || r.streamedLocked() != nil // the servers stay when a drive is pulled, with nothing in them
@@ -599,6 +613,7 @@ type exportRun struct {
 	mu                       sync.Mutex
 	peers                    map[string]exportPeer
 	player                   byte
+	securityMode             string
 	probed                   bool
 	mounted                  bool
 	linkOnly                 bool // active Pro DJ Link presence without a local USB/Engine export root
@@ -1010,6 +1025,13 @@ func (r *exportRun) mountedNowLocked() bool {
 }
 
 func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt *atomic.Int64) (*exportRun, error) {
+	securityMode := cfg.SecurityMode
+	if securityMode == "" {
+		securityMode = ProlinkSecurityLegacy
+	}
+	if securityMode != ProlinkSecurityLegacy {
+		return nil, fmt.Errorf("prolink: unsupported security mode %q; refusing to send unknown or encrypted traffic", securityMode)
+	}
 	root := cfg.Root
 	if root == "" {
 		if roots := cfg.drives(); len(roots) > 0 {
@@ -1054,7 +1076,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 		}
 		nfs.Streams = cfg.Streams
 	}
-	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac,
+	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, securityMode: securityMode,
 		peers: make(map[string]exportPeer), done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1), positionWake: make(chan struct{}, 1)}
 	r.takeLocked(media)
 	if nfs != nil {
