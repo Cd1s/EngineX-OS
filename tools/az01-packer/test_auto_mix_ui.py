@@ -288,6 +288,25 @@ const w = make({list}); w.root.scAutoMixReturn = false; w.begin(1, 0); w.until(x
 assert.ok(Math.abs(w.bpm(w.starts[0][1]) - 120) < 0.01)
 """)
 
+    def test_a_deck_gets_its_own_pitch_back_when_its_song_is_over(self):
+        self.sim("""
+// 126 came in at 120 and stays there. 150 is out of reach, and 127 comes next on the deck of the 126: at its own tempo, not 5 % slower
+const list = [song(1, 120, 80000), song(2, 126, 80000), song(3, 150, 80000), song(4, 127, 80000)]
+let u = make({decks: 2, list}); u.root.scAutoMixReturn = false; u.begin(1, 0)
+u.until(s => s.starts.length === 1); u.run(20000); assert.ok(Math.abs(u.bpm(2) - 120) < 0.01)
+u.until(s => s.starts.length === 3); assert.deepEqual(u.starts[2].slice(1), [2, 4, "mix"]); assert.equal(u.deck[2].speed, 0.5); assert.equal(u.bpm(2), 127)
+// a transition that is called off when SYNC has set the tempo already: the next one finds the deck's own pitch
+u = make({decks: 2, list}); u.root.scAutoMixReturn = false; u.begin(1, 0); u.until(s => s.root.scAm.phase === "armed" && s.deck[2].sync !== "Off"); u.run(100)
+u.deck[2].speed = 0.2; u.deck[1].pos -= 30000; u.until(s => s.root.scAm.phase === "wait"); u.root.scAutoMixSync = false
+u.until(s => s.starts.length === 1); assert.equal(u.deck[2].speed, 0.5)
+// the DJ's own pitch, 1 % up, is what comes back
+u = make({decks: 2, list}); u.root.scAutoMixReturn = false; u.deck[2].speed = u.deck[2].hand = 0.5625; u.begin(1, 0)
+u.until(s => s.starts.length === 3); assert.equal(u.deck[2].speed, 0.5625)
+// a hand on the pitch fader after the transition: that is the deck's pitch now
+u = make({decks: 2, list}); u.root.scAutoMixReturn = false; u.begin(1, 0); u.until(s => s.starts.length === 1); u.run(20000); u.deck[2].speed = u.deck[2].hand = 0.45
+u.until(s => s.starts.length === 3); assert.equal(u.deck[2].speed, 0.45)
+""")
+
     def test_switched_on_late_and_off_in_the_middle(self):
         self.sim(self.LIST + """
 let u = make({list}); u.begin(1, 0); u.deck[1].pos = 65000 // 15 s are left, the place for four bars is 8 s away

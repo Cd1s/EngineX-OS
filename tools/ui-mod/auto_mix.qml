@@ -41,6 +41,7 @@
 		onTriggered: root.scAmTick(Date.now())
 	}
 	property int scAmKeepSpeed: 0 // "Restore BPM on Sync Off" (#289) leaves this deck alone once: its SYNC is switched off here, and a jump of the tempo would be heard
+	property var scAmPitch: ({}) // decks whose tempo a transition has changed: {was: the deck's own pitch, now: what we have left there}
 	property bool scAmQuick: false // a transition is near or runs, or a tempo glides
 
 	readonly property int scAmLeadMs: 40000   // so long before the transition the next song is loaded: a stream has to come, a new song has to be analysed
@@ -181,9 +182,18 @@
 	// The unit's SYNC button on the deck that comes in. With the official Sync Mode on Tempo it would only match the speed and the beats would fall beside
 	// each other, so that setting stands on Beat during the transition. Engine switches SYNC off on every deck when it changes: it can go back at the end only.
 	function scAmSyncOn(d) {
+		const s = root.scTr("/Engine/Deck" + d + "/Speed"), mine = scAmPitch[d]
+		if (s && !(mine && Math.abs(s.value - mine.now) < 0.0005)) scAmPitch[d] = {was: s.value, now: -1}
 		const p = scAmSyncPref, beat = p && p.string === "Tempo" ? Array.from(p.entries || []).indexOf("Beat") : -1
 		if (beat >= 0) { scAmSyncWas = p.index; p.index = beat }
 		scPress("/Engine/Deck" + d + "/Sync")
+	}
+	// The song on this deck is over. Its tempo control stands where the deck had it before, or the next song would come in too slow or too fast; not when
+	// a hand has moved it since.
+	function scAmPitchBack(d) {
+		const s = root.scTr("/Engine/Deck" + d + "/Speed"), mine = scAmPitch[d]
+		if (s && mine && Math.abs(s.value - mine.now) < 0.0005) s.value = mine.was
+		delete scAmPitch[d]
 	}
 	function scAmSyncBack() {
 		if (scAmSyncWas < 0) return
@@ -290,7 +300,11 @@
 	}
 	function scAmBack(why) { // nothing has been heard yet
 		if (scAm.phase === "armed") scAmFade("d" + scAm.into + "=free")
-		if (scAm.unsync) scPress("/Engine/Deck" + scAm.into + "/UnSync")
+		if (scAm.unsync) {
+			const speed = root.scTr("/Engine/Deck" + scAm.into + "/Speed")
+			if (speed && scAmPitch[scAm.into]) scAmPitch[scAm.into].now = speed.value // put back when the deck is used again: SYNC is still on now
+			scPress("/Engine/Deck" + scAm.into + "/UnSync")
+		}
 		scAmOver(why)
 	}
 	// Plain Continue for this song. The next one that is on the free deck already is taken off again: Engine passes over a song that is on a deck,
@@ -353,6 +367,7 @@
 		if (!scAm.set) {
 			scAm.set = true; scAm.at = now
 			scAm.glide = null // the tempo stands during a transition
+			scAmPitchBack(scAm.into)
 			const n = scAm.next
 			if (n && n.inMs >= 0) scAmSeek(scAm.into, n.inMs, b.len)
 			if (scAm.inTime) {
@@ -411,7 +426,9 @@
 		}
 		scAmFade("d" + scAm.out + "=free&d" + scAm.into + "=free")
 		scAm.played[scAm.out] = scAm.song
-		const d = scAm.into, inTime = scAm.inTime
+		const d = scAm.into, inTime = scAm.inTime, speed = root.scTr("/Engine/Deck" + d + "/Speed")
+		scAmPitchBack(scAm.out)
+		if (scAmPitch[d] && speed) scAmPitch[d].now = speed.value
 		if (scAm.unsync) { scAmKeepSpeed = d; scAm.unsync = false; scPress("/Engine/Deck" + d + "/UnSync") }
 		scAmOver("")
 		if (inTime && scAutoMixReturn) scAm.glide = {deck: d, song: b.song, at: now + 1000, ms: scAmGlideBars * 4 * 60000 / Math.max(60, b.bpm), from: -1, wrote: -1}
@@ -438,5 +455,6 @@
 		if (b.sync !== "Off" || Math.abs(speed.value - g.wrote) > 0.002 || Math.abs(speed.softValue - g.hand) > 0.03 && speed.softValue !== speed.value) { scAm.glide = null; return }
 		const k = Math.min(1, (now - g.at) / g.ms)
 		g.wrote = speed.value = k >= 1 ? 0.5 : g.from + (0.5 - g.from) * k
+		if (scAmPitch[g.deck]) scAmPitch[g.deck].now = g.wrote
 		if (k >= 1) scAm.glide = null
 	}
