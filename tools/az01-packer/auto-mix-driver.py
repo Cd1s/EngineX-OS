@@ -482,6 +482,7 @@ TOUCH = [
     ("the fader of the old deck", "tr('/Engine/Mixer/Channel%(out)d/Volume/Level').value=0.8", "mixer"),
     ("the filter of the new deck", "tr('/Engine/Mixer/Channel%(into)d/SweepFx/Value').value=0.6", "mixer"),
     ("the EQ of the new deck", "tr('/Engine/Mixer/Channel%(into)d/Equalizer/EqLow').value=0.4", "mixer"),
+    ("the new deck is emptied", "root.scPress('/Engine/Deck%(into)d/Unload')", "load"),
     ("LOAD on the new deck", "load('/media/STICK/music/%(other)s', %(into)d)", "load"),
 ]
 
@@ -529,7 +530,9 @@ def case_touch(names, ends):
         check(back == [1.0, 1.0], "%s: both decks at their full level" % what, back)
         plays = q["decks"][i]["plays"], q["decks"][j]["plays"]
         want = (True, True) if kind != "stops" else (("Deck%(out)d" not in code), ("Deck%(into)d" not in code))
-        check(plays == want or kind in ("load", "platter"), "%s: nothing else is stopped" % what, plays)
+        if kind in ("load", "platter"):  # what Engine itself does with the new deck: the old song plays on in any case
+            plays, want = plays[:1], (True,)
+        check(plays == want, "%s: nothing else is stopped" % what, plays)
         _, x = heard(f0 - RATE // 10, RATE)
         y = x[:, 0] if not PLAYER else x[:, 0] + x[:, 2]
         say("INFO", "%s: steepest step in the sound" % what, "%.3f" % float(np.abs(np.diff(y)).max()))
