@@ -152,21 +152,22 @@ def echo(x, sr, kind):
     return np.abs(np.fft.ifft(f))[:len(x) - len(m)]
 
 
-def apart(x, sr, kinds, start, end):
-    """How far each beat of the song that comes is from the nearest one of the song that goes, in ms. The one that goes gets quieter all the time, so
-    its beat is looked for around each beat of the other, and only one that stands out counts."""
+def apart(x, sr, kinds, beat, start, end):
+    """How far the beats of the song that goes are from those of the song that comes, in ms, one number per beat. Where each song has its beats is
+    found over all of them together, so that a real difference is seen and a single noise is not; then every beat is measured where it stands out."""
     old, new = echo(x, sr, kinds[0]), echo(x, sr, kinds[1])
-    i, last, top, out = int((start + 0.15 * (end - start)) * sr), int((start + 0.9 * (end - start)) * sr), np.percentile(new, 99.9), []
-    while i < last:
-        if new[i] <= top / 5:
-            i += 1
-            continue
-        j = i + int(np.argmax(new[i:i + int(0.02 * sr)]))
-        w = old[max(0, j - int(0.17 * sr)):j + int(0.17 * sr)]
-        k = int(np.argmax(w))
-        if w[k] > 6 * np.median(w):
-            out.append(1000.0 * (max(0, j - int(0.17 * sr)) + k - j) / sr)
-        i = j + int(0.2 * sr)
+    a, size, n = int((start + 0.15 * (end - start)) * sr), int(beat * sr), int(0.75 * (end - start) / beat)
+
+    def fold(e, shift=0):
+        return sum((lambda w: np.minimum(w / np.median(w), 200))(e[a + shift + int(k * beat * sr):][:size]) for k in range(n))
+    at = int(np.argmax(fold(new)))
+    near = fold(old, at - size // 4)[:size // 2]
+    d, out, w_ = int(np.argmax(near)) - size // 4, [], int(0.015 * sr)
+    for k in range(n):
+        i = a + at + int(k * beat * sr)
+        one, two = new[i - w_:i + w_], old[i + d - w_:i + d + w_]
+        if one.max() > 6 * np.median(new[i - size // 2:i + size // 2]) and two.max() > 6 * np.median(old[i - size // 2:i + size // 2]):
+            out.append(1000.0 * (d + int(np.argmax(two)) - int(np.argmax(one))) / sr)
     return out
 
 
@@ -385,7 +386,7 @@ def judge(names, ends, looks, mixes):
         beat = 60.0 / max(60, two["decks"][j]["bpm"] or 120)
         np.savez_compressed("%s/mix-%s-%s.npz" % (a.out, s_out[3:5], s_in[3:5]), x=mono.astype("f4"), sr=sr, kinds=kinds, span=span, beat=beat, in_time=one["inTime"])
         if one["inTime"] and kinds[0] != kinds[1]:
-            off = apart(mono, sr, kinds, *span)
+            off = apart(mono, sr, kinds, beat, *span)
             worst = max(map(abs, off)) if off else 999
             most_apart.append(worst)
             check(len(off) >= 4 and worst < 5, "%s: the beats fall together" % what, "%d beats, %.2f ms at the most" % (len(off), worst))

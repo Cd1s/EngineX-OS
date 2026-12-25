@@ -331,7 +331,7 @@
 		scAm.hands[1] = scAmHand(scAm.out); scAm.hands[2] = scAmHand(scAm.into)
 		scAm.last = {at: now, a: a.pos, b: -1, plays: false}
 		scAmPlay(scAm.into, true)
-		scAmFade("d" + scAm.out + "=out:" + ms + ":8000&d" + scAm.into + "=in:" + ms, ok => { root.scAm.taken = ok; if (!ok) root.scAmLetGo("the hook does not answer") })
+		scAmFade("d" + scAm.out + "=out:" + ms + ":8000&d" + scAm.into + "=in:" + ms + (scAm.inTime ? "" : "&apart=1"), ok => { root.scAm.taken = ok; if (!ok) root.scAmLetGo("the hook does not answer") })
 	}
 	// While both are heard. Anything that we have not done ends it.
 	function scAmMix(a, b, now) {

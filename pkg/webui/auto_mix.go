@@ -311,7 +311,7 @@ func (s *Server) autoMixSongGet(w http.ResponseWriter, r *http.Request) {
 
 // ---- the way to the hook ----
 
-// autoMixFeedPath holds four wants of 32 bytes (u32 seq, serial, kind, ms, keep_ms, spare; u64 posted_ns) and behind them four answers of the hook of
+// autoMixFeedPath holds four wants of 32 bytes (u32 seq, serial, kind, ms, keep_ms, apart; u64 posted_ns) and behind them four answers of the hook of
 // 16 bytes (u32 serial, kind; f32 gain; u32 blocks), little-endian: struct sc_am_feed in tools/ui-mod/auto_mix.h.
 var autoMixFeedPath = "/run/enginex/auto-mix"
 
@@ -337,18 +337,27 @@ type autoMixWant struct {
 	deck     int
 	kind     uint32
 	ms, keep uint32
+	apart    uint32 // 1: the two songs are not on the same beat (equal power then)
 }
 
-// parseAutoMixWants reads d1=in:7500:0&d2=out:7500:4000, in the order of the decks.
+// parseAutoMixWants reads d1=in:7500:0&d2=out:7500:4000, in the order of the decks, and apart=1 for two songs that are not on the same beat.
 func parseAutoMixWants(q url.Values) ([]autoMixWant, error) {
 	var wants []autoMixWant
+	var apart uint32
+	switch q.Get("apart") {
+	case "", "0":
+	case "1":
+		apart = 1
+	default:
+		return nil, errors.New("invalid curve")
+	}
 	for deck := 1; deck <= 4; deck++ {
 		v := q.Get("d" + strconv.Itoa(deck))
 		if v == "" {
 			continue
 		}
 		part := strings.Split(v, ":")
-		w := autoMixWant{deck: deck}
+		w := autoMixWant{deck: deck, apart: apart}
 		kind := slices.Index(autoMixKinds, part[0])
 		if kind < 0 || len(part) > 3 {
 			return nil, errors.New("invalid deck")
@@ -419,7 +428,7 @@ func autoMixPostLocked(f *os.File, wants []autoMixWant) (map[int]uint32, error) 
 		binary.LittleEndian.PutUint32(b[8:], w.kind)
 		binary.LittleEndian.PutUint32(b[12:], w.ms)
 		binary.LittleEndian.PutUint32(b[16:], w.keep)
-		binary.LittleEndian.PutUint32(b[20:], 0)
+		binary.LittleEndian.PutUint32(b[20:], w.apart)
 		binary.LittleEndian.PutUint64(b[24:], trackGainMonoNS())
 		if _, err := f.WriteAt(b[4:], off+4); err != nil {
 			return nil, err

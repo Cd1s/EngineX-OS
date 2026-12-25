@@ -3,7 +3,7 @@
  * A deck is read as Engine reads it: in pieces of any length and at any time within the output blocks (Key Lock), or one output frame after the other.
  *   - nothing asked: the sound is the same to the last bit;
  *   - a fade: no step anywhere, also not at the edge of a piece, at every block length; it ends at exactly 1 or 0, in the time it was given;
- *   - two songs together: 1.5 dB at the most away from one alone, whether they are alike or have nothing in common;
+ *   - two songs together: on the same beat 1.5 dB at the most away from one alone, whether they are alike or not; beside each other as loud as one;
  *   - let go in the middle: back within 90 ms, without a step, and then at exactly 1;
  *   - nothing lasts for ever, a record that is being written is not taken, and one of an earlier Engine neither. */
 #include <assert.h>
@@ -18,11 +18,12 @@ static struct sc_am_feed feed;
 static uint64_t now = 5000 * MS;
 static const uint64_t epoch = 4000 * MS;
 
+static uint32_t apart; /* the curve that is asked for */
 static void ask(unsigned d, uint32_t kind, uint32_t ms, uint32_t keep)
 {
     struct sc_am_want *w = &feed.want[d];
     w->seq |= 1u;
-    w->serial++, w->kind = kind, w->ms = ms, w->keep_ms = keep, w->posted_ns = now;
+    w->serial++, w->kind = kind, w->ms = ms, w->keep_ms = keep, w->apart = apart, w->posted_ns = now;
     w->seq++;
 }
 static float told(unsigned d) { float g; memcpy(&g, &feed.told[d].gain_bits, sizeof g); return g; }
@@ -98,6 +99,7 @@ static void test_fades(void)
         {225, 48000, 0}, {450, 48000, 0}, {256, 44100, 0}, {128, 44100, 0}, {512, 44100, 1}, {225, 48000, -4}, {128, 44100, -4}, {256, 44100, 3}, {256, 44100, 7}};
     for (unsigned k = 0; k < sizeof reads / sizeof *reads; k++)
         for (unsigned ms = 2000; ms <= 32000; ms *= 4) {
+            apart = ms == 8000 || k % 2; /* both curves with every kind of read */
             const unsigned f = reads[k].frames, rate = reads[k].rate;
             const int how = reads[k].how;
             const double b = 1000.0 * f / rate;
@@ -114,11 +116,11 @@ static void test_fades(void)
             ask(0, SC_AM_IN, ms, 0);
             const uint64_t begin = now;
             while (now - begin < (uint64_t)ms * MS / 2) block(&in, 0, f, rate, how);
-            assert(fabsf(told(0) - sc_am_curve(0.5f)) < 0.01f);
+            assert(fabsf(told(0) - sc_am_curve(0.5f, apart)) < 0.01f);
             while (now - begin < (uint64_t)ms * MS + (uint64_t)(12 * b * MS)) block(&in, 0, f, rate, how);
-            /* the steepest part of the curve is 1.27 / length; a step from one sample to the next is no more than four times that (reads come in bursts),
+            /* the steepest part of the curve is 1.27 / length (1.58 for the other one); a step from one sample to the next is no more than four times that (reads come in bursts),
              * and -90 dB where a sum of steps is set on its goal */
-            const float steep = 1.27f / ((float)ms * 0.001f * (float)rate);
+            const float steep = (apart ? 1.58f : 1.27f) / ((float)ms * 0.001f * (float)rate);
             if (!(in.step < 5.5f * steep + 3e-5f)) { printf("frames %u how %d ms %u: a step of %g, steep %g\n", f, how, ms, in.step, steep); assert(0); }
             assert(in.last == 1.0f);
 
@@ -139,12 +141,14 @@ static void test_level(void)
 {
     float low = 9, high = 0;
     for (int i = 0; i <= 1000; i++) {
-        const float x = (float)i / 1000, a = sc_am_curve(x), b = sc_am_curve(1 - x);
-        const float apart = sqrtf(a * a + b * b), alike = a + b;
-        if (apart < low) low = apart;
+        const float x = (float)i / 1000, a = sc_am_curve(x, 0), b = sc_am_curve(1 - x, 0), c = sc_am_curve(x, 1), d = sc_am_curve(1 - x, 1);
+        const float strange = sqrtf(a * a + b * b), alike = a + b;
+        if (strange < low) low = strange;
         if (alike > high) high = alike;
+        assert(fabsf(sqrtf(c * c + d * d) - 1.0f) < 1e-4f); /* songs that are not on the same beat: no hole at all */
+        if (i) assert(c > sc_am_curve((float)(i - 1) / 1000, 1));
         assert(fabsf(sc_am_sin(x) - sinf((float)M_PI / 2 * x)) < 1e-5f);
-        if (i) assert(a > sc_am_curve((float)(i - 1) / 1000));
+        if (i) assert(a > sc_am_curve((float)(i - 1) / 1000, 0));
     }
     printf("auto mix: two songs with nothing in common %.2f dB, two equal ones %+.2f dB: ", 20 * log10f(low), 20 * log10f(high));
     assert(20 * log10f(low) > -1.55f && 20 * log10f(high) < 1.55f);

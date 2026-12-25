@@ -190,7 +190,7 @@ func TestAutoMixFeed_578(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &v)
 		return w.Code, v.Taken
 	}
-	for _, bad := range []string{"", "d1=loud", "d1=in:x", "d1=in:200000", "d5=in:100", "d1=in:1:2:3", "d1=in:-5"} {
+	for _, bad := range []string{"", "d1=loud", "d1=in:x", "d1=in:200000", "d5=in:100", "d1=in:1:2:3", "d1=in:-5", "d1=in:5&apart=2"} {
 		if code, _ := post(bad); code != 400 {
 			t.Errorf("%q: %d", bad, code)
 		}
@@ -234,14 +234,21 @@ func TestAutoMixFeed_578(t *testing.T) {
 	close(stop)
 	<-done
 	b = read()
-	if u32(b, 4) != 1 || u32(b, 8) != 3 || u32(b, 12) != 7500 || u32(b, 16) != 8000 || u32(b, 36) != 2 || u32(b, 40) != 2 || u32(b, 32) != 4 {
+	if u32(b, 4) != 1 || u32(b, 8) != 3 || u32(b, 12) != 7500 || u32(b, 16) != 8000 || u32(b, 36) != 2 || u32(b, 40) != 2 || u32(b, 32) != 4 || u32(b, 20)|u32(b, 52) != 0 {
 		t.Errorf("two decks: % x", b)
 	}
 	// A new stream-sync beside the same Engine: the numbers go on, or the hook would take the next one for the last.
 	autoMixFeed.f.Close()
 	autoMixFeed.f = nil
+	post("d1=out:7500:8000&d2=in:7500&apart=1") // not on the same beat: the other curve
+	if b = read(); u32(b, 20) != 1 || u32(b, 52) != 1 {
+		t.Errorf("the curve: % x", b)
+	}
 	post("d2=free")
-	if b = read(); u32(b, 36) != 3 || u32(b, 40) != 0 {
+	if b = read(); u32(b, 52) != 0 {
+		t.Error("the curve of the last one stays")
+	}
+	if u32(b, 36) != 4 || u32(b, 40) != 0 {
 		t.Errorf("after a restart: % x", b[32:64])
 	}
 	if h, err := os.ReadFile("../../tools/ui-mod/auto_mix.h"); err != nil || !strings.Contains(string(h), "enum { SC_AM_FREE, SC_AM_SILENT, SC_AM_IN, SC_AM_OUT, SC_AM_KINDS };") ||

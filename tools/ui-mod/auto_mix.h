@@ -10,8 +10,8 @@
  *  - A deck that nothing is asked of is not multiplied at all.
  *  - Nothing here lasts for ever: a deck that is held silent, or that has been faded out, comes back by itself when nobody asks for it any more.
  *
- * The curve lies half way between equal level and equal power, -4.5 dB in the middle: two songs that have nothing in common are 1.5 dB quieter there
- * than one alone, two equal ones 1.5 dB louder, and songs on the same beat lie between the two.
+ * Two curves. Songs beside each other (another tempo, no grid) have nothing in common: equal power, -3 dB in the middle, and together they are as loud
+ * as one alone. Songs on the same beat have their kicks in common, which would add up to 3 dB then: half way to equal level, -4.5 dB in the middle.
  *
  * For the audio threads: no allocation, no lock, no wait, no I/O, no libm. */
 #ifndef ENGINEX_AUTO_MIX_H
@@ -35,9 +35,10 @@ enum {
 enum { SC_AM_FREE, SC_AM_SILENT, SC_AM_IN, SC_AM_OUT, SC_AM_KINDS };
 
 /* What a deck shall do; written by stream-sync, one for each deck. seq is odd while it is written. posted_ns: CLOCK_MONOTONIC; /run outlives Engine, so
- * one from before this Engine started is not for it. ms: how long a fade takes. keep_ms: how long the deck stays silent (or faded out) unasked. */
+ * one from before this Engine started is not for it. ms: how long a fade takes. keep_ms: how long the deck stays silent (or faded out) unasked.
+ * apart: 1 for two songs that are not on the same beat. */
 struct sc_am_want {
-    uint32_t seq, serial, kind, ms, keep_ms, spare;
+    uint32_t seq, serial, kind, ms, keep_ms, apart;
     uint64_t posted_ns;
 };
 /* What the hook says about it, behind the four wants: which one it has taken, and the gain it is at. */
@@ -54,7 +55,7 @@ _Static_assert(sizeof(struct sc_am_want) == 32 && sizeof(struct sc_am_told) == 1
 
 struct sc_am_deck {
     /* the output callback, before the decks are calculated */
-    uint32_t serial, kind, ms, keep_ms;
+    uint32_t serial, kind, ms, keep_ms, apart;
     uint64_t since;
     float from;             /* the gain when this kind began */
     /* from there to the deck's render thread: the gain at the end of this block */
@@ -71,16 +72,16 @@ static inline float sc_am_sin(float x) /* sin(pi / 2 * x), 0 <= x <= 1 */
     const float q = x * x;
     return x * (1.5707963f - q * (0.6459641f - q * (0.0796926f - q * (0.0046818f - q * 0.0001604f))));
 }
-static inline float sc_am_curve(float x)
+static inline float sc_am_curve(float x, uint32_t apart)
 {
     if (!(x > 0.0f)) return 0.0f;
     if (x >= 1.0f) return 1.0f;
-    const float g = 0.46f * sc_am_sin(x) + 0.54f * x;
+    const float g = apart ? sc_am_sin(x) : 0.46f * sc_am_sin(x) + 0.54f * x;
     return g < 1.0f ? g : 1.0f; /* the sine is a millionth too long at its end */
 }
 
 /* The gain of a kind, so long after it began; *over: it is through, and the deck is free. */
-static inline float sc_am_at(uint32_t kind, float from, uint32_t ms, uint32_t keep_ms, uint64_t ns, int *over)
+static inline float sc_am_at(uint32_t kind, float from, uint32_t ms, uint32_t keep_ms, uint32_t apart, uint64_t ns, int *over)
 {
     const float gone = (float)(ns / 1000u) * 0.001f; /* ms */
     const float away = gone / (float)SC_AM_LET_GO_MS;
@@ -91,10 +92,10 @@ static inline float sc_am_at(uint32_t kind, float from, uint32_t ms, uint32_t ke
         return away >= 1.0f ? 0.0f : from * (1.0f - away);
     case SC_AM_IN:
         *over = gone >= (float)ms;
-        return *over ? 1.0f : from + (1.0f - from) * sc_am_curve(gone / (float)ms);
+        return *over ? 1.0f : from + (1.0f - from) * sc_am_curve(gone / (float)ms, apart);
     case SC_AM_OUT:
         *over = gone >= (float)ms + (float)keep_ms;
-        return from * sc_am_curve(1.0f - gone / (float)ms);
+        return from * sc_am_curve(1.0f - gone / (float)ms, apart);
     default:
         return away >= 1.0f ? 1.0f : from + (1.0f - from) * away;
     }
@@ -108,10 +109,11 @@ static inline float sc_am_to(const struct sc_am_deck *d)
     return d->known ? g : 1.0f;
 }
 
-static inline void sc_am_begin(struct sc_am_deck *d, uint32_t kind, uint32_t ms, uint32_t keep_ms, uint64_t now)
+static inline void sc_am_begin(struct sc_am_deck *d, uint32_t kind, uint32_t ms, uint32_t keep_ms, uint32_t apart, uint64_t now)
 {
     d->from = sc_am_to(d);
     d->kind = kind;
+    d->apart = apart;
     d->ms = ms < 1 ? 1 : ms > SC_AM_LONGEST_MS ? SC_AM_LONGEST_MS : ms;
     d->keep_ms = keep_ms > SC_AM_LONGEST_MS ? SC_AM_LONGEST_MS : keep_ms;
     d->since = now;
@@ -131,18 +133,18 @@ static inline void sc_am_block(struct sc_am_deck d[SC_AM_DECKS], struct sc_am_fe
                 /* one that is being written is taken in the next block */
                 if (__atomic_load_n(&w->seq, __ATOMIC_ACQUIRE) == seq && got.serial != d->serial && got.posted_ns >= epoch && got.kind < SC_AM_KINDS) {
                     d->serial = got.serial;
-                    if (got.kind != SC_AM_FREE || d->kind != SC_AM_FREE) sc_am_begin(d, got.kind, got.ms, got.keep_ms, now);
+                    if (got.kind != SC_AM_FREE || d->kind != SC_AM_FREE) sc_am_begin(d, got.kind, got.ms, got.keep_ms, got.apart, now);
                 }
             }
         }
         int over;
-        const float g = sc_am_at(d->kind, d->from, d->ms, d->keep_ms, now > d->since ? now - d->since : 0, &over);
+        const float g = sc_am_at(d->kind, d->from, d->ms, d->keep_ms, d->apart, now > d->since ? now - d->since : 0, &over);
         uint32_t bits;
         memcpy(&bits, &g, sizeof bits);
         __atomic_store_n(&d->to_bits, bits, __ATOMIC_RELAXED);
         d->known = 1;
         __atomic_store_n(&d->blocks, d->blocks + 1, __ATOMIC_RELEASE);
-        if (over) sc_am_begin(d, SC_AM_FREE, 1, 0, now);
+        if (over) sc_am_begin(d, SC_AM_FREE, 1, 0, 0, now);
         if (feed && d->serial) {
             struct sc_am_told *t = &feed->told[i];
             __atomic_store_n(&t->kind, d->kind, __ATOMIC_RELAXED);

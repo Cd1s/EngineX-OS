@@ -29,6 +29,7 @@ u.until(s => s.starts.length === 4)
 u.until(s => s.root.scAm.phase === "wait"); u.run(200)
 assert.deepEqual(u.starts.map(s => s[2]), [2, 3, 4, 5], "the order of the list")
 assert.ok(u.starts.every(s => s[3] === "mix"))
+assert.ok(u.fades.every(f => !f[4]), "on the same beat")
 assert.equal(u.most, 2)
 assert.ok(!(u.longestQuiet > 0), "a hole of " + u.longestQuiet)
 assert.ok(u.over < 4 * 8600, "two songs over each other for " + u.over) // 4 bars at 118 BPM are 8.1 s
@@ -181,6 +182,7 @@ for (const [b, sync] of [[song(2, 124, 75000, {wild: true}), true], [song(2, 150
   u.until(s => s.root.scAm.phase === "wait")
   assert.equal(u.said("press Sync").length, 0); assert.equal(u.deck[u.starts[0][1]].speed, 0.5, "its own tempo")
   assert.equal(u.root.scAm.glide, null)
+  for (const f of u.fades.filter(f => f[2] === "in" || f[2] === "out")) assert.ok(f[4], "songs beside each other need the curve of equal power")
 }
 """)
 

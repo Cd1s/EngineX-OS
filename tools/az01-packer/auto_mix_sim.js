@@ -112,7 +112,7 @@ function unit(source, opts) {
                 if (path === "fade") {
                     for (let d = 1; d <= 4; d++) if (q.get("d" + d)) {
                         const [kind, ms, keep] = q.get("d" + d).split(":")
-                        sim.fades.push([sim.now, d, kind, Number(ms || 0)])
+                        sim.fades.push([sim.now, d, kind, Number(ms || 0), q.get("apart") === "1"])
                         if (o.hook && !(o.hookDies && sim.fades.length > o.hookDies)) D[d].fade = {kind, ms: Number(ms || 0), keep: Number(keep || 0), at: sim.now, from: D[d].gain}
                     }
                     answer({taken: o.hook && !(o.hookDies && sim.fades.length > o.hookDies)})

@@ -446,7 +446,7 @@ static void rt_live_deck(int frames) {
     static double at;
     if (blocks % 40 == 0) /* #578: Auto Mix fades every deck in and out all the time */
         for (unsigned d = 0; d < SC_AM_DECKS; d++)
-            rt_am_feed.want[d] = (struct sc_am_want){.seq = 2, .serial = blocks / 40 + 1, .kind = 1 + (blocks / 40 + d) % 3, .ms = 150, .keep_ms = 60, .posted_ns = UINT64_MAX};
+            rt_am_feed.want[d] = (struct sc_am_want){.seq = 2, .serial = blocks / 40 + 1, .kind = 1 + (blocks / 40 + d) % 3, .ms = 150, .keep_ms = 60, .apart = d % 2, .posted_ns = UINT64_MAX};
     if (blocks++ & 1 || frames == MAX_FRAMES) {
 #if defined(__aarch64__)
         assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);

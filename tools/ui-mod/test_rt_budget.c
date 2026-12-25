@@ -214,7 +214,7 @@ static unsigned auto_mix_blocks(void)
     uint64_t least = UINT64_MAX, now = 1000000000u;
     for (unsigned pass = 0; pass < 64u; ++pass) {
         for (unsigned d = 0; d < SC_AM_DECKS; ++d)
-            feed.want[d] = (struct sc_am_want){.seq = 2, .serial = pass + 1, .kind = 1 + (pass + d) % 3, .ms = 700, .keep_ms = 500, .posted_ns = now};
+            feed.want[d] = (struct sc_am_want){.seq = 2, .serial = pass + 1, .kind = 1 + (pass + d) % 3, .ms = 700, .keep_ms = 500, .apart = (pass + d) % 2, .posted_ns = now};
         uint64_t start = now_ns();
         for (unsigned block = 0; block < BLOCKS; ++block, now += 4687500u) {
             sc_am_block(decks, &feed, now, 0);
