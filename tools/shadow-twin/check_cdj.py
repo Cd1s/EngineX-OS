@@ -61,6 +61,26 @@ class Cdj(Bench):
         cmd = ["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], sys.executable, str(script), "--ip", CDJ, "--broadcast", BROADCAST, *args]
         return subprocess.run(cmd, timeout=timeout).returncode == 0
 
+    def rekordbox_stick(self) -> Path:
+        """The stick with its songs. Making it takes a minute, so a host keeps one for all runs."""
+        key = hashlib.sha256((repr(SONGS) + Path(rb_stick.__file__).read_text()).encode()).hexdigest()[:12]
+        kept, image = Path(f"/var/tmp/cdj-stick-{key}.img"), twin.WORK / f"{VOLUME}.img"
+        if not kept.with_suffix(".json").is_file():
+            def sums(content: Path) -> None:
+                for f in (content / "Contents").rglob("*.*"):
+                    if f.is_file():
+                        self.sums[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()
+            self.make_stick(VOLUME, SONGS, mb=512, alter=sums)
+            draft = kept.with_suffix(f".{os.getpid()}")
+            subprocess.run(["cp", "--sparse=always", str(image), str(draft)], check=True)
+            draft.rename(kept)
+            draft.write_text(json.dumps(self.sums))
+            draft.rename(kept.with_suffix(".json"))
+            return image
+        self.sums = json.loads(kept.with_suffix(".json").read_text())
+        subprocess.run(["cp", "--sparse=always", str(kept), str(image)], check=True)
+        return image
+
     def engine_drive(self) -> tuple[Path, list[tuple[str, str]]]:
         """The official demo library on a drive of its own: Engine's songs, nothing of rekordbox."""
         demo = twin.WORK / "base/ro/usr/Engine/Content/DemoDevice"
@@ -116,12 +136,7 @@ class Cdj(Bench):
             self.mount(VOLUME, image)
             title, count, tempo, where = songs[0][0], len(songs), 0.0, ""
         else:
-            def sums(content: Path) -> None:
-                for f in (content / "Contents").rglob("*.*"):
-                    if f.is_file():
-                        self.sums[f.name] = hashlib.sha256(f.read_bytes()).hexdigest()
-            image = self.make_stick(VOLUME, SONGS, mb=512, alter=sums)
-            self.mount(VOLUME, image)
+            self.mount(VOLUME, self.rekordbox_stick())
             self.bridge(VOLUME)
             title, count, tempo, where = SONGS[0].title, len(SONGS), float(SONGS[0].bpm), "Matrix"
         self.start([VOLUME])
