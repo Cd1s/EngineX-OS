@@ -85,7 +85,9 @@ function unit(source, opts) {
         return null
     }
     const cache = {}
-    sim.syncMode = {entries: ["Tempo", "Beat", "Bar"], index: o.syncMode === undefined ? 2 : o.syncMode, get string() { return this.entries[this.index] }}
+    let modeAt = o.syncMode === undefined ? 0 : o.syncMode // a change of the unit's Sync Mode switches SYNC off on every deck
+    sim.syncMode = {entries: ["Bar", "Beat", "Tempo"], get string() { return this.entries[modeAt] },
+        get index() { return modeAt }, set index(v) { if (v !== modeAt) { modeAt = v; for (const x of D) if (x) x.sync = "Off" } }}
     const root = load(source, {
         scTr(p) {
             if (p in cache) return cache[p]

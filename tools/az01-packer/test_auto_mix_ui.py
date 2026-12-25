@@ -241,21 +241,30 @@ for (const [b, sync] of [[song(2, 124, 75000, {wild: true}), true], [song(2, 150
 
     def test_the_units_sync_mode(self):
         self.sim(self.LIST + """
-// Tempo matches the speed only: the setting stands on Beat for the one press and is Tempo again long before anything is heard
-let u = make({list, syncMode: 0}); u.begin(1, 0); let changed = 0
-u.until(s => { if (s.syncMode.index !== 0) changed++; return s.starts.length === 1 })
-assert.equal(u.root.scAm.inTime, true); assert.equal(u.deck[u.starts[0][1]].sync, "BeatOrBarSync")
-assert.equal(u.syncMode.index, 0); assert.ok(changed * 10 <= 150, changed * 10 + " ms on Beat")
-for (const mode of [1, 2]) { // Beat and Bar stay as they are
+// Tempo matches the speed only. The setting stands on Beat while the transition runs, because every change of it switches SYNC off everywhere, and is Tempo again after it
+let u = make({list, syncMode: 2}); u.begin(1, 0)
+u.until(s => s.starts.length === 1); const d = u.starts[0][1]
+assert.equal(u.root.scAm.inTime, true); assert.equal(u.deck[d].sync, "BeatOrBarSync")
+u.run(3000); assert.equal(u.root.scAm.phase, "mix"); assert.equal(u.deck[d].sync, "BeatOrBarSync"); assert.equal(u.syncMode.string, "Beat")
+u.until(s => s.root.scAm.phase === "wait"); u.run(100)
+assert.equal(u.syncMode.string, "Tempo"); assert.equal(u.deck[d].sync, "Off"); assert.ok(u.deck[d].plays); assert.equal(u.root.scAmKeepSpeed, d, "Restore BPM on Sync Off must not jump there")
+// the DJ takes over: the same at once, and the tempo stays
+u = make({list, syncMode: 2}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(3000); const e = u.starts[0][1], speed = u.deck[e].speed
+u.touchMixer(1, "Volume/Level", 0.1); u.run(200)
+assert.equal(u.syncMode.string, "Tempo"); assert.equal(u.deck[e].speed, speed); assert.equal(u.root.scAmKeepSpeed, e)
+for (const mode of [0, 1]) { // Bar and Beat stay as they are
   u = make({list, syncMode: mode}); u.begin(1, 0)
-  u.until(s => { assert.equal(s.syncMode.index, mode); return s.starts.length === 1 }); assert.equal(u.root.scAm.inTime, true)
+  u.until(s => { assert.equal(s.syncMode.index, mode); return s.root.scAm.phase === "close" }); assert.equal(u.root.scAm.inTime, true)
 }
 // a SYNC that is not taken: a plain fade, and the setting is what it was
-u = make({list, syncMode: 0, syncDead: true}); u.begin(1, 0); u.until(s => s.starts.length === 1)
-assert.equal(u.root.scAm.inTime, false); assert.equal(u.syncMode.index, 0); u.run(5000); assert.equal(u.root.scAm.phase, "mix")
+u = make({list, syncMode: 2, syncDead: true}); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.equal(u.root.scAm.inTime, false); assert.equal(u.syncMode.index, 2); u.run(5000); assert.equal(u.root.scAm.phase, "mix")
 // the DJ stops the song in that very moment
-u = make({list, syncMode: 0, syncDead: true}); u.begin(1, 0); u.until(s => s.syncMode.index === 1); u.deck[1].plays = false; u.run(200)
-assert.equal(u.syncMode.index, 0); assert.equal(u.root.scAm.phase, "wait")
+u = make({list, syncMode: 2, syncDead: true}); u.begin(1, 0); u.until(s => s.syncMode.index === 1); u.deck[1].plays = false; u.run(200)
+assert.equal(u.syncMode.index, 2); assert.equal(u.root.scAm.phase, "wait")
+// the old song follows another player: it would lose that. A plain fade
+u = make({player: true, list, led: true, syncMode: 2}); u.begin(1, 0); u.deck[1].sync = "TempoSync"
+u.until(s => { assert.equal(s.syncMode.index, 2); return s.starts.length === 1 }); assert.equal(u.root.scAm.inTime, false); assert.equal(u.deck[1].sync, "TempoSync")
 """)
 
     def test_back_to_its_own_tempo_without_a_jump(self):
