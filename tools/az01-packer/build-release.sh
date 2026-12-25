@@ -13,8 +13,8 @@ OUT=${5:?new output directory outside any git worktree}
 case $VERSION in *[!0-9.]*|'') echo "version must be digits and dots" >&2; exit 2 ;; esac
 ONLY_GROUP=${ONLY_GROUP:-}
 case $ONLY_GROUP in
-    ''|SC5000|PRIME4) ;;
-    *) echo "ONLY_GROUP must be SC5000 or PRIME4 when set" >&2; exit 2 ;;
+    ''|SC5000|SC6000|PRIME4) ;;
+    *) echo "ONLY_GROUP must be SC5000, SC6000 or PRIME4 when set" >&2; exit 2 ;;
 esac
 # The tag of the GitHub Release this build is for. A same-version re-release keeps <version>
 # and sets RELEASE_TAG=v<version>-rN: decks compare the tag of a release with the one baked
@@ -253,6 +253,9 @@ case $ONLY_GROUP in
         ;;
     SC5000)
         build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11
+        ;;
+    SC6000)
+        build SC6000 SC6000 Denon-SC6000-Prime-JP13 SC6000M Denon-SC6000M-Prime-JP14
         ;;
     PRIME4)
         build PRIME4 PRIME4 Denon-PRIME-4-JC11 PRIME2 Denon-PRIME-2-JC16 MIXSTREAMPRO Numark-Mixstream-Pro-NH08

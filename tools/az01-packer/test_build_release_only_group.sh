@@ -92,10 +92,24 @@ none "$OUT_P4" '*PRIMEGO*'
 none "$OUT_P4" '*Data-Bundle.tar.gz'
 printf 'ONLY_GROUP=PRIME4 emits only the PRIME4 group images\n'
 
-set +e
+OUT_S6="$TMP/out-sc6000"
 (
     cd "$ROOT"
     PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC6000 \
+        /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$OUT_S6"
+)
+mapfile -t s6_images < <(find "$OUT_S6" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)
+[[ ${#s6_images[@]} -eq 2 ]] || { printf 'expected two SC6000 images, found %s\n' "${#s6_images[@]}" >&2; exit 1; }
+for image in "${s6_images[@]}"; do [[ $image == SC6000-* || $image == SC6000M-* ]] || { echo "unexpected SC6000 image: $image" >&2; exit 1; }; done
+none "$OUT_S6" '*SC5000*'
+none "$OUT_S6" '*PRIME*'
+none "$OUT_S6" '*Data-Bundle.tar.gz'
+printf 'ONLY_GROUP=SC6000 emits only the SC6000 group images\n'
+
+set +e
+(
+    cd "$ROOT"
+    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC9000 \
         /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$TMP/out-bad"
 ) >/dev/null 2>&1
 bad_rc=$?
