@@ -526,6 +526,12 @@ tracks:
 		if durable && s.reuseBatch(j, real, path, useBGX, opts.PlaylistTrackID) {
 			continue
 		}
+		if !s.waitForEject(jobCtx, path) {
+			m.update(j, func(st *libraryAnalyzeStatus) {
+				st.Current, st.State, st.Reason, st.Error = "", "canceled", "drive", "the drive was ejected"
+			})
+			return
+		}
 		// A decoder can tick on every short read. Check the load slot every
 		// time, but pace playback by elapsed work, never by read count.
 		var nextActivity time.Time
@@ -539,10 +545,22 @@ tracks:
 			if s.batchPlaying(path) {
 				return errBatchPlaying
 			}
+			if s.onEjectingDrive(path) {
+				return errBatchEject
+			}
 			nextActivity = time.Now().Add(8 * time.Millisecond)
 			return nil
 		})
 		prepared, prepareErr := prepare(path, opts)
+		for errors.Is(prepareErr, errBatchEject) { // the file is closed; the song is read again when the drive stays
+			if !s.waitForEject(jobCtx, path) {
+				m.update(j, func(st *libraryAnalyzeStatus) {
+					st.Current, st.State, st.Reason, st.Error = "", "canceled", "drive", "the drive was ejected"
+				})
+				return
+			}
+			prepared, prepareErr = prepare(path, opts)
+		}
 		if errors.Is(prepareErr, errBatchPlaying) || s.batchPlaying(path) {
 			m.update(j, func(st *libraryAnalyzeStatus) { st.Completed++; st.Playing++ })
 			continue

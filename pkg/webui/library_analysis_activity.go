@@ -16,6 +16,9 @@ import (
 
 var errBatchPlaying = errors.New("playing on a deck")
 
+// errBatchEject ends the read of a song whose drive the DJ ejects.
+var errBatchEject = errors.New("the drive is being ejected")
+
 // Analyze must work when Remote Load and linked decks are both off. Only
 // accept the local Engine view's small activity sample, never a LAN client.
 type batchActivity struct {

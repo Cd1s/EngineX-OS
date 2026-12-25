@@ -762,6 +762,9 @@ func startEngineExportWorker(root, mdbPath, sourceStamp, stamp string, progress 
 				return false
 			default:
 			}
+			if EjectingNow(root) { // the library stays open for as long as this runs; the next insert goes on where it stopped
+				return false
+			}
 			b, err := os.ReadFile(filepath.Join(root, generatedMarker))
 			if err != nil || !bytes.Equal(b, marker) {
 				return false

@@ -760,6 +760,9 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
     struct libmnt_context busy={.target=volume_path,.fail=1};
     assert(unmount_dispatch(&busy,real_unmount)==-EBUSY);assert(access(mark,F_OK)==-1&&errno==ENOENT);
     assert(!access(ejecting,F_OK));
+    // 554: each try makes the mark anew, so that a job knows an Eject that goes on from one that failed (prolink.EjectingNow).
+    struct timespec old[2]={{.tv_sec=1000000000},{.tv_sec=1000000000}};struct stat made;assert(!utimensat(AT_FDCWD,ejecting,old,0));
+    assert(unmount_dispatch(&busy,real_unmount)==-EBUSY);assert(!stat(ejecting,&made)&&time(NULL)-made.st_mtim.tv_sec<60);
     struct libmnt_context eject={.target=volume_path};
     assert(!unmount_dispatch(&eject,no_unmount));assert(!access(mark,F_OK));
     struct libmnt_context bad_mount={.target=volume_path};

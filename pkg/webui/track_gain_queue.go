@@ -50,6 +50,8 @@ type trackGainQueueSeams struct {
 	measure func(path string, t analyzer.Ticker) (analyzer.FileLoudness, error)
 	// busy says whether a job must wait now, and why. Called at most every holdPoll while a job runs.
 	busy func(bulk bool) (bool, string)
+	// leaving says whether the DJ ejects the drive the file lies on, in this moment.
+	leaving func(file string) bool
 	// done is told of each measured (or already valid) reading, urgent or bulk.
 	done func(job *trackGainJob, l *analyzer.TrackLoudness)
 	// jobFailed is told of each job that ended without a reading (the file is gone, unreadable, or gave nothing before).
@@ -140,6 +142,7 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 				return resourceguard.New(resourceguard.DefaultConfig())
 			},
 			busy:        s.trackGainBusy,
+			leaving:     s.onEjectingDrive,
 			done:        s.trackGainJobDone,
 			jobFailed:   s.trackGainJobFailed,
 			prune:       s.trackGainPruneLibrary,
@@ -320,7 +323,7 @@ func (q *trackGainQueue) hold(job *trackGainJob) func(context.Context) error {
 			return nil
 		}
 		last = time.Now()
-		if job.bulk && q.urgentWaiting() {
+		if job.bulk && q.urgentWaiting() || q.leaving != nil && q.leaving(job.file) {
 			return errTrackGainYield
 		}
 		if q.busy != nil {
@@ -370,6 +373,14 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		}
 	}
 	ok, preempted := q.waitIdle(job.bulk, job.bulk)
+	for ok && !preempted && q.leaving != nil && q.leaving(job.file) { // Engine tries to unmount the drive: not one file of it is opened
+		q.setPaused("drive ejecting")
+		select {
+		case <-q.ctx.Done():
+		case <-time.After(q.holdPoll):
+		}
+		ok, preempted = q.waitIdle(job.bulk, job.bulk)
+	}
 	if preempted {
 		q.requeue(job)
 		return false

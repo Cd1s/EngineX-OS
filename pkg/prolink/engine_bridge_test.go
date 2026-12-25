@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -869,4 +870,54 @@ func bridgeWaitExportComplete(t *testing.T, root string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// The export for CDJs works through the drive's library in the background, with m.db open for as long as it takes: a drive that is
+// ejected meanwhile stayed busy (discussion 554). It ends at the first of Engine's tries, and goes on where it stopped the next time.
+func TestEngineBridgeLetsGoOfADriveBeingEjected(t *testing.T) {
+	bridgeNoStreams(t)
+	old := prolink.EjectingDir
+	prolink.EjectingDir = t.TempDir()
+	t.Cleanup(func() { prolink.EjectingDir = old })
+	_, root, db := testlibrary.Create(t)
+	for id := 1; id <= 120; id++ {
+		bridgeExec(t, db, `INSERT INTO Track(id,title,path,filename,length) VALUES(?,?,?,?,4)`, id, fmt.Sprintf("Track %d", id), fmt.Sprintf("../Music/%d.wav", id), fmt.Sprintf("%d.wav", id))
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	try := func(ago time.Duration) {
+		mark, at := prolink.EjectingMark(root), time.Now().Add(-ago)
+		if err := errors.Join(os.WriteFile(mark, nil, 0o600), os.Chtimes(mark, at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	try(0)
+	if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(root, "PIONEER/rekordbox/.enginex-stamp")
+	open := func() (out []string) {
+		fds, _ := os.ReadDir("/proc/self/fd")
+		for _, fd := range fds {
+			if l, _ := os.Readlink("/proc/self/fd/" + fd.Name()); strings.HasPrefix(l, root+"/") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		try(0)
+	}
+	if held := open(); len(held) > 0 {
+		t.Fatalf("still open while Engine tries to unmount the drive: %v", held)
+	}
+	if _, err := os.Stat(stamp); err == nil {
+		t.Fatal("the export went on over a drive that is being ejected")
+	}
+	try(time.Minute) // that Eject failed, or was given up: its mark is still there
+	if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+		t.Fatal(err)
+	}
+	bridgeWaitExportComplete(t, root)
 }
