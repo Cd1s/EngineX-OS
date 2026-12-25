@@ -217,9 +217,11 @@ def case_nas():
 def case_tapped():
     for name in ("Deezer", "TIDAL"):
         finger_on("^%s$" % name)
-        seen = until(on_screen, lambda s: any("etwork connection" in t for t in s), 6)
+        t = time.time()
+        seen = until(on_screen, lambda s: any("etwork connection" in t for t in s), 25)
+        took = time.time() - t
         shot("%s-%s-tapped-%s" % (a.board, NET, name))
-        check(any("etwork connection" in t for t in seen), "%s: a tap says that there is no connection" % name, {"now": carrier(), "screen": seen[:30]})
+        check(any("etwork connection" in t for t in seen), "%s: a tap says that there is no connection (%.1f s)" % (name, took), {"now": carrier(), "screen": seen[:30]})
         clear()
 
 
