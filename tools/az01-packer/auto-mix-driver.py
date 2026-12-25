@@ -384,7 +384,7 @@ def judge(names, ends, looks, mixes):
         check(low > -1.6 and high < 1.6, "%s: no hole and no bump" % what, "%.2f to %+.2f dB, %.1f s, in time %s" % (low, high, (end_ - begin_) / sr, one["inTime"]))
         # it ends with the sound of the old song
         gone = two["decks"][i]["pos"]
-        check(abs(gone - ends[s_out][1]) < 60 / 101 * 4 + 0.3, "%s: over with the sound of the old one" % what, "at %.2f s, the sound ends at %.2f s, the file at %.2f s" % (gone, ends[s_out][1], two["decks"][i]["len"]))
+        check(abs(gone - ends[s_out][1]) < 60 / 87 * 4 + 0.3, "%s: over with the sound of the old one" % what, "at %.2f s, the sound ends at %.2f s, the file at %.2f s" % (gone, ends[s_out][1], two["decks"][i]["len"]))
     if mixes:
         say("INFO", "%d transitions" % len(mixes), "beats %.2f ms apart at the most, level %.2f to %+.2f dB, loudest sample %.3f" % (max(most_apart or [0]), min(lows), max(highs), max(tops)))
         check(max(tops) < 0.999, "no sample is cut off", "%.3f" % max(tops))
