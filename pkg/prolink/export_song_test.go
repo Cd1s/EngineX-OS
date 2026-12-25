@@ -432,3 +432,42 @@ func TestABeatIsToldOnce(t *testing.T) {
 		t.Fatalf("4 beats went by, the CDJ heard %d", n)
 	}
 }
+
+// A deck whose place is not known yet sends neither beats nor its place, and both begin by themselves when it is: no other word comes
+// from a deck that simply plays on.
+func TestBeatsAndPlaceWaitUntilTheyAreKnown(t *testing.T) {
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 10, 2), Port: 50001})
+	if err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer cdj.Close()
+	r := &exportRun{players: []byte{4}, player: 4, done: make(chan struct{}), beatWake: make(chan struct{}, 1), positionWake: make(chan struct{}, 1), name: "EngineX SC6000",
+		songs: map[string]*exportSong{"/a.mp3": {slot: slotUSB, id: 1, ms: 300000}}}
+	if r.beat, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 10, 1)}); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer r.beat.Close()
+	r.peers = map[string]exportPeer{"a": {number: 1, name: "CDJ-3000", seen: time.Now(), ip: net.IPv4(127, 63, 10, 2), sixPlayer: true}}
+	start := time.Now()
+	r.deck = ExportDeck{Playing: true, Master: true, BPM: 240, Beat: 0.1, File: "/a.mp3", PositionMS: 1000, At: start, KnownFrom: start.Add(500 * time.Millisecond), KnownUntil: start.Add(1300 * time.Millisecond)}
+	r.wg.Add(2)
+	go r.beatLoop()
+	go r.positionLoop()
+	defer func() { close(r.done); r.wg.Wait() }()
+	got := map[byte][]time.Duration{}
+	b := make([]byte, 512)
+	_ = cdj.SetReadDeadline(start.Add(1700 * time.Millisecond))
+	for {
+		_, _, err := cdj.ReadFromUDP(b)
+		if err != nil {
+			break
+		}
+		got[b[10]] = append(got[b[10]], time.Since(start))
+	}
+	for kind, least := range map[byte]int{0x28: 2, 0x0b: 15} {
+		all := got[kind]
+		if len(all) < least || all[0] < 490*time.Millisecond || all[len(all)-1] > 1360*time.Millisecond {
+			t.Fatalf("packets of kind %#x: %v", kind, all)
+		}
+	}
+}

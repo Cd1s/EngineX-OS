@@ -101,8 +101,9 @@ type ExportDeck struct {
 	// PositionMS is where the deck was in it at At, on Engine's timeline of the file.
 	File       string
 	PositionMS float64
-	// Unsure: the deck plays, and Beat and PositionMS are not known well enough yet. The players get neither beats nor its place.
-	Unsure bool
+	// While the deck plays, Beat and PositionMS count from KnownFrom to KnownUntil (zero: no limit). Outside, the players get neither
+	// beats nor its place: a beat that is missing moves no player, a wrong one does.
+	KnownFrom, KnownUntil time.Time
 }
 
 // beatAt is where the master deck is in its bar at now: the beat (0..3) and
@@ -207,6 +208,7 @@ func (r *exportRun) beatLoop() {
 				d := r.spokenLocked(n)
 				inBar, _, next, number, ok := r.beatOf(d, now)
 				if !ok {
+					playing = playing || d.soon(now)
 					delete(last, n)
 					continue
 				}

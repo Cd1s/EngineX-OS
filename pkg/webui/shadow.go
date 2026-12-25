@@ -216,6 +216,7 @@ type deckState struct {
 	libraryPath     string
 	libraryIdentity shadowFileIdentity
 	loadedAt        time.Time
+	knownFrom       time.Time // from when on a CDJ gets this deck's beats and place (placeKnownFrom)
 	analysedAt      time.Time // since when this deck's Engine says without a break that this load is analysed; zero: it does not
 	// PerfGen names the analysis /perf serves for a rekordbox Link deck. The
 	// audio copy remains reusable while a changed generation refreshes its sidecars.
@@ -1108,6 +1109,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		if d.Key == "" && !strings.HasPrefix(d.Net, "net://") {
 			d.Analysed = nil // no track. One on another unit's drive has no key here: that unit waits for this analysis too
 		}
+		d.knownFrom = placeKnownFrom(prevByDeck[d.Deck], d, time.Now())
 		if d.Key != "" && d.Analysed != nil && *d.Analysed && !d.SongLoading {
 			d.analysedAt = time.Now()
 			if was := prevByDeck[d.Deck]; was.Key == d.Key && !was.analysedAt.IsZero() {
@@ -1131,14 +1133,14 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	for i, d := range own {
 		master := d.Master != nil && *d.Master
 		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At), // the place comes from the waveform on the screen, which Engine draws as the sound is heard
-			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS}
+			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS, KnownFrom: d.knownFrom}
 		players = append(players, one)
 		if master {
 			masterDeck, masterPress, masterPlaying = d.Deck, d.MasterPress, d.Playing
 		}
 		own[i].MasterPress = 0
 		if master || (d.Playing && !ex.Playing && !ex.Master) {
-			ex.BPM, ex.Pitch, ex.Beat, ex.At, ex.File, ex.PositionMS = d.BPM, d.Pitch, d.Beat, one.At, one.File, one.PositionMS
+			ex.BPM, ex.Pitch, ex.Beat, ex.At, ex.File, ex.PositionMS, ex.KnownFrom = d.BPM, d.Pitch, d.Beat, one.At, one.File, one.PositionMS, one.KnownFrom
 		}
 		ex.Playing = ex.Playing || d.Playing
 		ex.Master = ex.Master || master
