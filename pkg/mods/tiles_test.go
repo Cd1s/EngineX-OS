@@ -281,3 +281,53 @@ func TestATileSwitchedOffAndOnHasAnotherAddress(t *testing.T) {
 		t.Fatalf("a start of the service with nothing changed: %v, then %v", on, got)
 	}
 }
+
+// Two Mods that change the same screen: the later ID is the one Engine shows (applyActiveOverlayLocked), and the other one's card
+// has to say so. A Mod that is off, broken or paused hides nobody.
+func TestAModSaysWhichOtherOneHidesIt(t *testing.T) {
+	media, uiDir := t.TempDir(), t.TempDir()
+	dir := filepath.Join(media, "DRIVE", "mods")
+	createTestMod(t, dir, "a-clock", "Skins/Views/Header.qml", "Item { }\n")
+	createTestMod(t, dir, "b-other", "Skins/Views/Footer.qml", "Item { }\n")
+	createTestMod(t, dir, "c-monitor", "Skins/Views/./Header.qml", "Item { }\n")
+	mgr := NewManager(media, uiDir)
+	hidden := func(when string, want map[string]string) {
+		t.Helper()
+		list, err := mgr.Discover()
+		if err != nil || len(list) != 3 {
+			t.Fatalf("%s: %d Mods, %v", when, len(list), err)
+		}
+		for _, m := range list {
+			if got := strings.Join(m.HiddenBy, "|"); got != want[m.ID] {
+				t.Errorf("%s: %s is hidden by %q, want %q (valid %v %s)", when, m.ID, got, want[m.ID], m.Valid, m.Error)
+			}
+		}
+	}
+	on := func(id string, yes bool) {
+		t.Helper()
+		if err := mgr.SetModEnabled(id, yes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hidden("all off", nil)
+	on("a-clock", true)
+	on("b-other", true)
+	hidden("the other one is off", nil)
+	on("c-monitor", true)
+	hidden("both on", map[string]string{"a-clock": "Test Mod c-monitor"})
+	// What it says is what the screen has.
+	if err := mgr.ApplyActiveOverlay(""); err != nil {
+		t.Fatal(err)
+	}
+	var have OverlayManifest
+	if data, err := os.ReadFile(filepath.Join(uiDir, "mods-overlay", "manifest.json")); err != nil || json.Unmarshal(data, &have) != nil {
+		t.Fatal("no overlay", err)
+	}
+	for file, id := range have.Sources {
+		if filepath.Clean(file) == "Skins/Views/Header.qml" && have.Sources["Skins/Views/./Header.qml"] != "c-monitor" {
+			t.Errorf("%s belongs to %s", file, id)
+		}
+	}
+	on("a-clock", false)
+	hidden("the hidden one is off", nil)
+}

@@ -704,6 +704,13 @@ class OnStage(unittest.TestCase):
             with self.subTest(change=name):
                 self.assertEqual(seen, want)
 
+    def test_a_mod_that_another_one_hides_says_so(self):
+        # Two Mods that change the same screen: Engine shows one of them, and the other one looked as if it did nothing.
+        mods = {"mods": [{"id": "automix", "name": "Automix", "installed": True, "enabled": True, "hiddenBy": ["<b>CPU</b> Monitor", "Clock"]}, {"id": "cpu", "name": "<b>CPU</b> Monitor", "installed": True, "enabled": True}]}
+        (seen, _), = self.look(([], [], [["now:deck", "mods", mods], ["go", "s-more"], ["now:js", "showMods()"], ["wait", 300]],
+                                "[...document.querySelectorAll('#modRows .mod-hidden')].map(e => e.closest('.row').querySelector('b').textContent + ': ' + e.textContent)"))
+        self.assertEqual(seen, ["Automix: <b>CPU</b> Monitor, Clock changes the same screen, so this Mod does not show there. Switch one of the two off."])
+
     def test_what_is_no_longer_so_is_read_again(self):
         # A phone that slept for an hour, and a deck that was away. What somebody has typed is still there.
         change = [["deck", "broadcast", self.AIR], ["deck", "drives", []], ["deck", "ui", {"performanceMode": "club"}]]

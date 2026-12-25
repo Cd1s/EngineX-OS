@@ -72,6 +72,8 @@ type Mod struct {
 	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
 	Dir         string            `json:"-"`
 	Quarantined bool              `json:"quarantined,omitempty"`
+	// HiddenBy names the Mods whose files stand where some of this one's should be: Engine shows theirs.
+	HiddenBy []string `json:"hiddenBy,omitempty"`
 }
 
 // ModState tracks whether an individual mod is enabled or quarantined.
@@ -729,7 +731,40 @@ func (m *Manager) Discover() ([]Mod, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.discoverLocked()
+	list, err := m.discoverLocked()
+	markHidden(list)
+	return list, err
+}
+
+// markHidden tells each Mod that runs which others have put a file in the place of one of its own (the last by ID wins,
+// applyActiveOverlayLocked). Without it the DJ switches a Mod on and never learns why there is nothing to see.
+func markHidden(list []Mod) {
+	var on []int
+	for i, mod := range list {
+		if mod.Enabled && mod.Valid && !mod.Quarantined {
+			on = append(on, i)
+		}
+	}
+	slices.SortFunc(on, func(a, b int) int { return strings.Compare(list[a].ID, list[b].ID) })
+	owner := map[string]int{}
+	files := func(i int, each func(string)) {
+		for _, of := range []map[string]string{list[i].QMLFiles, list[i].Assets} {
+			for _, dst := range of {
+				each(filepath.Clean(dst))
+			}
+		}
+	}
+	for _, i := range on {
+		files(i, func(dst string) { owner[dst] = i })
+	}
+	for _, i := range on {
+		files(i, func(dst string) {
+			if by := owner[dst]; by != i && !slices.Contains(list[i].HiddenBy, list[by].Name) {
+				list[i].HiddenBy = append(list[i].HiddenBy, list[by].Name)
+			}
+		})
+		slices.Sort(list[i].HiddenBy)
+	}
 }
 
 func (m *Manager) discoverLocked() ([]Mod, error) {

@@ -32,6 +32,8 @@ type modItemResponse struct {
 	// firmware. It stays (across restarts and updates) until the Mod is switched off and on again or the
 	// quarantine is reset, so the console shows it (clean-state lane, 2026-12-19).
 	Quarantined bool `json:"quarantined,omitempty"`
+	// HiddenBy: the running Mods that change the same screen and are the ones to be seen there.
+	HiddenBy []string `json:"hiddenBy,omitempty"`
 }
 
 type modsListResponse struct {
@@ -110,6 +112,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 				Error:       m.Error,
 				QMLCount:    m.QMLCount,
 				Quarantined: m.Quarantined,
+				HiddenBy:    m.HiddenBy,
 			})
 		}
 		respond(w, res)
