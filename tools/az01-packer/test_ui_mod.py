@@ -31251,7 +31251,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
     NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsGo", "scDvsArrive", "scDvsHandBack", "scDvsDriveDeck", "scDvsWait", "scDvsWaits",
-             "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaceless", "scDvsOffFor", "scDvsReleaseAll")
+             "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaceless", "scDvsForget", "scDvsOffFor", "scDvsReleaseAll", "scDvsSlipOn")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -31528,9 +31528,14 @@ const pos1 = props['/Engine/Deck1/Track/TrackPosition'], loaded1 = props['/Engin
 props['/Engine/Deck1/Track/TrackLength'].unnormalized = len1 / 1000 * 44100; pos1.unnormalized = 60 * 44100;
 Object.defineProperty(seek1, 'value', {get() { return this.v || 0 }, set(x) { this.v = x; jump = [clock + jumpLate, x * len1] }});
 Object.defineProperty(playState1, 'state', {get() { return this.v || false }, set(x) { this.v = x }});
-const at = () => pos1.unnormalized / 44.1;
+const at = () => pos1.unnormalized / 44.1, slip1 = props['/Engine/Deck1/Track/SlipMode'] = tr(), under1 = props['/Engine/Deck1/Track/SlipModeActive'] = tr();
+let under = 0; // with SLIP on the song goes on underneath a pause, and the deck goes there when it runs again (the official software, measured)
 function go(ms) {
     for (const end = clock + ms; clock < end; clock += 16) {
+        if (slip1.state && playState1.v && !play1.state) under = clock;
+        if (!slip1.state) under = 0;
+        if (under && (play1.state || touch1.state)) { pos1.unnormalized += (clock - under) * 44.1; under = 0 }
+        under1.state = !!under;
         playState1.state = play1.state;
         const was = at(), turns = !up && speed !== 0;
         if (jump && clock >= jump[0]) { pos1.unnormalized = jump[1] * 44.1; jump = null }
@@ -31670,6 +31675,10 @@ fromTheStart(); put(8); go(1000); blind(2, 2500); go(2600); assert.ok(moved.ever
 // Not for ever: a record without places. After three seconds it moves the deck, and from then on at once.
 put(40); go(1000); fromTheStart(); blind(3, 1e9); go(2900); assert.deepEqual(moved, []); go(300); assert.equal(touch1.state, true, 'three seconds, no longer'); go(500); assert.ok(at() > 300);
 fromTheStart(); up = false; go(150); assert.equal(touch1.state, true, 'and the next time at once');
+// But not beyond DVS off and on, or a service that was gone: it may be another record.
+for (const again of [() => { scDvsDeck1 = 'off'; go(500); scDvsDeck1 = 'auto' }, () => { root.scDvsLostAt = clock - 3001; go(300); root.scDvsLostAt = 0 }]) {
+    fromTheStart(); blind(3, 1e9); go(3300); assert.equal(touch1.state, true); fromTheStart(); again(); moved = []; blind(3, 1000); go(1200); assert.deepEqual(moved, [], 'another record: silent again until its place is known'); go(10000 - rec + 300); near(at(), rec - 10000, 90);
+}
 readFrom = 0; go(500); lift(); go(2500);
 // PLAY wins, and what is read a moment later does not take the track back.
 for (const before of [40, 3]) { // the last record ran, or its track was waiting
@@ -31683,6 +31692,20 @@ put(40); go(1000); fromTheStart(); touch1.state = true; touch1.writes.length = 0
 // A control CD and Track start 0 have nothing to wait for.
 vinyl = false; fromTheStart(); blind(3, 1000); go(200); assert.equal(touch1.state, true, 'a control CD'); vinyl = true; lift(); go(2500);
 scDvsStart1 = 0; fromTheStart(); blind(3, 1000); go(200); assert.equal(touch1.state, true, 'Track start 0');
+""")
+
+    def test_slip_does_not_take_a_track_away_that_waited(self):
+        """With SLIP on the official software lets the song go on underneath a pause as well. A deck that played by itself and was stopped for a needle jumped ahead by
+        as long as it had waited."""
+        self.run_node(self.SIM + r"""
+scDvsStart1 = 10; for (const move of [null, () => put(4), () => { play1.state = true }]) {
+    slip1.state = true; lift(); go(2500); pos1.unnormalized = 30 * 44100; play1.state = true; go(1500); put(3); go(1500);
+    if (move) { move(); go(300) }
+    if (play1.state) near(at(), 300, 60, 'PLAY: from the beginning'); else { go(10000 - rec + 400); near(at(), rec - 10000, 90, 'it begins at its beginning') }
+    assert.equal(slip1.state, true, 'and SLIP is on, as the DJ left it'); play1.state = false;
+}
+// DVS goes off, or the needle comes down further in, in the very moment.
+for (let k = 0; k < 12; k++) for (const end of [() => { scDvsDeck1 = 'off' }, () => put(40)]) { slip1.state = true; lift(); go(2500); pos1.unnormalized = 30 * 44100; play1.state = true; go(500); put(3); go(16 * k + 16); end(); go(300); assert.equal(slip1.state, true, 'SLIP stays on'); scDvsDeck1 = 'auto'; play1.state = false; go(300) }
 """)
 
     def test_a_record_that_a_hand_lets_go_at_the_first_beat_starts_it_at_once(self):

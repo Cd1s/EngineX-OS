@@ -7,7 +7,7 @@
 grid: every choice from 0 to 30 s with the needle put down in seven places, after 0.3 to 5 s in the hand, on a deck that stands or plays by itself. hands: the needle slides
 along the first grooves, hops, a hand stops the record, turns it back or pushes it while the track waits; PLAY, a hot cue and another song meanwhile; and the first beat is
 scrubbed, back over the beginning, as ever. place: a needle whose first second nobody can read, before second N and further in, and PLAY meanwhile; DVS off and on again with
-the track at its beginning; and a record that a hand holds at the first beat and lets go: the track runs on at once (after two seconds the deck was the DJ's again, and some 0.05 s are lost). SBX_KEYLOCK=1 and SBX_SLIP=1: the same with Key Lock and with SLIP.
+the track at its beginning; a deck that played by itself; and a record that a hand holds at the first beat and lets go: the track runs on at once (after two seconds the deck was the DJ's again, and some 0.05 s are lost). SBX_KEYLOCK=1 and SBX_SLIP=1: the same with Key Lock and with SLIP.
 The song has a tick at its very first moment and then every quarter of a second, and the pitch of each is part of a code: a second of the output says where the song is.
 """
 import importlib.util
@@ -98,7 +98,13 @@ def places(e, act, deck):
         at, where = e.down(start, steady(1, max(begins - start, 0) + 3.2)); e.case("nobody can read the first %.1f s, needle at %d s" % (seconds, start), begins, at, where, unread=seconds)
     e.do(2.7, act.beginning); e.up(3.6); e.unread.append((e.t, 1.5)); e.do(0.7, act.play)
     at, where = e.down(3, steady(1, 5)); e.case("the same, and PLAY after 0.7 s: at once", None, at, where, after=0.7, place0=0.0)
-    e.do(0.1, act.off); e.up(9.0); e.do(-1.0, act.beginning); e.do(0.3, lambda: act.choose(30))
+    for start, paused in ((6.5, False), (4, True)):  # with SLIP on the song goes on underneath a pause, and must not come up there
+        e.do(2.4, act.play)
+        if paused:
+            e.do(3.4, act.beginning)
+        e.up(4.4)
+        at, where = e.down(start, steady(1, 13.2 - start)); e.case("the deck played by itself%s, needle at %.1f s" % (", PAUSE and back to the start" if paused else "", start), 10, at, where)
+    e.do(0.1, act.off); e.do(3.0, act.play); e.up(9.0); e.do(-1.0, act.beginning); e.do(0.3, lambda: act.choose(30))
     at, where = e.down(1, steady(1, 32)); e.case("DVS on again, 30 s chosen, the record on its way", 30, at, where); e.do(0.1, lambda: act.choose(10)); e.up(11.0)
     for stands in (1.0, 3.0, 6.0):
         at, where = e.down(9, steady(1, 1.4), steady(0, stands), steady(1, 3)); e.case("a hand holds it at the first beat for %.0f s and lets go" % stands, 10, at, where, stood=(1.4, 1.4 + stands)); e.up(2.6)

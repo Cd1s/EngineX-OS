@@ -2006,7 +2006,7 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
-				anew: true, placeAt: 0, unplacedAt: 0, placeless: false, placeOf: null, placeOfAt: 0, goAt: 0, leftAt: NaN,
+				anew: true, placeAt: 0, unplacedAt: 0, placeless: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2026,6 +2026,7 @@ SERVICES_MAIN = """
 		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
 		st.engaged = false
 		st.trip = null
+		scDvsSlipOn(d, st)
 		st.goAt = 0
 		st.leftAt = st.sr && st.sr.value > 0 && st.pos ? st.pos.unnormalized / st.sr.value * 1000 : NaN
 		root.scDvsTellHold(d, false)
@@ -2225,6 +2226,11 @@ SERVICES_MAIN = """
 		st.needleApart = -from
 		st.needleIs = [-from]
 	}
+	function scDvsSlipOn(d, st) {
+		const slip = st.slipOff ? root.scTr("/Engine/Deck" + d + "/Track/SlipMode") : null
+		if (slip) slip.state = true
+		st.slipOff = false
+	}
 	// Returns whether it goes on waiting.
 	function scDvsWaits(d, st, ds, now, posMs) {
 		const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
@@ -2239,6 +2245,16 @@ SERVICES_MAIN = """
 				st.seek.value = 0
 				st.seekAt = now
 			}
+			// With SLIP on the song goes on underneath a pause, in the official software too, and would jump there when the record takes it. Off and on
+			// again is the one end after which nothing jumps.
+			const slip = root.scTr("/Engine/Deck" + d + "/Track/SlipMode"), under = root.scTr("/Engine/Deck" + d + "/Track/SlipModeActive")
+			if (slip && st.slipOff) {
+				slip.state = true
+				st.slipOff = false
+			} else if (slip && slip.state && under && under.state && st.waitThere) {
+				slip.state = false
+				st.slipOff = true
+			}
 			return true
 		}
 		const late = !st.waitThere && Math.abs(posMs) >= 20 // the jump to the beginning has not come yet: a slow drive
@@ -2247,6 +2263,7 @@ SERVICES_MAIN = """
 			st.needleIs = [st.needleApart]
 			if (!ds.locked) st.goAt = now
 		}
+		scDvsSlipOn(d, st)
 		st.wait = 0
 		st.targetMs = posMs
 		st.calTicks = 0
@@ -2293,14 +2310,18 @@ SERVICES_MAIN = """
 		st.placeless = true
 		return false
 	}
-	// DVS is off for this deck: when it comes on again its record is the first one of an evening.
-	function scDvsOffFor(d) {
-		scDvsReleaseDeck(d)
-		const st = scDvsAt[d]
-		if (!st) return
+	// DVS is off for this deck, or its service is gone: when it comes back its record is the first one of an evening, and it may be another one.
+	function scDvsForget(st) {
 		st.wait = st.unplacedAt = 0
 		st.leftAt = NaN
+		st.placeless = false
+		st.placeOf = st.recOf = null
+		st.recMs = -1
 		st.anew = true
+	}
+	function scDvsOffFor(d) {
+		scDvsReleaseDeck(d)
+		if (scDvsAt[d]) scDvsForget(scDvsAt[d])
 	}
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
@@ -2324,7 +2345,7 @@ SERVICES_MAIN = """
 		const ds = scDvsSnap[d]
 		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
 		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
-		if (gone) st.anew = true
+		if (gone) scDvsForget(st)
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) {
 			st.placeOf = null
@@ -2402,6 +2423,7 @@ SERVICES_MAIN = """
 					const ours = !!st.trip || !!st.wait || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
 					goal = ours ? rec + st.needleApart : posMs + skip
 				}
+				scDvsSlipOn(d, st)
 				st.wait = 0
 				if (vinyl && goal < -50 && st.goAt && now - st.goAt < root.scDvsPlaceMs) { // PLAY was first, and only now is it known where the record is
 					st.goAt = 0
