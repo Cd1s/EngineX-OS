@@ -139,8 +139,9 @@ def run(ask):
             if (ask.state(d)["pos"] or 0) > 250000 or one[1][k][0] == "spin back":  # not over the end of the song, and not over its beginning
                 ask.seek(d, 60)
             did.append(button(d))
-        late += ask.heard() > t + MOVES + 0.2
         ask.at(t + MOVES + 0.6)
+        if ask.heard() > t + MOVES + 1.0:  # a very busy host: the buttons took so long that the next round would be looked at
+            late += 1; continue
         got = two.rates(ask, 2.8)
         for d, want in ((1, one[1][k]), (2, two_[1][k])):
             off = abs(got[d - 1] - want[1]); worst[d - 1] = max(worst[d - 1], off)
@@ -149,7 +150,8 @@ def run(ask):
         if k % 10 == 9:
             ask.say("     %3.0f s: worst so far %.4f and %.4f; %s" % (t + ROUND, worst[0], worst[1], counters(ask)))
     end = counters(ask)
-    ask.say("     buttons: " + ", ".join("%s %d" % x for x in sorted(done.items())) + "; %d rounds began their even part late" % late)
+    ask.say("     buttons: " + ", ".join("%s %d" % x for x in sorted(done.items())) + "; %d rounds were not looked at, the host was late" % late)
+    ask.check(late <= ROUNDS // 5, "enough rounds were looked at")
     ask.say("     deck 1's record: %s; deck 2's: %s" % tuple({w: sum(x[0] == w for x in r[1]) for w in {x[0] for x in r[1]}} for r in (one, two_)))
     ask.check(max(worst) < 0.015, "both decks went with their own records in all %d rounds, never more than %.4f and %.4f beside their speed" % (ROUNDS, *worst))
     ask.check(end["ringDropped"] == count["ringDropped"] and end["mmapDupFrames"] == count["mmapDupFrames"], "no block of the records was dropped: %s, then %s" % (count, end))

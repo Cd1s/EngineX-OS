@@ -31,7 +31,7 @@
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
 #   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
-#   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones, and has a drive to record to: dvs-stems-check.py),
+#   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to): dvs-stems-check.py,
 #   SBX_CUT=1 (JP21: the check says what the switch on the unit's back cuts off, dvs-missing-check.py),
 #   SBX_BOARD=JC11|JC11S|JP24|RMZ2|JP21 (JP24, RMZ2: the 64-bit Engine, the unit's own inputs on six channels; JP24: CH3 on pair 1, CH4 on pair 2; RMZ2: AUX on pair 1; JP21: SC LIVE 4, AUX in the upper halves of two words and MIC 1 / MIC 2 in the lower ones, with SBX_DECK=2 the record is on these; JP07, JP13, with SBX_ASK:
 #   SC5000 and SC6000, which have no DVS, for link-beat-check.py), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
@@ -594,14 +594,17 @@ cp "$W/dvs-sandbox-fixture.so" "$R/tmp/dvs-sandbox-fixture.so"
 cp "$W/suite" "$R/tmp/dvs-suite"; ln -sf dvs-suite "$R/tmp/stream-sync"
 cp "$W/enginex-dvsd" "$R/tmp/enginex-dvsd"
 EXTRA=()
-if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four known tones, as in stem-fx-sandbox.sh; and a drive for its recorder
+if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four known tones, as in stem-fx-sandbox.sh
     cp "$W/stem-fx-parts" "$R/tmp/"
-    mkdir -p "$R/media" "$R/content" "$R/secure-media" "$R/usr/local/bin"
-    for d in media content secure-media; do mount -t tmpfs tmpfs "$R/$d"; done
-    mkdir -p "$R/media/STICK" "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
+    mkdir -p "$R/content" "$R/secure-media" "$R/usr/local/bin"
+    for d in content secure-media; do mount -t tmpfs tmpfs "$R/$d"; done
+    mkdir -p "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
     for d in usr/local/bin secure-media/stems-child-process.sqsh; do
         printf '#!/bin/sh\nexec /tmp/stem-fx-parts stems-processor "$@"\n' > "$R/$d/stems-processor"; chmod 755 "$R/$d/stems-processor"
     done
+fi
+if [ "${SBX_DRIVE:-0}" = 1 ]; then # for Engine's recorder. With it Engine keeps no analysis of a song here: no Stems then
+    mkdir -p "$R/media"; mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/STICK"
     EXTRA=(-extraDriveDir=/media/STICK)
 fi
 cp "$W/dvs-track.wav" "$R/data/music/dvs-track.wav"

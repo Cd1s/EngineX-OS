@@ -2,6 +2,7 @@
 """Two turntables at once on two decks with Stems, and every way out that no socket has: the live stream, Engine's recorder, talkover (#333).
 
     SBX_BOARD=JP21 SBX_STEMS=1 SBX_NO_DRAW=1 SBX_LIMIT=900 SBX_ASK=tools/az01-packer/dvs-stems-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
+    and once more with SBX_DRIVE=1 instead of SBX_STEMS=1: Engine's recorder
 
 Both decks have a song whose Stems are four known tones (stem-fx-parts.go); the drums are off on both, so that Engine plays the Stems and not the song. A record on
 AUX plays Deck 1 at +5 %, one on MIC 1 / MIC 2 plays Deck 2 at -6 %, Key Lock is off: so every part of either deck has a pitch of its own in what the live stream
@@ -12,26 +13,25 @@ music quieter, as somebody who speaks does with talkover on. The eight channels 
 import glob
 import importlib.util
 import json
+import math
 import os
-import shutil
 import sqlite3
 import time
 import wave
 
 import numpy as np
 
-from dvs_ask import SECOND, beats, steady
+from dvs_ask import SECOND, steady
 
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("two", here + "/dvs-two-check.py")
 two = importlib.util.module_from_spec(spec); spec.loader.exec_module(two)
-SPEED, HZ, PADS = {1: 1.05, 2: 0.94}, {"melody": 523.0, "bass": 100.0}, ("vocal", "melody", "bass", "drums")
-RATE = 44100  # of the stream
+SPEED, HZ, PADS = {1: 1.05, 2: 0.94}, {"melody": 523 * 44.1 / 48, "bass": 100 * 44.1 / 48}, ("vocal", "melody", "bass", "drums")  # stem-fx-parts.go makes them for a song of 48 kHz
 REC = "Planck.recordingViewController"
 
 
 def streamed(ask, seconds):
-    """What a listener of the live stream is given (live_tap.h): 16 bit, stereo."""
+    """What a listener of the live stream is given (live_tap.h), 16 bit, stereo; and its rate."""
     fifo = ask.root + "/tmp/enginex-broadcast.pcm"
     if not os.path.exists(fifo):
         os.mkfifo(fifo, 0o600)
@@ -47,21 +47,21 @@ def streamed(ask, seconds):
         got += b
         time.sleep(0.01)
     os.close(fd)
-    return np.frombuffer(got[:len(got) // 4 * 4], "<i2").reshape(-1, 2) / 32768.0
+    return np.frombuffer(got[:len(got) // 4 * 4], "<i2").reshape(-1, 2) / 32768.0, 48000
 
 
-def tone(x, hz):
+def tone(x, hz, rate):
     """How loud one steady tone is over the whole of x, dB. Nothing beside it counts: two decks with the same song can be told apart."""
     w = np.hanning(len(x))
-    return round(20 * np.log10(max(abs(np.dot(x * w, np.exp(-2j * np.pi * hz * np.arange(len(x)) / RATE))) * 2 / w.sum(), 1e-7)), 1)
+    return round(20 * math.log10(max(abs(np.dot(x * w, np.exp(-2j * np.pi * hz * np.arange(len(x)) / rate))) * 2 / w.sum(), 1e-7)), 1)
 
 
 def parts(ask, speeds=None, seconds=3.0):
     """Melody and bass of both decks in the stream, dB."""
-    x = streamed(ask, seconds)[:, 0]
-    if len(x) < seconds * RATE / 2:
+    x, rate = streamed(ask, seconds)
+    if len(x) < seconds * rate / 2:
         raise RuntimeError("the live stream gave %d samples" % len(x))
-    return {"%s %d" % (p, d): tone(x, HZ[p] * v) for d, v in (speeds or SPEED).items() for p in HZ}
+    return {"%s %d" % (p, d): tone(x[:, 0], HZ[p] * v, rate) for d, v in (speeds or SPEED).items() for p in HZ}
 
 
 def pad(ask, d, part):
@@ -74,42 +74,22 @@ def turn(ask, seconds):
     ask.start()
 
 
-SELECT = """(function () { const b = Planck.librarianController.browserSourceControllerPtr(), m = b.availableSourceModel(), all = []
-    for (let i = 0; i < m.rowCount(); i++) for (let r = 256; r < 260; r++) { const v = String(m.data(m.index(i, 0), r)); all.push(v); if (v === "STICK") { b.select(m.index(i, 0)); return "" } }
-    return all.join(" ") })()"""
-
-
 def songs(ask):
-    """One song on the drive, its Stems, and both decks have it."""
-    stick = ask.root + "/media/STICK"
-    os.makedirs(stick + "/music", exist_ok=True)
-    beats(stick + "/first.wav", 126, 200)
-    for n in range(1, 9):  # on a busy host Engine loses an analysis that is done before the deck has the song: fresh copies until one is kept (stem-fx-driver.py)
-        name = "stems-%d.wav" % n
-        shutil.copy(stick + "/first.wav", stick + "/music/" + name)
-        ask.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck1").url = "file:///media/STICK/music/%s"' % name)
-        if wait(lambda: ask.js('!!opt("/Engine/Deck1/Track/SongAnalyzed").state && Math.abs(num("/Engine/Deck1/OriginalBPM") - 126) < 0.1'), bool, 45):
-            break
-    ask.check(abs(ask.js('num("/Engine/Deck1/OriginalBPM")') - 126) < 0.1, "%s is analysed" % name)
-    with sqlite3.connect("file:%s/Engine%%20Library/Database2/m.db?mode=ro" % stick, uri=True) as db:
-        ids = [r[0] for r in db.execute("select id from Track where filename = ?", (name,))]
-    end = time.time() + 30
-    while ask.js(SELECT) and time.time() < end:
-        time.sleep(1.0)
-    ask.check(ask.js(SELECT) == "", "the drive is among the sources")
-    ask.until("Planck.librarianController.currentCollectionController.collectionModel.rowCount() >= 1", 30)
-    ask.js('Planck.librarianController.stemsQueueManager.startRenderTracks("%d")' % ids[0])
-    made = wait(lambda: glob.glob(stick + "/Engine Library/Stems/*.stems"), bool, 240)
-    ask.check(bool(made), "Engine has made the Stems")
-    row = 0
+    """One song, its Stems, and both decks have it."""
+    ask.song(1, 126, 200)
+    library = ask.root + "/data/AppDataUser/AIR Music Technology/Engine/Engine Library"
+    with sqlite3.connect("file:%s/Database2/m.db?mode=ro" % library.replace(" ", "%20"), uri=True) as db:
+        track = db.execute("select id from Track where filename = 'song-1-126.wav'").fetchone()[0]
+    ask.js('Planck.librarianController.stemsQueueManager.startRenderTracks("%d")' % track)
+    ask.check(bool(wait(lambda: glob.glob(library + "/Stems/*.stems"), bool, 300)), "Engine has made the Stems")
     for d in (1, 2):
-        for _ in range(2 * n + 2):
+        for _ in range(5):
             ask.js('press("/Engine/Deck%d/Track/Unload")' % d); time.sleep(1.0)  # a song that is on the deck already is not looked at again
-            ask.js('tr("/GUI/ShowBrowseView").state = true; tr("/Client/Librarian/Collection/CurrentIndex").unnormalized = %d; press("/Client/Librarian/LoadToDeck%d")' % (row, d))
-            row = (row + 1) % n  # whichever row it is in
-            if wait(lambda: ask.js('!!opt("/Engine/Deck%d/Track/Stemmed").state' % d), bool, 10):
+            ask.js('const u = tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d"); u.url = ""; u.url = "file:///data/music/song-1-126.wav"' % d)
+            if wait(lambda: ask.js('!!opt("/Engine/Deck%d/Track/Stemmed").state && /song-1-126/.test(opt("/Engine/Deck%d/Track/FileName").string)' % (d, d)), bool, 12):
                 break
-        if not ask.check(ask.js('!!opt("/Engine/Deck%d/Track/Stemmed").state' % d), "Deck %d has the song with its Stems: %s" % (d, ask.js('String(opt("/Engine/Deck%d/Track/FileName").string)' % d))):
+        name = ask.js('String(opt("/Engine/Deck%d/Track/FileName").string)' % d)
+        if not ask.check("song-1-126" in name and ask.js('!!opt("/Engine/Deck%d/Track/Stemmed").state' % d), "Deck %d has the song with its Stems: %s" % (d, name)):
             raise RuntimeError("no Stems")
         ask.js('tr("/Engine/Deck%d/Track/KeyLock").state = false' % d)
         pad(ask, d, "drums")
@@ -148,7 +128,7 @@ def wait(get, ok, seconds):
 
 
 def recorded(ask, seconds):
-    """What Engine's own recorder writes to the drive in that time."""
+    """What Engine's own recorder writes to the drive in that time, and its rate."""
     sessions = ask.root + "/media/STICK/Sessions"
     was = set(glob.glob(sessions + "/*"))
     ask.js("tr('/GUI/RecordingView').state = true")
@@ -170,10 +150,10 @@ def recorded(ask, seconds):
         wide, raw = w.getsampwidth(), w.readframes(w.getnframes())
         b = np.frombuffer(raw[:len(raw) // wide * wide], "u1").reshape(-1, wide)
         v = sum(b[:, -1 - k].astype(np.int32) << (16 - 8 * k) for k in range(min(3, wide)))
-        return (np.where(v >= 1 << 23, v - (1 << 24), v) / float(1 << 23)).reshape(-1, w.getnchannels())
+        return (np.where(v >= 1 << 23, v - (1 << 24), v) / float(1 << 23)).reshape(-1, w.getnchannels()), w.getframerate()
 
 
-def ways_out(ask):
+def ways_out(ask, name, listen):
     two.microphones(ask, True); two.faders(ask, 0)
     for on in (False, True):
         if on:
@@ -181,9 +161,12 @@ def ways_out(ask):
         else:
             ask.settings()
         turn(ask, 90); ask.at(3.0)
-        for name, listen in (("the live stream", streamed), ("Engine's recorder", recorded)):
-            x = listen(ask, 6.0); top = float(np.abs(x).max()) if len(x) else 1.0
-            ask.check(len(x) > 2 * RATE and (top < 1e-6 if on else top > 0.01), "%s with DVS %s: greatest sample %.7f in %.1f s" % (name, "on hears nothing of the two records" if on else "off hears them", top, len(x) / RATE))
+        x, rate = listen(ask, 6.0); top = float(np.abs(x).max()) if len(x) else 1.0
+        carriers = [tone(x[:, 0], 1000 * SPEED[1], rate), tone(x[:, 0], 2000 * SPEED[2], rate)] if len(x) else [0.0, 0.0]
+        # The recorder raises a finished take to -1 dB, also one in which only the last bit goes to and fro: two values, as loud as they go, and none of the two tones
+        nothing = top < 1e-6 or len(np.unique(x)) <= 2 and max(carriers) < -40
+        ask.check(len(x) > 2 * rate and (nothing if on else top > 0.01 and max(carriers) > -20), "%s with DVS %s: greatest sample %.7f in %.1f s, %d different ones, the records' tones %s dB" % (
+            name, "on hears nothing of the two records" if on else "off hears them", top, len(x) / rate, len(np.unique(x)), carriers))
         if on:
             s = json.load(open(ask.status_file))["decks"][:2]
             ask.check(all(x["locked"] and x["heard"] for x in s), "and both were read all the while: %s" % [x["profile"] for x in s])
@@ -212,6 +195,10 @@ def talkover(ask):
 
 
 def run(ask):
+    if os.environ.get("SBX_DRIVE") == "1":
+        ask.song(1, 120); ask.song(2, 126)
+        return ways_out(ask, "Engine's recorder", recorded)
     songs(ask)
-    for part in (with_stems, ways_out, talkover):
-        part(ask)
+    with_stems(ask)
+    ways_out(ask, "the live stream", streamed)
+    talkover(ask)
