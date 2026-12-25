@@ -30932,6 +30932,10 @@ still = 0;
 for (old of [150, 300]) for (slow of [0, 400, 1500]) { put(60000); on(5500); skip(-1800); on(5500); skip(-1800); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late');
     const was = asked; skip(3600); on(5500); stays(-10000, old + 60, 'read ' + old + ' ms late'); assert.equal(asked - was, 1, 'read ' + old + ' ms late, ' + slow + ': one jump') }
 old = 0;
+// Two jumps on their way at once, the second later than reckoned with, and the page stands still while the first one arrives (real PRIME 4 Engine on a full host: 0.42 s off).
+slow = 1500; put(60000); on(5500); skip(1800); on(5500);
+put(41500); on(160); slow = 1950; skip(-1800); slow = 1500; on(1200); till = clock + 400; on(6000); stays(-10000, 60, 'two jumps on their way');
+slow = 0; put(60000); on(3000); skip(-1800); on(3000);
 // Late once: put right once, and the next jump does not aim too far.
 speed = 1; slow = 0; put(60000); on(3000); skip(-1800); on(3000); slow = 1200; skip(1800); slow = 0; on(1300); stays(-10000, 60, 'late once');
 let was = asked; skip(-1800); on(2000); stays(-10000, 60, 'and in time again'); assert.equal(asked - was, 1);

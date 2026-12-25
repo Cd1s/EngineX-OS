@@ -2138,7 +2138,10 @@ SERVICES_MAIN = """
 			if (st.trip) st.trip.tries = t.tries + 1
 			return
 		}
-		if (t.before.some(cameTo)) t.was = posMs // the jump before this one
+		if (t.before.some(cameTo)) { // the jump before this one; the record has gone on meanwhile
+			t.moved += pitch * dt
+			t.was = posMs
+		}
 		if (Math.abs(posMs - t.was - pitch * dt) > 300 + 2 * dt || now - t.at > 4000) {
 			st.trip = null
 			return
