@@ -56,6 +56,13 @@ func (c *cdjCaller) hear() (uint16, []any) {
 		}
 		return b
 	}
+	size := func(most uint32) int { // a length out of step with the conversation can be 4 GB
+		n := binary.BigEndian.Uint32(read(4))
+		if n > most {
+			c.Fatalf("a field of %d bytes: the answer is not in the form that was expected", n)
+		}
+		return int(n)
+	}
 	field := func() any {
 		switch t := read(1)[0]; t {
 		case 0x0f:
@@ -65,9 +72,9 @@ func (c *cdjCaller) hear() (uint16, []any) {
 		case 0x11:
 			return binary.BigEndian.Uint32(read(4))
 		case 0x14:
-			return read(int(binary.BigEndian.Uint32(read(4))))
+			return read(size(8 << 20))
 		case 0x26:
-			raw := read(2 * int(binary.BigEndian.Uint32(read(4))))
+			raw := read(2 * size(4096))
 			u := make([]uint16, len(raw)/2)
 			for i := range u {
 				u[i] = binary.BigEndian.Uint16(raw[2*i:])
@@ -83,6 +90,9 @@ func (c *cdjCaller) hear() (uint16, []any) {
 	kind := field().(uint32)
 	n := field().(uint32)
 	kinds := field().([]byte)
+	if int(n) > len(kinds) {
+		c.Fatalf("%d fields with %d kinds", n, len(kinds))
+	}
 	args := make([]any, n)
 	for i := range args {
 		if i > 0 && kinds[i] == 3 && args[i-1] == uint32(0) { // a blob of no bytes is not on the wire at all
@@ -114,7 +124,9 @@ func (c *cdjCaller) rows(kind uint16, where uint32, args ...uint32) [][]any {
 		if k == 0x4201 {
 			return out
 		}
-		out = append(out, a)
+		if out = append(out, a); uint32(len(out)) > n {
+			c.Fatalf("more than the %d rows that were promised", n)
+		}
 	}
 }
 
@@ -137,7 +149,7 @@ func TestACDJLoadsAStreamingSongOfTheUnit(t *testing.T) {
 	at := "127.63.5.1:0"
 	s := New(Config{StateDir: state, StreamDir: stream, UIDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true, IP: net.IPv4(127, 63, 5, 1), MAC: net.HardwareAddr{2, 0, 0, 0, 5, 1}, Name: "EngineX SC6000",
 		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: "127.63.5.1:9", ProbeDuration: 20 * time.Millisecond}}, NewJobs(Pipeline{}))
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the service", s.Close)
 	s.prolinkShareOn.Store(true)
 	if err := s.prolinkExport.SetEnabled(true); err != nil {
 		t.Fatal(err)
@@ -285,7 +297,7 @@ func TestACDJSeesNoCardWithoutAStreamingSong(t *testing.T) {
 	at := "127.63.6.1:0"
 	s := New(Config{StateDir: state, StreamDir: stream, UIDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true, IP: net.IPv4(127, 63, 6, 1), MAC: net.HardwareAddr{2, 0, 0, 0, 6, 1}, Name: "EngineX SC6000",
 		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: "127.63.6.1:9", ProbeDuration: 20 * time.Millisecond}}, nil)
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the service", s.Close)
 	s.prolinkShareOn.Store(true)
 	if err := s.prolinkExport.SetEnabled(true); err != nil {
 		t.Fatal(err)

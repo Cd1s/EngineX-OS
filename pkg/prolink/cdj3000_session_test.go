@@ -83,7 +83,11 @@ func cdjHears(t *testing.T, c net.Conn) (dbMessage, string) {
 	if _, err := io.ReadFull(c, h); err != nil {
 		t.Fatalf("the player waits for ever: %v", err)
 	}
-	kinds := make([]byte, binary.BigEndian.Uint32(h[16:]))
+	n := binary.BigEndian.Uint32(h[16:])
+	if n > 64 { // out of step with the conversation it can be 4 GB
+		t.Fatalf("an answer with %d kinds of fields: %x", n, h)
+	}
+	kinds := make([]byte, n)
 	if _, err := io.ReadFull(c, kinds); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +494,7 @@ func TestACDJ3000PlaysFromAnEngineDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer endsWithin(t, 30*time.Second, "the library server", func() { _ = db.Close() })
 	if _, err := db.Exec(`CREATE TABLE Track(id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT, bpm INTEGER, bpmAnalyzed REAL, length INTEGER, path TEXT, filename TEXT);
 		CREATE TABLE Playlist(id INTEGER PRIMARY KEY, title TEXT, parentListId INTEGER, nextListId INTEGER);
 		CREATE TABLE PlaylistEntity(id INTEGER PRIMARY KEY, listId INTEGER, trackId INTEGER, nextEntityId INTEGER);
@@ -501,7 +505,7 @@ func TestACDJ3000PlaysFromAnEngineDrive(t *testing.T) {
 	}
 	db.Close()
 	e := NewExporter(testExportConfig(root))
-	defer e.Close()
+	defer endsWithin(t, 30*time.Second, "the export", e.Close)
 	if err := e.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}

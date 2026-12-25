@@ -277,7 +277,9 @@ func TestPunctualLeavesTheLowestPriority(t *testing.T) {
 			done <- "not at the lowest priority to begin with"
 			return
 		}
-		Punctual()
+		if err := Punctual(); err != nil {
+			t.Errorf("no ordinary priority: %v", err)
+		}
 		is, err := unix.SchedGetAttr(0, 0)
 		if err != nil || is.Policy != unix.SCHED_NORMAL || is.Nice != 0 {
 			done <- fmt.Sprintf("%+v %v", is, err)

@@ -8,9 +8,9 @@ import (
 
 // Punctual gives the calling thread the ordinary priority of a program, on the core it is on. It is for a goroutine that is locked to its
 // thread (runtime.LockOSThread), does very little and has to do it in time, beside others of this process that compute at the lowest one.
-// Without the right to it the thread stays as it is.
-func Punctual() {
-	_ = unix.SchedSetAttr(0, &unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL}, 0)
+// Without the right to it the thread stays as it is, and the error says so.
+func Punctual() error {
+	return unix.SchedSetAttr(0, &unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL}, 0)
 }
 
 // Sleep waits in the kernel and not in the Go runtime, whose timers go off when one of its threads gets the core.

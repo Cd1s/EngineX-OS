@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"syscall"
 	"testing"
@@ -47,6 +48,19 @@ func clickWAV(bpm, seconds float64) []byte {
 	return b.Bytes()
 }
 
+// endsWithin runs f, which has to end: a test that waits for ever holds up the whole run, and nobody sees at what.
+func endsWithin(t testing.TB, limit time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		b := make([]byte, 1<<20)
+		t.Errorf("%s does not end within %v:\n%s", what, limit, b[:runtime.Stack(b, true)])
+	}
+}
+
 type cdjBench struct {
 	*testing.T
 	s      *Server
@@ -75,7 +89,7 @@ func newCDJBench(t *testing.T, state, stream string) *cdjBench {
 		}
 	}
 	s := New(Config{StateDir: state, UIDir: t.TempDir(), StreamDir: stream}, NewJobs(Pipeline{}))
-	t.Cleanup(s.Close)
+	t.Cleanup(func() { endsWithin(t, 30*time.Second, "the service", s.Close) })
 	return &cdjBench{T: t, s: s, c: s.cdjStreams, stream: stream, db: db}
 }
 
@@ -95,12 +109,15 @@ func (b *cdjBench) library() *rekordbox.Library {
 	b.c.looked = time.Time{}
 	b.c.mu.Unlock()
 	b.c.Library()
-	for {
+	for end := time.Now().Add(30 * time.Second); ; {
 		b.c.mu.Lock()
 		looking, lib := b.c.looking, b.c.lib
 		b.c.mu.Unlock()
 		if !looking {
 			return lib
+		}
+		if time.Now().After(end) {
+			b.Fatal("the look at the songs does not end")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -362,7 +379,11 @@ func TestTurnOffDoesNotWaitForACardThatDoesNotAnswer(t *testing.T) {
 	if w, err := os.OpenFile(song, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 		w.Close() // and lets go of what still waits there
 	}
-	<-done
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the service does not end after the card has answered either")
+	}
 }
 
 // What was made for a song lies on a card that takes long to answer. Every packet that a CDJ gets asks for the songs: none of them waits
@@ -392,6 +413,18 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 			w.Close()
 		}
 	}
+	answerUntil := func(done <-chan struct{}, what string) {
+		t.Helper()
+		for range 70 { // twenty seconds
+			go answer()
+			select {
+			case <-done:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		t.Fatalf("the card answers, and %s does not end", what)
+	}
 	for what, reads := range map[string]func(){
 		"a look at the songs":   func() { b.c.look() },
 		"a song that is loaded": func() { b.c.Analysis(id, 0) },
@@ -419,14 +452,7 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Error("the CDJs wait for the card during", what)
 		}
-		for waits := true; waits; {
-			go answer()
-			select {
-			case <-done:
-				waits = false
-			case <-time.After(300 * time.Millisecond):
-			}
-		}
+		answerUntil(done, what)
 	}
 	go b.c.Loading(id)
 	time.Sleep(150 * time.Millisecond) // the worker is at the card again, and the service ends all the same
@@ -437,14 +463,7 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the service does not end while the card does not answer")
 	}
-	for waits := true; waits; { // and lets go of what still waits there
-		go answer()
-		select {
-		case <-ended:
-			waits = false
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
+	answerUntil(ended, "the end of the service") // and lets go of what still waits there
 }
 
 // The service does not wait for a worker that a card holds up. When the card answers after all, that one writes nothing to it any more.
@@ -457,7 +476,7 @@ func TestNothingIsWrittenAfterTheEndOfTheService(t *testing.T) {
 	b.put("soundcloud-77.wav", clickWAV(120, 2))
 	song := b.c.song(b.library().Tracks[0].ID)
 	made := &cdjMade{Size: song.size, Mod: song.mod.UnixNano(), Bins: make([]byte, 3000), PerSecond: 105}
-	b.s.Close()
+	endsWithin(t, 30*time.Second, "the service", b.s.Close)
 	b.c.keep(song, made)
 	if _, err := os.Stat(b.c.madePath(song.id)); !os.IsNotExist(err) {
 		t.Fatal("written after the end:", err)

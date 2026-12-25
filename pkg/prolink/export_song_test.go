@@ -136,7 +136,7 @@ func TestAnotherPlayerSeesTheSongOnOurDeck(t *testing.T) {
 	cfg := testExportConfig("")
 	cfg.Root, cfg.AllowLinkOnly, cfg.Name = "", true, "EngineX SC6000"
 	e := NewExporter(cfg)
-	defer e.Close()
+	defer endsWithin(t, 30*time.Second, "the export", e.Close)
 	if err := e.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestABrokenLibraryDoesNotKeepTheUnitOffTheLink(t *testing.T) {
 	cfg := testExportConfig("")
 	cfg.Root, cfg.AllowLinkOnly = "", true
 	e := NewExporter(cfg)
-	defer e.Close()
+	defer endsWithin(t, 30*time.Second, "the export", e.Close)
 	if err := e.SetEnabled(true); err != nil {
 		t.Fatal("a broken library kept us off the link:", err)
 	}
@@ -275,7 +275,7 @@ func TestMasterOfAUnitInTheStockLayout(t *testing.T) {
 	old := mountedExports
 	defer func() { mountedExports = old }()
 	mountedExports = func() []string { return nil }
-	defer e.Close()
+	defer endsWithin(t, 30*time.Second, "the export", e.Close)
 	if err := e.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestAnUnknownFormOfTheLinkIsNoted(t *testing.T) {
 	if err := s.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the library server", s.Close)
 	c, err := net.Dial("tcp4", s.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +428,7 @@ func TestABeatIsToldOnce(t *testing.T) {
 		report([]float64{6, -14, 3, -20}[i%4])
 	}
 	close(r.done)
-	r.wg.Wait()
+	endsWithin(t, 30*time.Second, "the beats", r.wg.Wait)
 	if n := len(got); n != 4 {
 		t.Fatalf("4 beats went by, the CDJ heard %d", n)
 	}
@@ -454,7 +454,7 @@ func TestBeatsAndPlaceWaitUntilTheyAreKnown(t *testing.T) {
 	r.wg.Add(2)
 	go r.beatLoop()
 	go r.positionLoop()
-	defer func() { close(r.done); r.wg.Wait() }()
+	defer func() { close(r.done); endsWithin(t, 30*time.Second, "the export", r.wg.Wait) }()
 	got := map[byte][]time.Duration{}
 	b := make([]byte, 512)
 	_ = cdj.SetReadDeadline(start.Add(1700 * time.Millisecond))
@@ -482,7 +482,7 @@ func TestTheBeatsHaveRoomBesideOtherWork(t *testing.T) {
 	old := mountedExports
 	defer func() { mountedExports = old }()
 	mountedExports = func() []string { return nil }
-	defer e.Close()
+	defer endsWithin(t, 30*time.Second, "the export", e.Close)
 	if err := e.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
