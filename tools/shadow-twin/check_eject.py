@@ -261,8 +261,8 @@ class Sampler(threading.Thread):
         return sorted(((round(s, 1), *k) for k, s in best.items()), reverse=True)
 
 
-def slow_analyzer(times: float) -> None:
-    """Engine's analyzer as slow as on a unit: it stands still for all but one part in so many."""
+def slow_down(program: str, times: float) -> None:
+    """A program as slow as on a unit: it stands still for all but one part in so many."""
     space = os.readlink(f"/proc/{twin.init_pid_of(SIDE)}/ns/mnt")
     pids, looked = [], 0.0
     while True:
@@ -270,7 +270,7 @@ def slow_analyzer(times: float) -> None:
             looked, pids = time.time(), []
             for p in os.listdir("/proc"):
                 with suppress(OSError):
-                    if p.isdigit() and os.readlink(f"/proc/{p}/ns/mnt") == space and name_of(p) == "OfflineAnalyzer":
+                    if p.isdigit() and os.readlink(f"/proc/{p}/ns/mnt") == space and name_of(p) == program:
                         pids.append(int(p))
         for sig, rest in ((signal.SIGCONT, 0.02), (signal.SIGSTOP, 0.02 * (times - 1))):
             for p in pids:
@@ -469,6 +469,8 @@ class Eject(Bench):
             for _, name, what, path in (d["after"] if d["rc"] else []):
                 held[f"{name} {what.split()[0]} {path}"] += 1
         got["held"] = dict(held.most_common(12))
+        if state == "making":
+            got["queue"] = self.queue
         got["said"] = sorted({re.sub(r"^.*?/bin/umount: ", "", ln)[:300] for d in tries if d["rc"] for ln in d["said"].splitlines()})[:6]
         time.sleep(1.2)
         a = self.state()["decks"]
@@ -516,7 +518,24 @@ class Eject(Bench):
         self.in_ns("mkdir", "-p", str(twin.WORK / SIDE / "root/media/none"))
         dj_set.start_stock(SIDE)
 
+    def renderer(self) -> None:
+        """A stand-in for the program that takes a song apart (stem-fx-parts.go), where Engine starts it."""
+        made = twin.WORK / "bin/stem-fx-parts"
+        if not made.is_file():
+            twin.sh(f'cd "{twin.REPO}" && GOOS=linux GOARCH={"arm64" if twin.ARM64 else "arm"} GOARM=7 CGO_ENABLED=0 go build -trimpath -o "{made}" tools/az01-packer/stem-fx-parts.go')
+        root, tmp = twin.WORK / SIDE / "root", twin.WORK / SIDE / "tmp"
+        shutil.copy2(made, tmp / "stem-fx-parts")
+        (tmp / "stems-processor").write_text('#!/bin/sh\nexec /tmp/stem-fx-parts stems-processor "$@"\n')
+        (tmp / "stems-processor").chmod(0o755)
+        for d in ("usr/local/bin", "data/enginex/bundle/bin", "secure-media/stems-child-process.sqsh"):
+            self.in_ns("mkdir", "-p", str(root / d))
+            self.in_ns("cp", "-f", str(tmp / "stems-processor"), str(root / d / "stems-processor"))
+        self.in_ns("mkdir", "-p", str(root / "content"))
+        self.in_ns("touch", str(root / "content/stems-child-process.sqsh.signed"))
+
     def begin(self) -> None:
+        if "making" in self.args.states:
+            self.renderer()
         if self.args.stock:
             self.official()
             return
@@ -651,6 +670,25 @@ class Eject(Bench):
         self.play(self.decks[0])
         time.sleep(0.5 * (i % 4))
 
+    def in_making(self, i):
+        """Engine makes the Stems of three songs of the card (--card kinds, --restart); every second time one of them plays."""
+        self.new_card()
+        shown = browse_rows(SIDE)
+        if i % 2:
+            self.load(0, self.decks[0])
+            self.play(self.decks[0])
+        left = lambda: twin.evj(SIDE, "(() => { const q = Planck.librarianController.stemsQueueManager; return JSON.stringify([q.renderStemsQueueCount, q.renderProgress]) })()")  # noqa: E731
+        for row in shown["rows"][1:4]:
+            twin.evj(SIDE, "(() => { const lc = Planck.librarianController, cm = lc.currentCollectionController.collectionModel, at = cm.index(%d, 0);"
+                           " for (let r = 256; r < 420; r++) { let v; try { v = cm.data(at, r) } catch (e) { continue }"
+                           "  if (!/^[0-9]+$/.test(String(v)) || String(v) === '0') continue;"
+                           "  if (String(lc.collectionController.getTrackUrisFromUniversalIds([v]) || '').indexOf('/Matrix/') < 0) continue;"
+                           "  lc.stemsQueueManager.startRenderTracks(String(v)); return JSON.stringify([r, String(v)]) }"
+                           " return JSON.stringify('no track') })()" % row["i"])
+        wait_for(lambda: any(name_of(p) == "stem-fx-parts" for p in os.listdir("/proc") if p.isdigit()), timeout=40, interval=0.2, label="the Stems are being made")
+        time.sleep(0.5 * (i % 5))
+        self.queue = left()
+
     def in_analyze(self, i):
         """The Web Console analyses a folder of the card (--card kinds); the decks are empty."""
         self.new_card()
@@ -706,7 +744,9 @@ class Eject(Bench):
         sampler = Sampler()
         sampler.start()
         if self.args.slow_analyzer > 1:
-            threading.Thread(target=slow_analyzer, args=(self.args.slow_analyzer,), daemon=True).start()
+            threading.Thread(target=slow_down, args=("OfflineAnalyzer", self.args.slow_analyzer), daemon=True).start()
+        if "making" in self.args.states:
+            threading.Thread(target=slow_down, args=("stem-fx-parts", 40), daemon=True).start()
         results = []
         for state in self.args.states.split(","):
             for i in range(self.args.times):

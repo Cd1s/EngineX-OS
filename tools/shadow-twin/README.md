@@ -208,5 +208,5 @@ lies in the overlay now. `--stock program` is the official program with our scre
 card with one song of each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card, `--demo` another model's demo
 library (that of the first players has two songs and no Stems). `--slow-analyzer 12` makes Engine's analyzer about as slow as on a unit.
 States: `idle`, `paused`, `playing`, `one`, `stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview` (one song plays, another
-is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `linked`, and `held`: somebody
-else keeps a file open, so the Eject has to fail and the log has to say who it was.
+is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `making` (Engine makes
+Stems of the card's songs, with a stand-in for the program that takes them apart), `linked`, and `held`: somebody else keeps a file open, so the Eject has to fail and the log has to say who it was.
