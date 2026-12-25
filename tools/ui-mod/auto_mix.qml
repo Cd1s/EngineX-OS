@@ -50,11 +50,12 @@
 	readonly property int scAmPlayedMs: 20000 // a song that has played so long since its load has been played
 	readonly property int scAmHandsOffMs: 8000 // a deck is free when nobody has touched it for so long
 	readonly property int scAmGlideBars: 16
+	readonly property int scAmSureLooks: 4    // a jump is seen by so many looks one after the other
 	readonly property int scAmRowMs: 5000     // the browser's row has rested for so long
 	readonly property int scAmRowLeftMs: 15000 // or there is no more time to wait for it
 
 	function scAmFresh() {
-		return {phase: "wait", out: 0, into: 0, song: "", plan: null, asked: false, next: null, inTime: false, wasSync: "Off", at: 0, before: "", glide: null,
+		return {phase: "wait", out: 0, into: 0, song: "", plan: null, asked: false, next: null, inTime: false, looks: 0, at: 0, before: "", glide: null,
 			hands: {}, last: {}, coming: null, ours: {}, played: {}, heard: {}, guard: {}, why: "", row: -1, rowAt: 0}
 	}
 	function scAmSwitched() {
@@ -326,7 +327,7 @@
 		if (left > scAmArmMs) return
 		if (!scAmOpen(scAm.into)) { scAmLeave("the channel is shut"); return }
 		scAm.inTime = scAmFits(a, b)
-		scAm.phase = "armed"; scAm.taken = false; scAm.set = false; scAm.at = now; scAm.unsync = false
+		scAm.phase = "armed"; scAm.looks = 0; scAm.taken = false; scAm.set = false; scAm.at = now; scAm.unsync = false
 		scAmFade("d" + scAm.into + "=silent:1:15000", ok => { root.scAm.taken = ok; if (!ok) root.scAmLeave("the hook does not answer") })
 	}
 	// In time only on two steady grids and within the range of the pitch fader of the deck that comes in.
@@ -346,7 +347,8 @@
 	}
 	function scAmArmed(a, b, now) {
 		if (!scAmStands(a, b)) return
-		if (now - scAm.at > (scAm.taken ? 8000 : 1000)) { if (scAm.taken) scAmBack("a jump on the old deck"); else scAmLeave("the hook does not answer"); return }
+		scAm.looks++
+		if (now - scAm.at > (scAm.taken ? 8000 : 1000) && scAm.looks > 10) { if (scAm.taken) scAmBack("a jump on the old deck"); else scAmLeave("the hook does not answer"); return }
 		if (!scAm.taken) return
 		if (!scAm.set) {
 			scAm.set = true; scAm.at = now
@@ -370,22 +372,33 @@
 		if (scAm.inTime && b.sync !== "BeatOrBarSync") { scAm.inTime = false; scAmSyncBack() }
 		scAm.phase = "mix"; scAm.at = now; scAm.ms = ms; scAm.taken = false
 		scAm.hands[1] = scAmHand(scAm.out); scAm.hands[2] = scAmHand(scAm.into)
-		scAm.last = {at: now, a: a.pos, b: -1, plays: false, syncA: a.sync, syncB: b.sync}
+		scAm.last = {a: {at: now, pos: a.pos, odd: 0}, b: {at: now, pos: b.pos, odd: 0}, plays: false, syncA: a.sync, syncB: b.sync}
+		scAm.looks = 0
+		const beats = scAm.inTime ? Math.round((a.pos - scAm.plan.fromMs) * a.own / 60000) : 0 // the screen stood still: it comes in so many beats later
+		if (beats > 0) scAmSeek(scAm.into, scAm.next.inMs + beats * 60000 / b.own, b.len)
 		scAmPlay(scAm.into, true)
 		scAmFade("d" + scAm.out + "=out:" + ms + ":8000&d" + scAm.into + "=in:" + ms + (scAm.inTime ? "" : "&apart=1"), ok => { root.scAm.taken = ok; if (!ok) root.scAmLetGo("the hook does not answer") })
 	}
+	// The song is somewhere else than it would have played on to. A screen that stood still for a moment sees an old place once, and the right one with the
+	// next look; what a hand has moved stays moved.
+	function scAmJumped(was, look, now) {
+		if (Math.abs(look.pos - was.pos - (now - was.at) * look.rate) <= 350) { was.pos = look.pos; was.at = now; was.odd = 0; return false }
+		return ++was.odd >= scAmSureLooks
+	}
 	// While both are heard. Anything that we have not done ends it.
 	function scAmMix(a, b, now) {
-		const w = scAm.last, gone = now - scAm.at, step = now - w.at
-		if (!scAm.taken && gone > 1000) return scAmLetGo("the hook does not answer")
+		const w = scAm.last, gone = now - scAm.at
+		scAm.looks++ // times alone say nothing after the screen has stood still
+		if (!scAm.taken && gone > 1000 && scAm.looks > 10) return scAmLetGo("the hook does not answer")
 		if (scAmMoved(scAm.hands[1], scAmHand(scAm.out)) || scAmMoved(scAm.hands[2], scAmHand(scAm.into))) return scAmLetGo("a control was moved")
 		if (a.song !== scAm.song || b.song !== scAm.ours[scAm.into]) return scAmLetGo("a song was loaded")
-		if (!b.plays && (w.plays || gone > 1500)) return scAmLetGo(w.plays ? "the new song was stopped" : "the new song did not start")
+		if (!b.plays && (w.plays || (gone > 1500 && scAm.looks > 10))) return scAmLetGo(w.plays ? "the new song was stopped" : "the new song did not start")
 		if (!a.plays && gone < scAm.ms - 300) return scAmLetGo("the old song was stopped")
 		if (gone > 700 && (a.sync !== w.syncA || b.sync !== w.syncB)) return scAmLetGo("SYNC was pressed")
-		if (a.plays && Math.abs(a.pos - w.a - step * a.rate) > 350) return scAmLetGo("a jump on the old deck")
-		if (w.plays && w.b >= 0 && gone > 700 && Math.abs(b.pos - w.b - step * b.rate) > 350) return scAmLetGo("a jump on the new deck")
-		scAm.last = {at: now, a: a.pos, b: b.pos, plays: b.plays, syncA: w.syncA, syncB: w.syncB}
+		if (a.plays && scAmJumped(w.a, a, now)) return scAmLetGo("a jump on the old deck")
+		if (!w.plays || gone < 700 || scAm.looks <= 10) { w.b.pos = b.pos; w.b.at = now } // SYNC puts it on the beat when it starts
+		else if (scAmJumped(w.b, b, now)) return scAmLetGo("a jump on the new deck")
+		w.plays = b.plays
 		if (gone < scAm.ms + 40 && a.pos < scAm.plan.toMs + 60) return
 		scAm.phase = "close"; scAm.at = now
 		scAmPlay(scAm.out, false)

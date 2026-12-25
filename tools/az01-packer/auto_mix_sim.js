@@ -58,13 +58,13 @@ function unit(source, opts) {
         switch (n) {
         case "Track/SampleRate": return {value: s ? rate : 0}
         case "Track/TrackLength": return {unnormalized: s ? s.len / 1000 * rate : 0}
-        case "Track/TrackPosition": return {unnormalized: x.pos / 1000 * rate}
+        case "Track/TrackPosition": return {unnormalized: (sim.stale ? sim.stale[d].pos : x.pos) / 1000 * rate}
         case "Track/SongLoaded": return {state: !!s}
         case "Track/SongLoading": return {state: !!x.coming}
         case "Track/TrackUri": return {string: x.name || ""}
         case "Track/TrackId": return {string: s ? String(s.id) : ""}
         case "Track/TrackNetworkPath": case "Track/FileName": return {string: ""}
-        case "PlayState": return {state: x.plays}
+        case "PlayState": return {state: sim.stale ? sim.stale[d].plays : x.plays}
         case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); x.plays = v && !!s
             if (v && x.sync !== "Off") { const m = D.findIndex((y, i) => y && i !== d && y.master && y.plays); if (m > 0) x.speed = Math.max(0, Math.min(1, 0.5 + (bpm(m) / s.bpm - 1) * 50 / o.range)) } }}
         case "OriginalBPM": return {unnormalized: s ? s.bpm : 0}
@@ -180,6 +180,13 @@ function unit(source, opts) {
             if (sim.now >= next && !sim.frozen) { root.scAmTick(sim.now); next = sim.now + (root.scAmQuick ? 50 : 250) }
         }
         return false
+    }
+    // The screen stands still for so long. When it goes on, its first look sees what stood there before: what has changed comes behind it.
+    sim.stall = ms => {
+        sim.stale = D.map(x => x && {pos: x.pos, plays: x.plays})
+        const held = sim.later.splice(0)
+        sim.frozen = true; sim.run(ms); sim.frozen = false
+        next = sim.now; sim.run(20); sim.stale = null; sim.later.push(...held)
     }
     sim.until = (what, most) => { assert.ok(sim.run(most || 600000, what), "never: " + what); return sim.now }
     sim.begin = (d, i) => { sim.row = i; D[d].song = o.list[i]; D[d].pos = 0; D[d].plays = true; D[d].was = true }

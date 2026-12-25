@@ -323,6 +323,24 @@ u.run(40000)
 assert.ok(u.deck.every(d => !d || d.gain === 1))
 """)
 
+    def test_a_screen_that_stands_still_for_a_moment_is_no_hand(self):
+        self.sim(self.LIST + """
+// a busy unit: no look for a second, and the first one after it sees old places, a deck that has not started yet, no answer of the hook
+for (const ms of [600, 1200, 2500]) for (const when of [0, 40, 3000]) {
+  const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(when); u.stall(ms)
+  u.run(300); assert.equal(u.root.scAm.phase, "mix", ms + " ms, " + when + " ms after its beginning: " + u.root.scAm.why)
+  u.until(s => s.root.scAm.phase === "wait"); u.run(200)
+  assert.equal(u.root.scAm.why, ""); assert.deepEqual(u.said("stop"), ["stop 1"]); assert.equal(u.deck[2].gain, 1)
+}
+// it stands still when the new song should start: that one comes in the same number of beats later, on the bar
+const v = make({list}); v.begin(1, 0); v.until(s => s.root.scAm.phase === "armed" && s.deck[1].pos > s.root.scAm.plan.fromMs - 300); v.stall(1800)
+v.until(s => s.root.scAm.phase === "mix" && s.root.scAm.last.plays); v.run(1000)
+{ const bars = (v.beat(1) - v.beat(2)) / 4; assert.ok(Math.abs(bars - Math.round(bars)) < 0.07, "bars " + bars) }
+// a jump that a hand makes stays, and is seen within three tenths
+const u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "mix"); u.run(3000)
+u.deck[1].pos -= 2000; u.run(280); assert.equal(u.root.scAm.phase, "wait"); assert.equal(u.root.scAm.why, "a jump on the old deck")
+""")
+
     def test_the_three_choices_and_the_official_switch(self):
         self.sim("""
 const u = make({list: []}), r = u.root, calls = () => u.log.splice(0).map(l => l[1])
