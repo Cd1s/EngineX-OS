@@ -535,9 +535,9 @@ def case_touch(names, ends):
         if kind in ("load", "platter"):  # what Engine itself does with the new deck: the old song plays on in any case
             plays, want = plays[:1], (True,)
         check(plays == want, "%s: nothing else is stopped" % what, plays)
-        _, x = heard(f0 - RATE // 10, RATE)
-        y = x[:, 0] if not PLAYER else x[:, 0] + x[:, 2]
-        say("INFO", "%s: steepest step in the sound" % what, "%.3f" % float(np.abs(np.diff(y)).max()))
+        steep = [float(np.abs(np.diff(heard(f, RATE)[0])).max()) for f in (f0 - RATE - RATE // 4, f0 - RATE // 10)]
+        loud = kind in ("", "mixer") and "jump" not in what and "cue" not in what and "loop" not in what  # there Engine itself cuts nothing in the sound
+        (check if loud else lambda ok, t, d: say("INFO", t, d))(steep[1] < 2.2 * steep[0] + 0.01, "%s: no click" % what, "steepest step %.3f in the second before, %.3f in the one with the touch" % tuple(steep))
         tr("/Engine/Deck%d/ExternalScratchWheelTouch" % v["into"], False)
         time.sleep(1)
     w.stop = True
