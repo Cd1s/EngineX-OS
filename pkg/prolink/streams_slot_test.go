@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,19 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
+
+// endsWithin runs f, which has to end: a test that waits for ever holds up the whole run, and nobody sees at what.
+func endsWithin(t testing.TB, limit time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		b := make([]byte, 1<<20)
+		t.Errorf("%s does not end within %v:\n%s", what, limit, b[:runtime.Stack(b, true)])
+	}
+}
 
 // comingAndGoing is a unit whose only streaming song is there at one question and gone at the next.
 type comingAndGoing struct {
@@ -49,7 +63,7 @@ func TestTheCardCanGoWhileAPlayerAsksForIt(t *testing.T) {
 	}
 	r.wg.Add(1)
 	go r.receiveMedia(r.status)
-	defer func() { r.status.Close(); r.wg.Wait() }()
+	defer func() { r.status.Close(); endsWithin(t, 30*time.Second, "the export", r.wg.Wait) }()
 	p, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 9, 12)})
 	if err != nil {
 		t.Skip("no loopback network:", err)
@@ -244,7 +258,7 @@ func TestASongThatIsDeletedPlaysOnOnTheCDJ(t *testing.T) {
 	if err := s.Listen(host + ":0"); err != nil {
 		t.Skip("no loopback network:", err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the file server", s.Close)
 	p := newNFSPlayer(t, host, s)
 	for _, last := range []bool{false, true} {
 		id, name := uint32(1), "one"
@@ -294,7 +308,7 @@ func TestAPlayingSongIsReadWhileAnAnalysisIsMade(t *testing.T) {
 	if err := s.Listen("127.63.0.41:0"); err != nil {
 		t.Skip("no loopback network:", err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the file server", s.Close)
 	const host = "127.63.0.41"
 	where := func(prog, vers uint32) int {
 		return int(nfsAsk(t, host, s.PortmapPort(), rpcPortmap, 2, 3, func(x *xdr) { x.u32(prog).u32(vers).u32(17).u32(0) }).u32())
@@ -363,7 +377,7 @@ func TestASongIsLetGoWhenNoPlayerHasIt(t *testing.T) {
 	if err := s.Listen(host + ":0"); err != nil {
 		t.Skip("no loopback network:", err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the file server", s.Close)
 	p := newNFSPlayer(t, host, s)
 	song, st := p.walk("Contents/one.mp3")
 	if st != 0 {
@@ -447,13 +461,15 @@ func TestASongPlaysOnWhileTheFilesOfAnotherAreMade(t *testing.T) {
 	if err := s.Listen(host + ":0"); err != nil {
 		t.Skip("no loopback network:", err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the file server", s.Close)
 	plays, loads := newNFSPlayer(t, host, s), newNFSPlayer(t, host, s)
 	song, st := plays.walk("Contents/two.mp3")
 	if st != 0 {
 		t.Fatal("the song:", st)
 	}
-	done, longest := make(chan struct{}), make(chan time.Duration)
+	done, longest := make(chan struct{}), make(chan time.Duration, 1)
+	enough := sync.OnceFunc(func() { close(done) })
+	defer enough() // also when the test fails before
 	go func() {
 		most := time.Duration(0)
 		for off := 0; ; off = (off + 8<<10) % (64 << 10) {
@@ -497,9 +513,14 @@ func TestASongPlaysOnWhileTheFilesOfAnotherAreMade(t *testing.T) {
 	if b, st := loads.read(again, 4096); st != 0 || bytes.Count(b, []byte{90}) < 8000 {
 		t.Fatalf("the next one who loads the song gets the old waveform: state %d", st)
 	}
-	close(done)
-	if most := <-longest; most > 200*time.Millisecond {
-		t.Fatalf("the song that plays waited %v for the files of another one", most)
+	enough()
+	select {
+	case most := <-longest:
+		if most > 200*time.Millisecond {
+			t.Fatalf("the song that plays waited %v for the files of another one", most)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the song that plays does not end")
 	}
 }
 
@@ -524,7 +545,7 @@ func TestTheFilesOfASongAreMadeOnce(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	endsWithin(t, 30*time.Second, "the making of the files", wg.Wait)
 	if n := made.Load(); n != 1 {
 		t.Fatalf("the files were made %d times", n)
 	}

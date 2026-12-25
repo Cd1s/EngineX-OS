@@ -15,9 +15,9 @@ import (
 )
 
 // Several players, each with several connections, take the same long song at the same moment: its files are read once, and songs that
-// are asked for together are read a few at a time. Each file has megabytes; read by everybody for itself it was more than the unit has.
+// are asked for together are read a few at a time. Each file has most of a megabyte, a long mix has several; read by everybody for itself it was more than the unit has.
 func TestPlayersThatAskTogetherShareOneReading(t *testing.T) {
-	const columns, players = 1 << 20, 40
+	const columns, players = 1 << 18, 40
 	wave := make([]byte, 12+3*columns)
 	binary.BigEndian.PutUint32(wave, 3)
 	binary.BigEndian.PutUint32(wave[4:], columns)
@@ -46,7 +46,7 @@ func TestPlayersThatAskTogetherShareOneReading(t *testing.T) {
 	if err := s.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the library server", s.Close)
 	ask := func(want func(i int) dbMessage) {
 		t.Helper()
 		var ready, done sync.WaitGroup
@@ -79,9 +79,9 @@ func TestPlayersThatAskTogetherShareOneReading(t *testing.T) {
 				}
 			}()
 		}
-		ready.Wait()
+		endsWithin(t, 30*time.Second, "the players' getting ready", ready.Wait)
 		close(start)
-		done.Wait()
+		endsWithin(t, 40*time.Second, "the players' asking", done.Wait)
 		select {
 		case b := <-bad:
 			t.Fatal(b)
@@ -113,7 +113,7 @@ func TestPlayersThatAskTogetherShareOneReading(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	endsWithin(t, 30*time.Second, "the reading", wg.Wait)
 	if n := reads.Load(); n != 1 {
 		t.Fatalf("%d connections asked for all of one song, its file was read %d times", players, n)
 	}
@@ -137,7 +137,7 @@ func TestTheMediumIsToldOnTheLinkOnly(t *testing.T) {
 	}
 	r.wg.Add(1)
 	go r.receiveMedia(r.status)
-	defer func() { r.status.Close(); r.wg.Wait() }()
+	defer func() { r.status.Close(); endsWithin(t, 30*time.Second, "the export", r.wg.Wait) }()
 	for _, c := range []struct {
 		from net.IP
 		told bool

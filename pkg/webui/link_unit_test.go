@@ -36,7 +36,7 @@ func TestACDJHearsAUnitInTheStockLayout(t *testing.T) {
 	at := "127.63.4.1:0"
 	s := New(Config{StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 63, 4, 1), MAC: net.HardwareAddr{2, 0, 0, 0, 4, 1}, Name: "EngineX SC6000",
 		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: "127.63.4.1:9", ProbeDuration: 20 * time.Millisecond}}, nil)
-	defer s.Close()
+	defer endsWithin(t, 30*time.Second, "the service", s.Close)
 	s.shadow.mediaRoot = media
 	s.prolinkShareOn.Store(true)
 	if err := s.prolinkExport.SetEnabled(true); err != nil {
