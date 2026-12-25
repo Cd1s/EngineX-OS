@@ -208,7 +208,7 @@ func (f *streamFiles) release() {
 }
 
 // file is the content of what is made here: the analysis files, covers and export.pdb; nil for a song's audio.
-func (f *streamFiles) file(t *streamTree, p string, n streamNode) ([]byte, error) {
+func (f *streamFiles) file(t *streamTree, p string, n streamNode, wait time.Duration) ([]byte, error) {
 	switch n.kind {
 	case 'p':
 		t.mu.Lock()
@@ -224,7 +224,7 @@ func (f *streamFiles) file(t *streamTree, p string, n streamNode) ([]byte, error
 	case 'c':
 		return playerCover(f.Cover(n.id), strings.HasSuffix(strings.TrimSuffix(p, path.Ext(p)), "_m")), nil
 	}
-	a := f.Analysis(n.id, streamAnalysisWait)
+	a := f.Analysis(n.id, min(wait, streamAnalysisWait))
 	if a == nil {
 		return nil, ErrNotYet
 	}
@@ -247,30 +247,34 @@ func (f *streamFiles) file(t *streamTree, p string, n streamNode) ([]byte, error
 	return map[byte][]byte{'d': t.dat, 'e': t.ext, '2': t.two}[n.kind], nil
 }
 
-func (f *streamFiles) stat(p string) (streamInfo, uint32) {
+// stat returns ErrNotYet for a file that is still being made and did not come within wait.
+func (f *streamFiles) stat(p string, wait time.Duration) (streamInfo, uint32, error) {
 	t := f.current()
 	if t == nil {
-		return streamInfo{}, nfsStale
+		return streamInfo{}, nfsStale, nil
 	}
 	if _, ok := t.dirs[p]; ok {
-		return streamInfo{dir: true, mod: t.made}, nfsOK
+		return streamInfo{dir: true, mod: t.made}, nfsOK, nil
 	}
 	n, ok := t.files[p]
 	if !ok {
-		return streamInfo{}, nfsNoEnt
+		return streamInfo{}, nfsNoEnt, nil
 	}
 	if n.kind == 'a' {
 		a, err := f.audio(n.id)
 		if err != nil {
-			return streamInfo{}, nfsNoEnt
+			return streamInfo{}, nfsNoEnt, nil
 		}
-		return streamInfo{size: a.Size(), mod: a.ModTime()}, nfsOK
+		return streamInfo{size: a.Size(), mod: a.ModTime()}, nfsOK, nil
 	}
-	b, err := f.file(t, p, n)
+	b, err := f.file(t, p, n, wait)
+	if errors.Is(err, ErrNotYet) {
+		return streamInfo{}, nfsNoEnt, ErrNotYet
+	}
 	if err != nil || len(b) == 0 {
-		return streamInfo{}, nfsNoEnt
+		return streamInfo{}, nfsNoEnt, nil
 	}
-	return streamInfo{size: int64(len(b)), mod: t.made}, nfsOK
+	return streamInfo{size: int64(len(b)), mod: t.made}, nfsOK, nil
 }
 
 // read returns ErrNotYet for audio that did not come within wait.
@@ -284,7 +288,7 @@ func (f *streamFiles) read(p string, off int64, count int, wait time.Duration) (
 		return nil, nfsNoEnt, nil
 	}
 	if n.kind != 'a' {
-		b, err := f.file(t, p, n)
+		b, err := f.file(t, p, n, wait)
 		if err != nil {
 			return nil, nfsIO, nil
 		}

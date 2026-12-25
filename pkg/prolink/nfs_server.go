@@ -8,6 +8,7 @@ package prolink
 // bounded table, so a handle can never name a path outside the root.
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -486,12 +487,34 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 			out.u32(t).u32(0)
 		}
 	}
+	head := bytes.Clone(out.Bytes())
+	// soon answers now when it can. What has to wait for a file that is being made or fetched does so beside: the songs that other players
+	// read go on meanwhile.
+	soon := func(answer func(out *xdr, wait time.Duration) error, wait time.Duration) []byte {
+		try := func(wait time.Duration) ([]byte, error) {
+			again := &xdr{}
+			again.Write(head)
+			err := answer(again, wait)
+			return again.Bytes(), err
+		}
+		b, err := try(0)
+		if errors.Is(err, ErrNotYet) {
+			*late = func() []byte {
+				b, _ := try(wait)
+				return b
+			}
+		}
+		return b
+	}
 	switch proc {
 	case 1: // GETATTR
-		i, st := s.files.stat(rel)
-		if out.u32(st); st == nfsOK {
-			attr(out, rel, i)
-		}
+		return soon(func(out *xdr, wait time.Duration) error {
+			i, st, err := s.files.stat(rel, wait)
+			if out.u32(st); st == nfsOK {
+				attr(out, rel, i)
+			}
+			return err
+		}, streamAnalysisWait)
 	case 4: // LOOKUP
 		name := decodeUTF16LE(r.opaque(1024))
 		if r.err != nil {
@@ -502,45 +525,38 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 			noteLookup("streams/"+rel, name, nfsNoEnt)
 			return out.u32(nfsNoEnt).Bytes()
 		}
-		i, st := s.files.stat(child)
-		if out.u32(st); st == nfsOK {
-			out.Write(s.fh(streamHandle + "/" + child))
-			attr(out, child, i)
-		} else {
-			noteLookup("streams/"+rel, name, st)
-		}
+		return soon(func(out *xdr, wait time.Duration) error {
+			i, st, err := s.files.stat(child, wait)
+			if out.u32(st); st == nfsOK {
+				out.Write(s.fh(streamHandle + "/" + child))
+				attr(out, child, i)
+			} else if err == nil || wait > 0 {
+				noteLookup("streams/"+rel, name, st)
+			}
+			return err
+		}, streamAnalysisWait)
 	case 6: // READ
 		off, count := r.u32(), r.u32()
 		r.u32()
 		if r.err != nil {
 			return nil
 		}
-		i, st := s.files.stat(rel)
-		if st == nfsOK && i.dir {
-			st = nfsAccess
-		}
-		if st != nfsOK {
-			return out.u32(st).Bytes()
-		}
-		head := append([]byte(nil), out.Bytes()...)
-		reply := func(wait time.Duration) ([]byte, error) {
+		return soon(func(out *xdr, wait time.Duration) error {
+			i, st, err := s.files.stat(rel, wait)
+			if st == nfsOK && i.dir {
+				st = nfsAccess
+			}
+			if st != nfsOK {
+				out.u32(st)
+				return err
+			}
 			data, st, err := s.files.read(rel, int64(off), int(min(count, nfsServed)), wait)
-			again := &xdr{}
-			again.Write(head)
-			if again.u32(st); st == nfsOK {
-				attr(again, rel, i)
-				again.opaque(data)
+			if out.u32(st); st == nfsOK {
+				attr(out, rel, i)
+				out.opaque(data)
 			}
-			return again.Bytes(), err
-		}
-		b, err := reply(0)
-		if errors.Is(err, ErrNotYet) {
-			*late = func() []byte {
-				b, _ := reply(streamReadWait)
-				return b
-			}
-		}
-		return b
+			return err
+		}, streamReadWait)
 	case 16: // READDIR
 		cookie, count := r.u32(), r.u32()
 		if r.err != nil {
