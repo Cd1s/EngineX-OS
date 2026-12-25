@@ -243,7 +243,8 @@ def run(ask):
         time.sleep(2.0); moves.append(("the screen stands still %d ms" % still, a, time.time_ns(), "even"))
     if os.environ.get("LINK_ONLY") == "first":
         songs = songs[:1]; time.sleep(0.5); return finish(ask, player, moves, heard, told)
-    wait("the CDJ sees that our deck plays", 12, lambda: (last("status", 0.5) or {}).get("play"))
+    # In the four-deck layout each deck is a player, and the last status is often the one of a deck that stands.
+    wait("the CDJ sees that our deck plays", 12, lambda: any(h.get("kind") == "status" and h["play"] and time.time_ns() - h["at"] < 0.5e9 for h in heard[-60:]))
     span("%g BPM" % songs[0], 12, 2)
     fader(first, 8); span("%g BPM, fader up" % songs[0], 7)
     fader(first, -8); span("%g BPM, fader down" % songs[0], 7)
