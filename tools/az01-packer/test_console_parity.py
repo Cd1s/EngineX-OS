@@ -46,7 +46,10 @@ TEXTS_GONE = {
 FIELDS_CHANGED = {
     "stemsSearch": {"type": "search", "autocomplete": "off"},  # a phone shows a search key and a way to clear it
     "user": {"inputmode": "numeric", "autocomplete": "off"},   # a Deezer user ID is a number
+    "micFxAmount": {"type": "range", "min": "0", "max": "100", "step": "1"},  # #493: in steps of five the page could not say the 17 % that were set on the unit
 }
+# What a control can send now and could only send rounded before: request then -> request now.
+FINER = {"/api/ui?micFxAmount=50": "/api/ui?micFxAmount=51"}  # as in FIELDS_CHANGED
 # Controls that are not shown themselves at any address, because something else stands for them.
 STANDS_FOR = {
     "#guest": "the buttons Me and A guest on the service's page set it",
@@ -406,7 +409,7 @@ class Pressed(unittest.TestCase):
             with self.subTest(task=t["name"], answer=t["answer"]):
                 self.assertNotIn("error", a)
                 self.assertFalse(a.get("markup"), "a name from a drive or a service was read as HTML")
-                before, after = [[r for r in log if r[1] not in LESS] for log in (t["log"], a["log"])]
+                before, after = [[r for r in log if r[1] not in LESS] for log in ([[r[0], FINER.get(r[1], r[1]), *r[2:]] for r in t["log"]], a["log"])]
                 if before != after:  # a timer that runs by itself may fall between two steps
                     before, after = [[r for r in log if r[1] not in ON_ITS_OWN] for log in (before, after)]
                 if t["name"] in OTHER_STEPS:
@@ -546,6 +549,24 @@ class Says(unittest.TestCase):
         self.assertEqual((none[0], none[1]), ([], ""))
         self.assertEqual(small[0], [row(1, 0)])
         self.assertEqual(without, [])
+
+    def test_a_slider_has_a_step_button_on_each_side(self):
+        # #493: the unit can stand at 17 %. A finger does not hit one of a hundred steps, and in steps of five the page could not say it at all.
+        unit = {"micFx": "reverb", "micFxAmount": 15, "headphoneGain": 10, "capabilities": {"micFx": True, "headphoneGain": True}}
+        there = [["deck", "ui", unit], ["now:js", "api('ui').then(v => showUI(v))"], ["go", "s-deck.sound"]]
+        more, less = ["now:click", "#micFxAmountMore"], ["now:click", "#micFxAmountLess"]
+        seen = """(k => { const e = document.querySelector(`[data-num=${k}]`), r = e.closest('.setting'), b = [...r.querySelectorAll('button.nu')];
+            return [e.value, document.querySelector(`[data-val=${k}]`).textContent, b.map(x => x.textContent).join(''), b.map(x => x.getAttribute('aria-labelledby').split(' ').map(i => $(i).textContent).join(' ')),
+            b.every(x => x.offsetWidth >= 44 && x.offsetHeight >= 44), new Set([e, ...b].map(x => Math.round(x.getBoundingClientRect().top + x.offsetHeight / 2))).size]; })"""
+        amount, gain = seen + "('micFxAmount')", seen + "('headphoneGain')"
+        (first, _), (three, log), (back, one), (top, none) = self.look(([], there, amount), ([], there + [more, more, more, ["wait", 700]], amount),
+                                                                       ([], there + [less, ["wait", 700]], amount), ([], there + [["now:click", "#headphoneGainMore"], ["wait", 700]], gain))
+        self.assertEqual(first, ["15", "15%", "−+", ["Mic FX Amount −", "Mic FX Amount +"], True, 1])
+        self.assertEqual(three[:2], ["18", "18%"])
+        self.assertEqual([r for r in log if r[0] == "POST"], [["POST", "/api/ui?micFxAmount=18", ""]], "three taps in a row are one change for the unit")
+        self.assertEqual(back[:2], ["14", "14%"])
+        self.assertEqual([r for r in one if r[0] == "POST"], [["POST", "/api/ui?micFxAmount=14", ""]])
+        self.assertEqual((top[:2], [r for r in none if r[0] == "POST"]), (["10", "+10 dB"], []), "at the end of the range there is nothing to send")
 
     def test_the_question_is_the_headline_wherever_it_stands_in_the_text(self):
         # Left-over Stems from Engine DJ Desktop: the warning comes before the question (#538), and it is the long part.
