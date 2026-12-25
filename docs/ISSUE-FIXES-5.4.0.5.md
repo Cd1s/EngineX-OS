@@ -199,6 +199,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #579, one reading of a song for all, heights of the waveforms, a named encrypted link** | `pkg/prolink/dbanswers.go`, `engine_bridge.go`, `linknote.go` | 1278, 1279, 1280 | `0839ffb70`, `f48890c5e` | firmware 3.64 |
 | **r8: #333, the angle of nothing** | `tools/ui-mod/dvs_motion.h` | 1281 | `4732b7296` | - |
 | **r8: #579, beats on time while the unit analyses songs** | `pkg/resourceguard`, `pkg/prolink/export.go`, `pkg/webui/link_unit.go` | 1282, 1283 | `842d4ec6b`, `3a017ecc2`, `6d801eaba` | BEAT SYNC on the CDJ in the first minutes, while the unit prepares its streaming songs |
+| **r8: #534, a Mod plays into the headphones and nowhere else** | `tools/ui-mod/mod_sound.h`, `mod_sound_reader.h`, `engine_ui_hook.c`, `pkg/mods/sound.go`, `pkg/webui` | 1284, 1285, 1286 | `ceb57639f`, `255f3e69b`, `3a6522917` | a browser Mod in the headphones while a deck plays to the room |
+| **r8: #534, guide and packer for Mods with a sound** | `docs/site/mods.js`, `docs/mods/src/helper-template` | 1287 | `255f3e69b` | - |
+| **r8: #576, High Stems for a drive** | `tools/stems/drive_stems.py` | 1288 | `fb9a6a68b` | - |
 
 ## 1b. Deferred to the next update
 
