@@ -2,7 +2,7 @@
 
     [SBX_PRELOAD=<heap-guard.so>] SBX_ASK=tools/az01-packer/dvs-loads-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
-Looks only for a living Engine with nothing new in its log, and that the deck follows its record at the end as it did at first. With SBX_PRELOAD (heap-guard.c) every
+Looks only for a living Engine with nothing new in its log, and that the deck follows its record at the end as it did at first (measured without SBX_PRELOAD). With SBX_PRELOAD (heap-guard.c) every
 block of memory that is written to after it was freed is found as well. SBX_KEYLOCK=0: the same without Key Lock, to see what Engine says by itself.
 """
 import importlib.util
@@ -59,7 +59,8 @@ def run(ask):
     deck = buttons.Deck(ask, d); rows = []
     for _ in range(9):
         rows.append(deck.place()); time.sleep(0.35)
-    ask.check(rows[-1][1] - rows[0][1] > 0.5 and max(r[0] for r in rows) - min(r[0] for r in rows) < 0.3,  # by the record: the heap guard makes Engine slower than the clock
+    # The heap guard makes a 32-bit Engine too slow for its own sound: with Key Lock off as well the deck loses 0.2 s now and then. How it follows is for the run without.
+    ask.check(rows[-1][1] - rows[0][1] > 0.5 and (bool(os.environ.get("SBX_PRELOAD")) or max(r[0] for r in rows) - min(r[0] for r in rows) < 0.3),
               "at the end it follows its record: so far from it %s; the track goes %.2f s in %.2f" % (" ".join("%.2f" % r[0] for r in rows), rows[-1][1] - rows[0][1], rows[-1][2] - rows[0][2]))
     ask.check(ask.engine()[0] == pid and pid, "the Engine that was started is still there")
     new = words() - before
