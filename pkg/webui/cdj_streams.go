@@ -39,6 +39,7 @@ const (
 	cdjKept        = 8               // analyses in memory
 	cdjAhead       = 12              // songs of an opened list that are prepared first
 	cdjWaveSeconds = 2 * 3600
+	cdjWayOut      = time.Second // how long Turn Off or an update waits for a song whose file does not answer
 )
 
 // cdjPlays are the kinds of files that every player of the last ten years plays. Ogg and Opus are not among them.
@@ -746,11 +747,28 @@ func (c *cdjStreams) make(ctx context.Context, song *cdjSong, all bool) error {
 	if was != nil {
 		m = *was
 	}
+	// run ends with ctx at the next step of f, some milliseconds later. Where a card does not answer there is no next step: the service does
+	// not wait for that when it ends.
 	run := func(f func(t *resourceguard.Throttle) error) error {
-		if c.s.jobs == nil || c.s.jobs.p.Guard == nil {
-			return f(nil)
+		done := make(chan error, 1)
+		go func() {
+			if c.s.jobs == nil || c.s.jobs.p.Guard == nil {
+				done <- f(nil)
+				return
+			}
+			done <- c.s.jobs.p.Guard.Run(ctx, f)
+		}()
+		select {
+		case err := <-done:
+			return err
+		case <-c.ctx.Done():
 		}
-		return c.s.jobs.p.Guard.Run(ctx, f)
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(cdjWayOut):
+			return c.ctx.Err()
+		}
 	}
 	if len(m.Bins) == 0 {
 		err := run(func(t *resourceguard.Throttle) error {
