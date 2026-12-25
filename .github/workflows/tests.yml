@@ -1,6 +1,6 @@
 # The tests that need neither firmware nor an ARM machine: gofmt, go vet, the Go tests with race detection, and the
-# Python, shell, JavaScript and C tests that run anywhere. The rest (stock Engine, both deck ABIs, renders) runs on the
-# maintainers' ARM hosts with the same script. Run one part by hand: tools/dev/suites.py --local --part 1/6
+# Python, shell, JavaScript and C tests that run anywhere. The C tests for both deck ABIs are in tests-arm.yml; the rest (stock
+# Engine, renders) runs on the maintainers' ARM hosts with the same script. Run one part by hand: tools/dev/suites.py --local --part 1/6
 name: Tests
 
 on:
