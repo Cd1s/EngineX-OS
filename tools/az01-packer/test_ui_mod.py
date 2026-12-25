@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tarfile
 import unittest
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -1911,33 +1910,33 @@ class TrackListArtworkPlaceholderAndReaderPriorityTest(unittest.TestCase):
                     result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    with tarfile.open(out.with_suffix(".tar.gz")) as archive:
-                        for lang in bp.LANGUAGES:
-                            with self.subTest(lang=lang):
-                                path = f"packs/{lang}/Skins/{skin}/Views/BrowseView/Components/Components/AlbumArt.qml"
-                                source = archive.extractfile(path).read().decode()
-                                child = re.search(r'Image\s*\{\s*objectName: "albumArt_placeholder"(.*?)\n    \}', source, re.S)
-                                self.assertIsNotNone(child, path)
-                                placeholder = "AlbumArtPlaceholder.png"
-                                self.assertTrue((qrc / placeholder).is_file())
-                                self.assertIn(f'source: "qrc:/{placeholder}"', child[1])
-                                self.assertIn("anchors.fill: parent", child[1])
-                                self.assertIn("visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== \"\"", child[1])
-                                self.assertNotIn("asynchronous: true", child[1])
-                                # Native SD and Remote Library tracks must retain image://planck. SD rows
-                                # have no provider label; Remote Library (Eaas) and Dropbox rows have one.
-                                # Gateway rows, which Engine has no art for, still ask the gateway.
-                                # The row's URL comes from the root's scRowArt, which remembers the rows the gateway had
-                                # no cover for (tools/ui-mod/test_row_art.py); with none remembered it is the gateway's URL.
-                                line = next(line for line in source.splitlines() if line.lstrip().startswith("source: ") and "root.scRowArt(" in line)
-                                row_art = re.search(r"(?ms)^\tfunction scRowArt\(.*?\n\t\}\n", bp.SERVICES_MAIN)[0]
-                                script = "const assert=require('node:assert/strict'); const root={scScope:'deezer',scPlainTitle:s=>s,scArtMisses:{},scArtMissGen:0};\n"
-                                script += "with (root) {\n" + row_art + "root.scRowArt = scRowArt\n}\n"
-                                script += "const art=(streamingProviderName,albumArt)=>{const row={streamingProviderName,modelData:{albumArt,song:'Song',artist:'A'}}; return " + line.strip().removeprefix("source: ") + "};\n"
-                                script += "for (const p of ['', 'Eaas', 'Dropbox']) assert.equal(art(p, 'image://planck/7?size=100'), 'image://planck/7?size=100');\n"
-                                script += "for (const a of ['', 'image://streaming/']) assert.equal(art('Deezer', a), 'http://127.0.0.1:8080/v1/enginex/art?song=Song&artist=A');"
-                                checked = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-                                self.assertEqual(checked.returncode, 0, checked.stderr)
+                    archive = bp.pack_delta.read_archive(out.with_suffix(".tar.gz"))
+                    for lang in bp.LANGUAGES:
+                        with self.subTest(lang=lang):
+                            path = f"packs/{lang}/Skins/{skin}/Views/BrowseView/Components/Components/AlbumArt.qml"
+                            source = archive[path].decode()
+                            child = re.search(r'Image\s*\{\s*objectName: "albumArt_placeholder"(.*?)\n    \}', source, re.S)
+                            self.assertIsNotNone(child, path)
+                            placeholder = "AlbumArtPlaceholder.png"
+                            self.assertTrue((qrc / placeholder).is_file())
+                            self.assertIn(f'source: "qrc:/{placeholder}"', child[1])
+                            self.assertIn("anchors.fill: parent", child[1])
+                            self.assertIn("visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== \"\"", child[1])
+                            self.assertNotIn("asynchronous: true", child[1])
+                            # Native SD and Remote Library tracks must retain image://planck. SD rows
+                            # have no provider label; Remote Library (Eaas) and Dropbox rows have one.
+                            # Gateway rows, which Engine has no art for, still ask the gateway.
+                            # The row's URL comes from the root's scRowArt, which remembers the rows the gateway had
+                            # no cover for (tools/ui-mod/test_row_art.py); with none remembered it is the gateway's URL.
+                            line = next(line for line in source.splitlines() if line.lstrip().startswith("source: ") and "root.scRowArt(" in line)
+                            row_art = re.search(r"(?ms)^\tfunction scRowArt\(.*?\n\t\}\n", bp.SERVICES_MAIN)[0]
+                            script = "const assert=require('node:assert/strict'); const root={scScope:'deezer',scPlainTitle:s=>s,scArtMisses:{},scArtMissGen:0};\n"
+                            script += "with (root) {\n" + row_art + "root.scRowArt = scRowArt\n}\n"
+                            script += "const art=(streamingProviderName,albumArt)=>{const row={streamingProviderName,modelData:{albumArt,song:'Song',artist:'A'}}; return " + line.strip().removeprefix("source: ") + "};\n"
+                            script += "for (const p of ['', 'Eaas', 'Dropbox']) assert.equal(art(p, 'image://planck/7?size=100'), 'image://planck/7?size=100');\n"
+                            script += "for (const a of ['', 'image://streaming/']) assert.equal(art('Deezer', a), 'http://127.0.0.1:8080/v1/enginex/art?song=Song&artist=A');"
+                            checked = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+                            self.assertEqual(checked.returncode, 0, checked.stderr)
 
     def test_sqlite_busy_timeout_before_schema_pragmas(self):
         source = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text()
@@ -7300,16 +7299,16 @@ assert.equal(unit(true, '', { low: 0 }), '', 'not before the unit is known');
                     res = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                                          capture_output=True, text=True)
                     self.assertEqual(res.returncode, 0, f"{board}: {res.stderr}")
-                    with tarfile.open(out.with_suffix(".tar.gz")) as pack:
-                        for lang in bp.LANGUAGES:
-                            main = pack.extractfile(f"packs/{lang}/Skins/Embedded/EmbeddedMain.qml").read().decode()
-                            self.assertIn("scShadowApplyDisplay(decks.filter(e => e.displayOnly === true).concat(scShadowCovers(decks)))", main)
-                            self.assertIn("s.metadataOnly", main)
-                            self.assertIn("/v1/enginex/shadow/display?deck=", main)
-                            self.assertIn("scDeckLocked", main)
-                            for component, name in (("Waveform", "waveform"), ("WaveformOverview", "overview")):
-                                wave = pack.extractfile(f"packs/{lang}/Skins/Embedded/Views/Common/{component}/{component}.qml").read().decode()
-                                self.assertIn(f'objectName: "EngineX_Shadow_{name}"', wave)
+                    pack = bp.pack_delta.read_archive(out.with_suffix(".tar.gz"))
+                    for lang in bp.LANGUAGES:
+                        main = pack[f"packs/{lang}/Skins/Embedded/EmbeddedMain.qml"].decode()
+                        self.assertIn("scShadowApplyDisplay(decks.filter(e => e.displayOnly === true).concat(scShadowCovers(decks)))", main)
+                        self.assertIn("s.metadataOnly", main)
+                        self.assertIn("/v1/enginex/shadow/display?deck=", main)
+                        self.assertIn("scDeckLocked", main)
+                        for component, name in (("Waveform", "waveform"), ("WaveformOverview", "overview")):
+                            wave = pack[f"packs/{lang}/Skins/Embedded/Views/Common/{component}/{component}.qml"].decode()
+                            self.assertIn(f'objectName: "EngineX_Shadow_{name}"', wave)
 
     BT_PRELUDE = """
 const assert = require('node:assert/strict');

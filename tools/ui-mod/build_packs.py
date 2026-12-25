@@ -7,8 +7,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pack_delta
 
 
 # Qt 6.7 (5.4.0's Engine) never lets go of a request that came to nothing: QQmlXMLHttpRequest::send() takes a lasting reference to its own
@@ -26279,8 +26283,19 @@ def main():
     with tarfile.open(a.out.with_suffix(".tar.gz"), "w:gz") as t:
         if shared_dir.is_dir():
             t.add(shared_dir, arcname="packs/shared")
+        # English whole, every other language as its differences from it (pack_delta.py): --out keeps the whole packs.
+        english = pack_delta.tree(a.out / pack_delta.BASE)
         for lang in LANGUAGES:
-            t.add(a.out / lang, arcname=f"packs/{lang}")
+            if lang == pack_delta.BASE:
+                t.add(a.out / lang, arcname=f"packs/{lang}")
+            else:
+                slim = a.out.with_name(a.out.name + ".slim")
+                shutil.rmtree(slim, ignore_errors=True)
+                for rel, data in pack_delta.make(english, pack_delta.tree(a.out / lang)).items():
+                    (slim / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (slim / rel).write_bytes(data)
+                t.add(slim, arcname=f"packs/{lang}")
+                shutil.rmtree(slim)
             t.add(a.out / f"{lang}-ultra", arcname=f"packs/{lang}-ultra")
         t.add(a.out / "icons", arcname="icons")
         t.add(a.out / "keyboard_layouts", arcname="keyboard_layouts")

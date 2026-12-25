@@ -575,7 +575,7 @@ MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 PREPARE = b'''#!/bin/sh
 set -eu
 umask 077
-# Internal storage can be full. One free-space reading decides: below the floor (the UI packs 18 MiB and the
+# Internal storage can be full. One free-space reading decides: below the floor (the UI packs 12 MiB and the
 # suite 25 MiB that a first start after an update unpacks, the 11 MiB of QML byte-code Engine builds again, 16 MiB
 # that ext4 keeps for itself, the rest in KiB), what our own programs make again by themselves goes first, oldest
 # first, until the floor is met.
@@ -899,9 +899,10 @@ restore_timezone || { echo "enginex-prepare: timezone not restored" >&2; room ||
 '''
 # Public half of the key public images up to 5.0.4.1 shipped (#46). Not a secret.
 RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6ig+JQAYnVUSz'
-# What a first start after an update needs on /data, in KiB: the UI packs 18,016 KiB and the suite 24,972 KiB it
-# unpacks, the 10,816 KiB of QML byte-code Engine builds again (all measured in the sandbox on the SC5000 image), about
-# 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
+# What a first start after an update needs on /data, in KiB: the UI packs 11,988 KiB (29,300 KiB while every
+# language stood whole) and the suite 24,972 KiB it unpacks, the 10,816 KiB of QML byte-code Engine builds again (all
+# measured on the SC5000 image), about 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still
+# counts as free: 64 MiB; it stays at 72.
 DATA_FLOOR_KIB = 72 * 1024
 # Settings schema: what a settings.conf written by an older release means now, applied once per deck before
 # Engine starts, by enginex-prepare (first generation) and boot-activate.sh (second generation, armhf and AZ04).

@@ -52,6 +52,8 @@ check() { # <name> <command...>: PASS when the command succeeds
 json() { # <file> <python expression over j>
     python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2"
 }
+# How many files the hook has for the language, however they stand on the disk (one folder, or English and its differences).
+pack_files() { python3 -I "$REPO/tools/ui-mod/pack_delta.py" count "$1" "$LANG_PACK"; }
 wait_for() { # <seconds> <command...>
     local end=$((SECONDS + $1)); shift
     until "$@" 2>/dev/null; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 2; done
@@ -450,12 +452,12 @@ SH
         # Both trees are sandbox tmpfs mounts, so clear only lock-named files before the next boot.
         find "$R/tmp" "$R/run" -type f \( -name '*lock*' -o -name '*Lock*' \) -delete 2>/dev/null || :
         rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock" "$R/tmp/engine-quit-reason"
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
         own_import_file "$W/datamnt"
     elif [ "$name" = boot2 ]; then
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
     fi
     # engine.service's ExecStartPre, in order ("-" ones may fail).
     local line
@@ -648,7 +650,7 @@ new_function_checks() { # <engine log>
     check "new: Beatport is one of the deck's sources" json "$W/new-ui.json" "'beatport' in j.get('sources', [])"
     curl -sf -X POST "http://127.0.0.1:8080/v1/enginex/login?provider=beatport" > "$W/new-beatport-login.json" || :
     check "new: Beatport login flow starts" json "$W/new-beatport-login.json" "j.get('provider') == 'beatport' and '/m/beatport?t=' in j.get('target', '')"
-    check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$D/ui/packs/$LANG_PACK"
+    check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$D/ui/packs/$LANG_PACK" "$D/ui/packs/en"
     curl -sf -X POST "http://127.0.0.1:8080/v1/enginex/prolink?share=1" > "$W/new-prolink-on.json" || :
     check "new: embedded Pro DJ Link opens UDP 50000 and 50002 when prolink_share=1" wait_for 10 prolink_udp_50000_50002 "$R"
     printf '{"devices":[{"number":4,"name":"Stale Gate"}]}\n' > "$R/tmp/enginex-prolink.json"
