@@ -457,6 +457,7 @@ type shadowState struct {
 	ownMaster      bool
 	ownMasterDeck  int
 	ownMasterPress int
+	unit           linkUnit             // what the other players hear of this unit in the Stock layout (link_unit.go)
 	ownAt          time.Time            // the newest post or alive ping
 	ownExport      prolink.ExportDeck   // what the newest post told the Pro DJ Link export
 	ownDecks       []prolink.ExportDeck // and each deck: a Pro DJ Link player of its own
@@ -1129,14 +1130,15 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	masterDeck, masterPress, masterPlaying := 0, 0, false
 	for i, d := range own {
 		master := d.Master != nil && *d.Master
-		players = append(players, prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: ex.At,
-			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track})
+		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At),
+			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS}
+		players = append(players, one)
 		if master {
 			masterDeck, masterPress, masterPlaying = d.Deck, d.MasterPress, d.Playing
 		}
 		own[i].MasterPress = 0
 		if master || (d.Playing && !ex.Playing && !ex.Master) {
-			ex.BPM, ex.Pitch, ex.Beat = d.BPM, d.Pitch, d.Beat
+			ex.BPM, ex.Pitch, ex.Beat, ex.At, ex.File, ex.PositionMS = d.BPM, d.Pitch, d.Beat, one.At, one.File, one.PositionMS
 		}
 		ex.Playing = ex.Playing || d.Playing
 		ex.Master = ex.Master || master
@@ -1449,12 +1451,16 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 		s.respondDeckOK(w)
 		return
 	}
+	if sh.clockAt.IsZero() || now.Sub(sh.clockAt) > 5*time.Second {
+		sh.unit.presses = [5]int{-1, -1, -1, -1, -1} // the first post only says where the presses stand
+	}
 	sh.clockPostAt = postAt
 	sh.clockDecks = clean
 	sh.clockAt = now
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
 	s.feedLiveStemsDecks(clean)
+	s.feedLinkUnit(clean)
 	s.respondDeckOK(w)
 }
 

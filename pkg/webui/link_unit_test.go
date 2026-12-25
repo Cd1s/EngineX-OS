@@ -1,0 +1,145 @@
+package webui
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
+	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
+)
+
+// #579: a unit in the Stock layout, and every all-in-one, told a CDJ nothing about its decks. Now the light deck clock is asked for
+// while a CDJ is on the link, and the CDJ gets the song, the tempo, MASTER and the place in the song from it.
+func TestACDJHearsAUnitInTheStockLayout(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	media := t.TempDir()
+	if err := os.Rename(root, filepath.Join(media, "STICK")); err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Join(media, "STICK")
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 4, 2), Port: 50002})
+	if err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer cdj.Close()
+	at := "127.63.4.1:0"
+	s := New(Config{StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 63, 4, 1), MAC: net.HardwareAddr{2, 0, 0, 0, 4, 1}, Name: "EngineX SC6000",
+		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: "127.63.4.1:9", ProbeDuration: 20 * time.Millisecond}}, nil)
+	defer s.Close()
+	s.shadow.mediaRoot = media
+	s.prolinkShareOn.Store(true)
+	if err := s.prolinkExport.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if s.deckClockWanted(time.Now()) {
+		t.Fatal("nobody is on the link, and the decks are asked all the same")
+	}
+	st := s.prolinkExport.Status()
+	to, _ := net.ResolveUDPAddr("udp4", st.DiscoveryAddress)
+	hello := make([]byte, 0x36)
+	copy(hello, "Qspt1WmJOL\x06\x00CDJ-3000")
+	hello[0x20], hello[0x21], hello[0x23], hello[0x24], hello[0x25], hello[0x34], hello[0x35] = 1, 3, 0x36, 1, 1, 1, 0x64
+	copy(hello[0x26:], []byte{2, 0, 0, 0, 4, 2, 127, 63, 4, 2})
+	for range 3 {
+		_, _ = cdj.WriteToUDP(hello, to)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !s.deckClockWanted(time.Now()) {
+		t.Fatal("a CDJ is on the link, and the decks are not asked what they do")
+	}
+	for st.Number == 0 && !t.Failed() {
+		time.Sleep(5 * time.Millisecond)
+		st = s.prolinkExport.Status()
+	}
+	song := testLibraryOf(t, root).Tracks[0]
+	testfixture.Write(t, root, song.Path[1:], testfixture.WAV(true)) // under the name the library has
+	post := func(decks ...map[string]any) {
+		t.Helper()
+		for _, d := range decks {
+			d["at"] = time.Now().UnixMilli()
+		}
+		b, _ := json.Marshal(decks)
+		w := httptest.NewRecorder()
+		s.deckClockPost(w, httptest.NewRequest("POST", "/v1/enginex/clock", bytes.NewReader(b)))
+		if w.Code != 200 && w.Code != 204 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	first := func(playing, master bool, press int) map[string]any {
+		return map[string]any{"deck": 1, "playing": playing, "master": master, "bpm": 120.0, "currentBpm": 123.0, "beat": 1.0, "positionMs": 1200.0, "masterPress": press,
+			"net": "net://0000/STICK" + song.Path, "streamUri": ""}
+	}
+	second := map[string]any{"deck": 2, "playing": false, "master": false, "bpm": 0.0, "currentBpm": 0.0, "beat": 0.0, "positionMs": 0.0, "net": ""}
+	// what the CDJ hears: our status, until it says what is looked for
+	hears := func(what string, is func([]byte) bool) {
+		t.Helper()
+		b, last := make([]byte, 2048), []byte(nil)
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+			post(first(true, true, 0), second)
+			_ = cdj.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			n, _, err := cdj.ReadFromUDP(b)
+			if err == nil && n >= 0x11c && b[10] == 0x0a {
+				if last = bytes.Clone(b[:n]); is(last) {
+					return
+				}
+			}
+		}
+		t.Fatalf("the CDJ does not hear %s: % x", what, last[:min(len(last), 0xa8)])
+	}
+	hears("that a deck plays, is MASTER and has 120 BPM at +2.5 %", func(b []byte) bool {
+		return b[0x89]&0x60 == 0x60 && binary.BigEndian.Uint16(b[0x92:]) == 12000 && binary.BigEndian.Uint32(b[0x8c:]) == 1074790 && b[0x21] == st.Number
+	})
+	hears("which song it is", func(b []byte) bool {
+		return b[0x28] == st.Number && b[0x29] == 3 && b[0x2a] == 1 && binary.BigEndian.Uint32(b[0x2c:]) == song.ID
+	})
+	hears("who we are", func(b []byte) bool { return strings.HasPrefix(string(b[11:]), "EngineX SC6000\x00") })
+	if n := s.prolinkExport.Status().Number; n != st.Number {
+		t.Fatalf("our number went from %d to %d when the decks were known", st.Number, n)
+	}
+}
+
+// Which deck the unit speaks for, and that MASTER goes by the DJ's press.
+func TestTheUnitSpeaksForTheDeckThatLeads(t *testing.T) {
+	yes := true
+	deck := func(n int, playing bool, master *bool, net string) deckState {
+		return deckState{Deck: n, Playing: playing, Master: master, Net: net}
+	}
+	for _, c := range []struct {
+		d    deckState
+		rank int
+	}{{deck(1, true, &yes, "net://a/b/c"), 4}, {deck(1, true, nil, "net://a/b/c"), 3}, {deck(1, false, &yes, "net://a/b/c"), 2}, {deck(1, false, nil, "net://a/b/c"), 1}, {deck(1, false, &yes, ""), 0}} {
+		if got := linkRank(c.d); got != c.rank {
+			t.Errorf("%+v: rank %d, want %d", c.d, got, c.rank)
+		}
+	}
+	for board, name := range linkNames {
+		if n := linkName(board); len(n) > 19 || !strings.HasPrefix(n, "EngineX ") || name == "" {
+			t.Errorf("%s is %q on the link", board, n)
+		}
+	}
+	for _, board := range []string{"SC5000", "SC5000M", "SC6000", "SC6000M", "PRIME4", "PRIME2", "PRIMEGO", "MIXSTREAMPRO", "SCLIVE4", "SCLIVE2", "PRIME4PLUS", "PRIMEGOPLUS", "MIXSTREAMPROPLUS",
+		"MIXSTREAMPROGO", "PRIME4G2", "SYSTEMONE"} {
+		if linkName(board) == "" {
+			t.Error("no name for", board)
+		}
+	}
+}
+
+func testLibraryOf(t *testing.T, root string) *rekordbox.Library {
+	t.Helper()
+	lib, err := rekordbox.ReadPDB(filepath.Join(root, "PIONEER", "rekordbox", "export.pdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib
+}

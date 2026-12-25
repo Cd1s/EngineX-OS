@@ -69,7 +69,8 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 	}
 	f, err := readDBField(r)
 	if err != nil || f.tag != 0x11 || f.n != 1 {
-		linkNote("a library connection began with something that is not a player's greeting")
+		linkNote("another player speaks a form of Pro DJ Link that EngineX does not know (library, first bytes % x); hung up", first)
+		noteUnknownForm()
 		return
 	}
 	if _, err := c.Write(f.appendTo(nil)); err != nil {
@@ -419,6 +420,9 @@ func (s *DBServer) list(m dbMessage, wide bool) ([]dbItem, error) {
 		return nil, fmt.Errorf("prolink: no medium for dbserver query 0x%04x", m.kind)
 	}
 	by := m.num(1)
+	if med.memory && m.kind < 0x2000 {
+		return nil, fmt.Errorf("prolink: the drive of dbserver query 0x%04x is gone", m.kind)
+	}
 	switch m.kind {
 	case 0x1000: // the categories; the player says with one bit each which it can open
 		all := []struct {

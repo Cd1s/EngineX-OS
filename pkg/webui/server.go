@@ -412,6 +412,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 		go ensureSpotifyConnectService("/etc/avahi/services")
 	}
 	exportCfg := cfg.ProlinkExport
+	if exportCfg.Name == "" {
+		exportCfg.Name = linkName(s.board)
+	}
 	if exportCfg.MediaCache == nil {
 		// saveUI holds uiMu while disabling the exporter and waiting for
 		// observeLoop. The observer must not reacquire that lock. loadUI

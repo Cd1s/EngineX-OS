@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -85,4 +86,27 @@ func linkErr(err error) string {
 		return op.Err.Error()
 	}
 	return err.Error()
+}
+
+// unknownForm is when another device on the link last spoke in a way we do not know.
+var unknownForm atomic.Int64
+
+func noteUnknownForm() { unknownForm.Store(time.Now().Unix()) }
+
+// UnknownFormAt is when another device last spoke a form of Pro DJ Link that we cannot read, zero if none has since we started. Newer
+// players can encrypt what they say (AlphaTheta's notice of December 2026); we cannot join in that, only say so.
+func UnknownFormAt() time.Time {
+	if at := unknownForm.Load(); at != 0 {
+		return time.Unix(at, 0)
+	}
+	return time.Time{}
+}
+
+// noteForm says in the log when a packet on one of the link's ports is none we know the beginning of.
+func noteForm(b []byte, port int, near bool) {
+	if !near || len(b) < 4 || len(b) >= 10 && string(b[:10]) == magic {
+		return
+	}
+	linkNote("another player speaks a form of Pro DJ Link that EngineX does not know (port %d, %d bytes, first bytes % x)", port, len(b), b[:min(len(b), 12)])
+	noteUnknownForm()
 }
