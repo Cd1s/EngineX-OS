@@ -15,7 +15,6 @@ import json
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,13 +106,13 @@ class LayoutNotesTest(unittest.TestCase):
                     r = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(qrc), "--out", str(out)],
                                        capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr)
-                    with tarfile.open(out.with_suffix(".tar.gz")) as archive:
-                        for i, lang in enumerate(bp.LANGUAGES):
-                            page = archive.extractfile(f"packs/{lang}/Skins/{skin}/Views/ControlCenter/Tabs/LayoutManagerTab.qml").read().decode()
-                            for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
-                                want = text if lang == "en" else rows[text][i]
-                                # Live translation wraps it (Math.scI18n.t): the literal is there either way.
-                                self.assertIn(json.dumps(want, ensure_ascii=False), page, (version, lang, text))
+                    archive = bp.pack_delta.read_archive(out.with_suffix(".tar.gz"))
+                    for i, lang in enumerate(bp.LANGUAGES):
+                        page = archive[f"packs/{lang}/Skins/{skin}/Views/ControlCenter/Tabs/LayoutManagerTab.qml"].decode()
+                        for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
+                            want = text if lang == "en" else rows[text][i]
+                            # Live translation wraps it (Math.scI18n.t): the literal is there either way.
+                            self.assertIn(json.dumps(want, ensure_ascii=False), page, (version, lang, text))
 
 
 if __name__ == "__main__":

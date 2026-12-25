@@ -361,6 +361,7 @@ struct walk {
     const uchar *names, *data;
     size_t node_size;
     char pack[128];
+    const struct pack_delta *delta; // the pack stands as its differences from the English one; NULL: it is whole
     char shared[128]; // language-independent pack assets (UI_ROOT "/packs/shared"); empty if unused
     int replaced;
     int has_overlay; // mods-overlay exists and mods are not quarantined: decided once per walk
@@ -11312,6 +11313,7 @@ static void pack_dir_for_mode(char *out, size_t size) {
 #define PACK_BIN_MIN_FREE_PAD (16ULL * 1024ULL * 1024ULL)
 #define PACK_BIN_MAX_DEPTH 32
 #define PACK_BIN_MAX_DIR_CAP (1u << 20)
+#define PACK_DELTA_NAME "from-en.delta" /* see struct pack_delta */
 
 struct pack_bin_hdr {
     uint32_t magic;
@@ -11542,7 +11544,9 @@ static int pack_bin_try_load(const char *pdir) {
                                 slot = (slot + 1u) & (fcap - 1u);
                                 probes++;
                             }
-                            if (probes >= fcap || !pack_bin_dir_insert(dht, dcap, p, ents[i].path_len)) {
+                            /* A hook that did not know from-en.delta yet took it for the whole pack. */
+                            if (probes >= fcap || !strcmp(p, "/" PACK_DELTA_NAME) ||
+                                !pack_bin_dir_insert(dht, dcap, p, ents[i].path_len)) {
                                 ok = 0;
                                 break;
                             }
@@ -11580,6 +11584,127 @@ static int pack_bin_try_load(const char *pdir) {
 
 static uchar *load_blob(const char *path);
 static uint64_t content_stamp(const uchar *p, size_t n);
+
+/* The English pack stands whole on the deck, another language as one file next to it, from-en.delta: per file what differs from
+ * the English one (tools/ui-mod/pack_delta.py describes it). A file in the language's own folder counts only where the English
+ * pack has none: the USB installer writes over a copy of the unit's /data and leaves the files of an older, whole pack there.
+ * Without from-en.delta the folder is a whole pack, as in older releases. A difference that does not fit, or a damaged
+ * from-en.delta, leaves the English file: its texts follow the Language row like all others. */
+#define PACK_DELTA_MAGIC "EXPDLT1" // and its NUL
+#define PACK_DELTA_REC 24u
+struct pack_delta {
+    char base[128]; // the English pack; empty: this pack is whole
+    uchar *data;
+    const uchar **recs; // sorted by path
+    uint32_t count;
+};
+
+static uint32_t le32(const uchar *p) { return (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0]; }
+
+static void pack_delta_close(struct pack_delta *d) {
+    free(d->data);
+    free(d->recs);
+    memset(d, 0, sizeof *d);
+}
+
+/* Every length is checked here, so pack_delta_make() only has to hold itself to the two files' sizes. */
+static int pack_delta_parse(struct pack_delta *d) {
+    const uchar *p = d->data + 4; // load_blob()'s size stands before it
+    size_t n = be32(d->data), at = 16;
+    if (n < 16 || memcmp(p, PACK_DELTA_MAGIC, 8) || le32(p + 12) != n - 16) return 0;
+    uint32_t count = le32(p + 8);
+    if (count > PACK_BIN_MAX_ENTRIES || !(d->recs = calloc(count + 1u, sizeof *d->recs))) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (n - at < PACK_DELTA_REC) return 0;
+        const uchar *r = p + at;
+        uint32_t len = le32(r), path = le32(r + 4), size = le32(r + 8), steps = le32(r + 12);
+        if (len > n - at || len <= PACK_DELTA_REC || path >= len - PACK_DELTA_REC || !size || size >= PACK_BIN_MAX_FILE_BYTES) return 0;
+        size_t left = len - PACK_DELTA_REC - path - 1u;
+        const char *name = (const char *)r + PACK_DELTA_REC;
+        if (strnlen(name, path + 1u) != path || steps > left / 12u) return 0;
+        if (i && strcmp((const char *)d->recs[i - 1] + PACK_DELTA_REC, name) >= 0) return 0;
+        left -= steps * 12u;
+        for (uint32_t k = 0; k < steps; k++) {
+            uint32_t put = le32(r + PACK_DELTA_REC + path + 1u + k * 12u + 8);
+            if (put > left) return 0;
+            left -= put;
+        }
+        if (left) return 0;
+        d->recs[i] = r;
+        at += len;
+    }
+    d->count = count;
+    return at == n;
+}
+
+/* 1: <pdir>/from-en.delta is there and good, or there is none (base stays empty). 0: it is damaged, all files are the English ones. */
+static int pack_delta_open(struct pack_delta *d, const char *pdir) {
+    char path[256];
+    struct stat st;
+    memset(d, 0, sizeof *d);
+    const char *slash = strrchr(pdir, '/');
+    if (!slash || snprintf(path, sizeof path, "%s/" PACK_DELTA_NAME, pdir) >= (int)sizeof path || lstat(path, &st) != 0) return 1;
+    if (snprintf(d->base, sizeof d->base, "%.*s/en", (int)(slash - pdir), pdir) >= (int)sizeof d->base) d->base[0] = 0;
+    if (d->base[0] && (d->data = load_blob(path)) && pack_delta_parse(d)) return 1;
+    d->count = 0;
+    return 0;
+}
+
+static const uchar *pack_delta_find(const struct pack_delta *d, const char *path) {
+    uint32_t lo = 0, hi = d->count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(path, (const char *)d->recs[mid] + PACK_DELTA_REC);
+        if (!c) return d->recs[mid];
+        if (c < 0) hi = mid; else lo = mid + 1;
+    }
+    return NULL;
+}
+
+/* The language's file out of the English one, or NULL when the two do not fit. */
+static uchar *pack_delta_make(const uchar *rec, const uchar *english, uint64_t *stamp) {
+    const uchar *old = english + 4, *step = rec + PACK_DELTA_REC + le32(rec + 4) + 1u;
+    size_t left = be32(english), size = le32(rec + 8), room = size;
+    uint32_t steps = le32(rec + 12);
+    const uchar *put = step + (size_t)steps * 12u;
+    uchar *blob = malloc(size + 4), *out = blob ? blob + 4 : NULL;
+    if (!blob) return NULL;
+    put32(blob, (uint32_t)size);
+    for (uint32_t k = 0; k < steps; k++, step += 12) {
+        size_t take = le32(step), skip = le32(step + 4), add = le32(step + 8);
+        if (take > left || skip > left - take || take > room || add > room - take) goto bad;
+        memcpy(out, old, take);
+        memcpy(out + take, put, add);
+        out += take + add; put += add; room -= take + add;
+        old += take + skip; left -= take + skip;
+    }
+    if (left != room) goto bad;
+    memcpy(out, old, left);
+    *stamp = content_stamp(blob + 4, size);
+    if (*stamp == ((uint64_t)le32(rec + 20) << 32 | le32(rec + 16))) return blob;
+bad:
+    free(blob);
+    return NULL;
+}
+
+/* One file of a pack as load_blob() gives it, with its content stamp. whole: only the language's very file will do. */
+static uchar *pack_load(const char *pdir, const struct pack_delta *d, const char *path, int whole, uint64_t *stamp) {
+    char file[700];
+    uchar *blob = NULL;
+    if (d && d->base[0] && snprintf(file, sizeof file, "%s%s", d->base, path) < (int)sizeof file && (blob = load_blob(file))) {
+        const uchar *rec = pack_delta_find(d, path);
+        if (rec) {
+            uchar *made = pack_delta_make(rec, blob, stamp);
+            if (made || whole) {
+                free(blob);
+                return made;
+            }
+        }
+    }
+    if (!blob && snprintf(file, sizeof file, "%s%s", pdir, path) < (int)sizeof file) blob = load_blob(file);
+    if (blob) *stamp = content_stamp(blob + 4, be32(blob));
+    return blob;
+}
 
 static int pack_write_all(int fd, const void *buf, size_t len) {
     const uchar *p = (const uchar *)buf;
@@ -11623,7 +11748,10 @@ static void pack_walk_cleanup_tmps(const char *pdir) {
     closedir(d);
 }
 
-static void pack_walk_collect(const char *pdir, const char *rel_prefix, int depth, struct pack_walk_list *out) {
+/* delta: this is the walk of the English pack for a language that stands as its differences. known: so many files of the list are
+ * from an earlier walk and are not taken again. */
+static void pack_walk_collect(const char *pdir, const char *rel_prefix, int depth, uint32_t known, const struct pack_delta *delta,
+                              struct pack_walk_list *out) {
     if (out->aborted) return;
     if (depth > PACK_BIN_MAX_DEPTH) {
         out->aborted = 1;
@@ -11644,7 +11772,7 @@ static void pack_walk_collect(const char *pdir, const char *rel_prefix, int dept
         const char *name = de->d_name;
         if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)))
             continue;
-        if (depth == 0 && (strcmp(name, ".pack.bin") == 0 || strncmp(name, ".pack.bin.tmp.", 14) == 0))
+        if (depth == 0 && (strcmp(name, ".pack.bin") == 0 || strncmp(name, ".pack.bin.tmp.", 14) == 0 || strcmp(name, PACK_DELTA_NAME) == 0))
             continue;
         char rel[512], full[700];
         if (snprintf(rel, sizeof rel, "%s/%s", rel_prefix, name) >= (int)sizeof rel ||
@@ -11658,8 +11786,13 @@ static void pack_walk_collect(const char *pdir, const char *rel_prefix, int dept
             break;
         }
         if (S_ISDIR(st.st_mode)) {
-            pack_walk_collect(pdir, rel, depth + 1, out);
+            pack_walk_collect(pdir, rel, depth + 1, known, delta, out);
         } else if (S_ISREG(st.st_mode)) {
+            uint32_t k = 0;
+            while (k < known && strcmp(out->items[k].rel_path, rel)) k++;
+            if (k < known) continue;
+            const uchar *rec = delta ? pack_delta_find(delta, rel) : NULL;
+            if (rec) st.st_size = (off_t)le32(rec + 8);
             if (st.st_size <= 0 || st.st_size >= (off_t)PACK_BIN_MAX_FILE_BYTES) {
                 out->aborted = 1;
                 break;
@@ -11707,7 +11840,11 @@ static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
 
     struct pack_walk_list list;
     memset(&list, 0, sizeof list);
-    pack_walk_collect(pdir, "", 0, &list);
+    /* A damaged difference file shows English files; that must not be kept as this language's index. */
+    struct pack_delta delta;
+    if (!pack_delta_open(&delta, pdir)) list.aborted = 1;
+    else if (delta.base[0]) pack_walk_collect(delta.base, "", 0, 0, &delta, &list);
+    pack_walk_collect(pdir, "", 0, list.count, NULL, &list);
 
     int built = 0;
     if (!list.aborted && list.count > 0 && list.count <= PACK_BIN_MAX_ENTRIES) {
@@ -11744,12 +11881,8 @@ static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
                 static const uchar zeros[4] = {0, 0, 0, 0};
                 uint32_t soff = 0, doff = hdr.data_off;
                 for (uint32_t i = 0; ok && i < list.count; i++) {
-                    char full[700];
-                    if (snprintf(full, sizeof full, "%s%s", pdir, list.items[i].rel_path) >= (int)sizeof full) {
-                        ok = 0;
-                        break;
-                    }
-                    uchar *blob = load_blob(full);
+                    uint64_t stamp = 0;
+                    uchar *blob = pack_load(pdir, &delta, list.items[i].rel_path, 1, &stamp);
                     if (!blob || be32(blob) != list.items[i].size) {
                         free(blob);
                         ok = 0;
@@ -11757,7 +11890,6 @@ static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
                     }
                     uint32_t plen = (uint32_t)strlen(list.items[i].rel_path);
                     uint32_t flen = list.items[i].size;
-                    uint64_t stamp = content_stamp(blob + 4, flen);
                     memcpy(strbuf + soff, list.items[i].rel_path, plen + 1u);
                     ents[i].path_off = soff;
                     ents[i].path_len = plen;
@@ -11803,6 +11935,7 @@ static __attribute__((unused)) int pack_bin_build_dir(const char *pdir) {
     }
     for (uint32_t i = 0; i < list.count; i++) free(list.items[i].rel_path);
     free(list.items);
+    pack_delta_close(&delta);
     return built;
 }
 
@@ -11986,6 +12119,9 @@ static int minimal_skip_qml(const char *path) {
            strstr(path, "/MainView/ArtistSong.qml") != NULL;
 }
 
+/* in_pack: PACK_OWN the folder is in the language's pack, PACK_ENGLISH it is in the English one its differences belong to. */
+#define PACK_OWN 1
+#define PACK_ENGLISH 2
 static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int depth, int in_pack, int in_shared, int in_overlay, int use_bin) {
 #if defined(__aarch64__)
     if (w->failed) return; // no address left: the whole pack is dropped anyway
@@ -12015,7 +12151,11 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
                 if (use_bin) {
                     child_pack = pack_bin_dir_has(&g_pack_bin, path);
                 } else {
-                    child_pack = snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir);
+                    child_pack = 0;
+                    if ((in_pack & PACK_OWN) && snprintf(dir, sizeof dir, "%s%s", w->pack, path) < (int)sizeof dir && dir_exists(dir))
+                        child_pack |= PACK_OWN;
+                    if ((in_pack & PACK_ENGLISH) && snprintf(dir, sizeof dir, "%s%s", w->delta->base, path) < (int)sizeof dir && dir_exists(dir))
+                        child_pack |= PACK_ENGLISH;
                 }
             }
             child_shared = in_shared && w->shared[0] && snprintf(dir, sizeof dir, "%s%s", w->shared, path) < (int)sizeof dir && dir_exists(dir);
@@ -12033,7 +12173,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     char file[700];
     uchar *blob = NULL;
     uint64_t stamp = 0;
-    int from_bin = 0;
+    int from_bin = 0, from_pack = 0;
     // A QML mod's file wins over the pack, which stays untouched (quarantine switches mods off).
     if (in_overlay && snprintf(file, sizeof file, UI_ROOT "/mods-overlay%s", path) < (int)sizeof file) {
         blob = load_blob(file);
@@ -12052,8 +12192,9 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
 #endif
                 from_bin = (blob != NULL);
             }
-        } else if (snprintf(file, sizeof file, "%s%s", w->pack, path) < (int)sizeof file) {
-            blob = load_blob(file);
+        } else {
+            blob = pack_load(w->pack, w->delta, path, 0, &stamp);
+            from_pack = (blob != NULL);
         }
     }
     // Language-independent pack assets (e.g. SplashScreen*.png) are stored once under packs/shared.
@@ -12062,7 +12203,7 @@ static void apply_pruned(struct walk *w, uint32_t node, const char *prefix, int 
     }
     if (!blob)
         return;
-    if (!from_bin) {
+    if (!from_bin && !from_pack) {
         stamp = content_stamp(blob + 4, be32(blob));
     }
 #if defined(__aarch64__)
@@ -12134,17 +12275,29 @@ int _Z21qRegisterResourceDataiPKhS0_S0_(int version, const uchar *tree, const uc
     if (!has_pack && !has_shared && !w.has_overlay)
         return real(version, tree, names, data);
     int use_bin = has_pack ? pack_bin_try_load(w.pack) : 0;
+    struct pack_delta delta = {0};
+    if (has_pack && !use_bin) {
+        if (!pack_delta_open(&delta, w.pack))
+            fprintf(stderr, "engine-ui-hook: %s/" PACK_DELTA_NAME " is damaged, English files\n", w.pack);
+        if (delta.base[0]) {
+            w.delta = &delta;
+            has_pack = PACK_OWN | PACK_ENGLISH;
+        }
+    }
 #ifndef ENGINE_UI_HOOK_TEST
     if (has_pack && !use_bin)
         pack_bin_schedule_build(w.pack);
 #endif
     size_t bytes = (size_t)(max_node(&w, 0) + 1) * w.node_size;
     uchar *copy = malloc(bytes);
-    if (!copy)
+    if (!copy) {
+        pack_delta_close(&delta);
         return real(version, tree, names, data);
+    }
     memcpy(copy, tree, bytes);
     w.tree = copy;
     apply_pruned(&w, 0, "", 0, has_pack, has_shared, w.has_overlay, use_bin);
+    pack_delta_close(&delta);
 #if defined(__aarch64__)
     if (w.failed) {
         fprintf(stderr, "engine-ui-hook: %s: no address for a pack file, stock UI\n", w.pack);

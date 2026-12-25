@@ -27,6 +27,14 @@ separate NetEase/Spotify/Deezer sources and removal of the improper-eject prompt
     python3 build_packs.py --qrc <extracted qrc> --out out/ui-packs
     # unpack out/ui-packs.tar.gz into /data/enginex/ui on the deck
 
+`--out` holds every language whole. The archive, and with it the deck, holds English whole and for each other language
+only `packs/<language>/from-en.delta`, what its files have in place of the English texts (`pack_delta.py` describes the
+file and turns an archive into whole packs again: `pack_delta.py expand`). The hook puts a file together when Engine
+registers its resources, checks it against the content stamp, and Engine gets the same bytes as from a whole pack. A file
+in the language's own folder counts only where the English pack has none (an installer may leave an older, whole pack
+there); a difference that does not fit shows the English file. After a change here run
+`tools/az01-packer/pack-tree-sandbox.sh` (what the real Engine is handed, old against new).
+
 `--dev` adds an eval/screenshot harness; it also needs
 `QML_XHR_ALLOW_FILE_READ=1` and must never ship.
 

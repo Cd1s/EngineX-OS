@@ -95,6 +95,8 @@ prolink_udp_50000_50002() {
 prolink_udp_closed_and_clean() {
     [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]
 }
+# How many files the hook has for the language, however they stand on the disk (one folder, or English and its differences).
+pack_files() { python3 -I "$REPO/tools/ui-mod/pack_delta.py" count "$1" "$LANG_PACK"; }
 wait_for() { # <seconds> <command...>
     local end=$((SECONDS + $1)); shift
     until "$@" 2>/dev/null; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 2; done
@@ -366,12 +368,12 @@ SH
         note "new: stale QML cache seeded: $(find "$W/data" -name '*.qmlc' | wc -l) .qmlc files"
         rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock"
         # The probe stands in for a stock file Engine always creates; it is not in the image.
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
         own_import_file "$W/data"
     elif [ "$name" = boot2 ]; then
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
     fi
     # The shipped guard chooses the preload for every new-release Engine attempt.
     [ "$name" = old ] || engine_env=(HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M QML_DISABLE_DISK_CACHE=1
@@ -478,7 +480,7 @@ SH
         local phone
         phone=$(python3 -I -c 'import json,sys,urllib.parse as u; p=u.urlsplit(json.load(open(sys.argv[1]))["target"]); print(p.path + "?" + p.query)' "$W/new-beatport-login.json" 2>/dev/null || :)
         check "new: Beatport phone login page" bash -c "curl -sf 'http://127.0.0.1:8080$phone' | grep -q 'Beatport'"
-        check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK"
+        check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK" "$W/data/enginex/ui/packs/en"
         check "new: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         curl -sf http://127.0.0.1:6595/healthz > "$W/new-deemixd.json" || :
         if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/new-deemixd.json" ]; then
