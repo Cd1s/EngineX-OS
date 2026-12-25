@@ -114,6 +114,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "local_sources.h"
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
+#include "sound_gap.h"
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
@@ -2124,6 +2125,23 @@ int snd_pcm_close(void *pcm) {
     return real ? real(pcm) : -ENOSYS;
 }
 
+/* #506: what was late when the card ran dry. The thread that computes the sound (hook_master_output) is the one that writes it; nobody else touches this. */
+static struct sc_gap sound_gap;
+static pthread_t sound_gap_thread;
+static int sound_gap_on;
+static uint64_t sound_gap_now(void) {
+    struct timespec t = {0};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+static struct sc_gap_load sound_gap_load(void) { // one question to the kernel, about this thread alone; it waits for nobody
+    struct rusage u;
+    memset(&u, 0, sizeof u);
+    getrusage(RUSAGE_THREAD, &u);
+    return (struct sc_gap_load){.work = ((uint64_t)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000u + (uint64_t)(u.ru_utime.tv_usec + u.ru_stime.tv_usec)) * 1000u,
+                                .aside = (uint32_t)u.ru_nivcsw, .paused = (uint32_t)u.ru_nvcsw, .pages = (uint32_t)(u.ru_minflt + u.ru_majflt)};
+}
+
 HF_INTERPOSE(HF_DSP_GUARDS)
 long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     alsa_writei_fn real = (alsa_writei_fn)__atomic_load_n(&alsa_writei_cache, __ATOMIC_ACQUIRE);
@@ -2132,9 +2150,15 @@ long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
     if (!is_engine() || !hf_on(HF_DSP_GUARDS)) return real(pcm, buffer, size);
     alsa_pcm_int_fn get_state = (alsa_pcm_int_fn)__atomic_load_n(&alsa_state_cache, __ATOMIC_ACQUIRE);
     alsa_pcm_int_fn do_prepare = (alsa_pcm_int_fn)__atomic_load_n(&alsa_prepare_cache, __ATOMIC_ACQUIRE);
+    const int timed = __atomic_load_n(&sound_gap_on, __ATOMIC_ACQUIRE) && pthread_equal(sound_gap_thread, pthread_self());
+    const uint64_t in = timed ? sound_gap_now() : 0, gaps = __atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED);
+    long rc;
     if (MI_GET(mi.armed) && buffer && size && MI_GET(mi_out) == (uintptr_t)pcm)
-        return mi_writei(pcm, buffer, size, MI_GET(mi_out_rate), real, get_state, do_prepare);
-    return phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
+        rc = mi_writei(pcm, buffer, size, MI_GET(mi_out_rate), real, get_state, do_prepare);
+    else
+        rc = phono_writei_dispatch(pcm, buffer, size, real, get_state, do_prepare);
+    if (timed) sc_gap_write(&sound_gap, in, sound_gap_now(), gaps != __atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED));
+    return rc;
 }
 
 HF_INTERPOSE(HF_DSP_GUARDS)
@@ -2147,6 +2171,7 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     int capture_ref = eng_dsp && alsa_pcm_enter_capture(pcm, &info);
     int dvs_ref = eng_dsp && dvs_pcm_enter_capture(pcm, &dvs_info);
     long rc = real(pcm, buffer, size);
+    if (eng_dsp && (rc > 0 || rc == -EPIPE)) sc_gap_heard(&sound_gap, sound_gap_now(), rc == -EPIPE);
     if (rc <= 0) {
         if (dvs_ref) dvs_pcm_leave_capture();
         if (capture_ref) {
@@ -3653,6 +3678,15 @@ static void xrun_publish_once(void) {
         if (mn > 0 && (size_t)mn < sizeof msg) {
             long unused = syscall(SYS_write, STDERR_FILENO, msg, (size_t)mn);
             (void)unused;
+        }
+        static uint32_t told;
+        struct sc_gap_times t;
+        while (sc_gap_read(&sound_gap, &told, &t)) {
+            char before[48] = "";
+            if (t.before && t.before < 60000000u) snprintf(before, sizeof before, "; %.1f ms after the one before", t.before / 1e3);
+            fprintf(stderr, "engine-ui-hook: that gap: the card took %.1f ms, then %.1f ms until the sound was begun, %.1f ms for it (%.1f ms of work, pushed aside %u times, "
+                    "waited %u times, %u pages), %.1f ms to the card; a block lasts %.1f ms; core %u; the last input came %.1f ms before, %u gaps there%s\n",
+                    t.card / 1e3, t.wait / 1e3, t.sound / 1e3, t.work / 1e3, t.aside, t.paused, t.pages, t.way / 1e3, t.lasts / 1e3, t.core, t.input / 1e3, t.inputs, before);
         }
     }
     char text[256], tmp[272], dir[256];
@@ -6832,6 +6866,9 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     uint32_t rc;
     struct timespec began, done; // what the whole block takes, for song_guard.h
     clock_gettime(CLOCK_MONOTONIC, &began);
+    const int gap_host = out && out_channels > 0 && frames > 0 && host == bt_key; // the output whose blocks are counted: a second one has a clock of its own
+    if (gap_host)
+        sc_gap_begin(&sound_gap, (uint64_t)began.tv_sec * 1000000000u + (uint64_t)began.tv_nsec, sound_gap_load());
     if (out && out_channels > 0 && frames > 0 && __atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) // #578, before the decks are calculated
         sc_am_block(am_decks, am_feed, (uint64_t)began.tv_sec * 1000000000u + (uint64_t)began.tv_nsec, am_epoch);
     bt_send_seen = 0;
@@ -6948,6 +6985,16 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         // How long a block lasts is measured (#506): the inner sound card of a PRIME 4 and 4+ is a USB one, whose rate the hook did not know. It took 96 kHz
         // for 44.1 kHz there, and a block that needed half its time was late for the guard.
         song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, render ? render : rate);
+        if (gap_host) {
+            const unsigned heard_at = render ? render : rate;
+            sc_gap_done(&sound_gap, (uint64_t)done.tv_sec * 1000000000u + (uint64_t)done.tv_nsec, sound_gap_load(),
+                        heard_at ? (uint32_t)((uint64_t)frames * 1000000u / heard_at) : 0, (uint32_t)sched_getcpu());
+            if (!__atomic_load_n(&sound_gap_on, __ATOMIC_RELAXED) || !pthread_equal(sound_gap_thread, pthread_self())) { // the first block, or Engine has begun a new thread
+                __atomic_store_n(&sound_gap_on, 0, __ATOMIC_RELEASE);
+                sound_gap_thread = pthread_self();
+                __atomic_store_n(&sound_gap_on, 1, __ATOMIC_RELEASE);
+            }
+        }
     }
     return rc;
 }
