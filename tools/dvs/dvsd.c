@@ -244,12 +244,33 @@ static int rate_valid(uint32_t rate) {
 /* stream-sync, which starts this process, lives on CPU 3 in the background slice at idle priority. Decoding there means
  * waiting whenever the deck is busy, so this process runs at the lowest real-time priority, below every audio thread. Its
  * work is short (well under a millisecond per block) except for a lookup table (0.3 s on a fast host): that one stops for
- * 4 ms in every 8, so nothing else on this CPU ever waits longer than 4 ms. */
+ * 4 ms in every 8, so nothing else on this CPU ever waits longer than 4 ms.
+ *
+ * And not on the core of Engine's sound output (#506). The 32-bit Engine, on the units with four cores, ties AudioOut to core 3, where it takes up to two
+ * thirds of the time, and the decoders of all decks to core 1. With two records on core 3 as well, one of them not recognised, real-time work fills it: since
+ * Linux 6.12 the kernel then takes the core away from every real-time thread, 50 ms in a second (fair_server), for the ordinary tasks that wait. AudioOut
+ * among them, and the sound has a hole. Cores 0 and 2 have the room. The log says where it really runs. */
 static void run_steady(void) {
+    const char *stays = NULL;
+    if (sysconf(_SC_NPROCESSORS_CONF) == 4) {
+        cpu_set_t cores;
+        CPU_ZERO(&cores);
+        CPU_SET(0, &cores);
+        CPU_SET(2, &cores);
+        if (sched_setaffinity(0, sizeof cores, &cores) != 0) stays = strerror(errno);
+    }
     struct sched_param sp;
     memset(&sp, 0, sizeof sp);
     sp.sched_priority = 1;
     (void)sched_setscheduler(0, SCHED_FIFO, &sp);
+
+    cpu_set_t now;
+    char where[128] = "";
+    CPU_ZERO(&now);
+    if (sched_getaffinity(0, sizeof now, &now) == 0)
+        for (int c = 0, n = 0; c < 32 && n < (int)sizeof where - 4; c++)
+            if (CPU_ISSET(c, &now)) n += snprintf(where + n, sizeof where - (size_t)n, " %d", c);
+    fprintf(stderr, "enginex-dvsd: runs on core%s%s%s\n", where, stays ? ", beside Engine's sound output: it could not leave: " : "", stays ? stays : "");
 }
 
 static void on_breath(int sig) {
