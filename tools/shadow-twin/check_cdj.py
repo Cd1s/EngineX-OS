@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rb_stick
 import twin
-from check_link_ondemand import start_side_custom, wait_for, wait_ui_pack_ready
+from check_link_ondemand import deck_info, start_side_custom, wait_for, wait_ui_pack_ready
 from check_rb_no_reanalysis import SIDE, Bench, console_ready
 
 UNIT, CDJ, BROADCAST = "169.254.10.1", "169.254.77.30", "169.254.255.255"
@@ -113,9 +113,10 @@ class Cdj(Bench):
         twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{who}/CurrentIndex").unnormalized = {at}; "row"')
         time.sleep(0.3)
         twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
-        wait_for(lambda: twin.evj(SIDE, "JSON.stringify([root.rtTr('/Engine/Deck1/Track/SongLoaded').state, root.rtTr('/Engine/Deck1/Track/SongAnalyzed').state])") == [True, True], timeout=40, label=f"{title} on deck 1")
+        wait_for(lambda: (d := deck_info(SIDE, 1))["loaded"] and d["analyzed"], timeout=40, label=f"{title} on deck 1")
         time.sleep(1.0)
         twin.ev(SIDE, "root.rtTr('/Engine/Deck1/Play').state = true; 'play'")
+        wait_for(lambda: twin.evj(SIDE, "JSON.stringify(!!root.rtTr('/Engine/Deck1/PlayState').state)"), timeout=10, label="deck 1 plays")
 
     def run(self) -> int:
         a = self.args
@@ -142,6 +143,8 @@ class Cdj(Bench):
         self.start([VOLUME])
         same = ["--sha256", json.dumps(self.sums), *(x for song in SONGS if song.anlz is None for x in ("--bare", song.title))]
         loads = [title] if a.engine else ["Kick One", "Déjà Vu (Größe Mix)", "東京の夜"]
+        if a.no_browse:
+            loads = []
         for i, song in enumerate(loads):
             print(f"== the CDJ opens the unit's stick and loads: {song}", flush=True)
             failed += not self.player("--list", where, "--songs", str(count if not a.engine else 1), "--song", song, "--step", str((32768, 2048, 60000)[i]), "--idle", str(a.idle if i == 0 else 0), *same)
@@ -160,6 +163,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", action="store_true")
     ap.add_argument("--four-decks", action="store_true")
+    ap.add_argument("--no-browse", action="store_true", help="only what the CDJ sees of the song that plays on the unit")
     ap.add_argument("--suite", type=Path)
     ap.add_argument("--idle", type=float, default=35, help="so long the CDJ stands untouched before it goes on")
     ap.add_argument("--reuse", action="store_true", help="take the suite, packs and hook an earlier run of this work directory built")
