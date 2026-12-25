@@ -207,7 +207,10 @@ class Glide(Screen):
         now = self.deck(a)
         self.say(on["glides"] and not now["glides"] and abs(now["speed"] - 0.3) < 1e-3, "the pitch fader stops it, the deck has the fader's tempo", [on, now])
 
-        # Sync
+        # Sync, with the other deck's song: two songs that are too far apart in tempo do not sync, and each model's demo songs are others
+        self.load(1, a)
+        wait_for(lambda: self.deck(a)["bpm"] > 0, timeout=20, label="the song's tempo")
+        self.play(a)
         self.speed(a, 0.5)
         self.press(f"/Engine/Deck{a}/RequestMaster")
         time.sleep(0.6)
