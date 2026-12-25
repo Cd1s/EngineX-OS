@@ -48,11 +48,12 @@ const view = { _row: 0, contentY: 0, rowHeight: 92, activeFocus: true, updateTra
     get rowCount() { return order.length }, get currentIndex() { return row.unnormalized },
     get currentRowIndex() { return this._row }, set currentRowIndex(v) { if (v !== this._row) { this._row = v; rowChanged() } },
     positionViewAtIndex(i) { const most = Math.max(0, order.length - SHOWN) * HEIGHT; this.contentY = Math.min(most, Math.max(0, i * HEIGHT < this.contentY ? i * HEIGHT : i * HEIGHT > this.contentY + (SHOWN - 1) * HEIGHT ? (i - SHOWN + 1) * HEIGHT : this.contentY)) } };
-const trackList = { visible: true, activeFocus: true, updating: false, scStaysTop: false, focusArea: 'Tracklist', currentFocusArea: 'Tracklist', pCurrentIndex: { translator: row }, previewController: { stopPreview() {} },
+const collectionController = { isCollectionJobRunning: false };
+const trackList = { visible: true, collectionController, activeFocus: true, updating: false, scStaysTop: false, scTopTurns: 0, focusArea: 'Tracklist', currentFocusArea: 'Tracklist', pCurrentIndex: { translator: row }, previewController: { stopPreview() {} },
     trackListView: view, get rowCount() { return order.length }, get currentRowIndex() { return view.currentRowIndex }, forceActiveFocus() {} };
 const timer = { on: false, restart() { this.on = true } };
 const ids = { trackList, trackListView: view, scTopEnds: timer, root, Qt, Planck };
-Object.assign(trackList, { scTop: fn([trackList, ids], Q.top || none), positionViewAtIndex: fn([trackList, ids], Q.position), positionViewAtCurrentIndex: fn([trackList, ids], Q.positionCurrent) });
+Object.assign(trackList, { scTop: fn([trackList, ids], Q.top || none), scMoves: fn([trackList, ids], Q.moves || none), positionViewAtIndex: fn([trackList, ids], Q.position), positionViewAtCurrentIndex: fn([trackList, ids], Q.positionCurrent) });
 const inView = [view, trackList, ids];
 const rowChanged = fn(inView, body(Q.rowChanged)), indexChanged = fn(inView, Q.indexChanged), turned = fn(inView, Q.turned);
 const sorts = fn([trackList, ids], Q.sorts || none), tick = () => { if (timer.on) fn([trackList, ids], body(Q.tick))(); if (!trackList.scStaysTop) timer.on = false };
@@ -86,7 +87,7 @@ class ListTopTest(unittest.TestCase):
         """What the list did not have before; nothing, on older code."""
         if "function onScListSorts() {" not in text:
             return {}
-        return {"top": function(text, "scTop"), "sorts": function(text, "onScListSorts"), "tick": binding(text[text.index("id: scTopEnds"):], "onTriggered")}
+        return {"top": function(text, "scTop"), "moves": re.search(r"function scMoves\(\) .*?\}", text).group(0), "sorts": function(text, "onScListSorts"), "tick": binding(text[text.index("id: scTopEnds"):], "onTriggered")}
 
     def tracks(self, body):
         t = self.text(VIEWS + "TrackList.qml")
@@ -131,6 +132,20 @@ streaming.isRefreshingTracklist = false; tick(); assert.equal(trackList.scStaysT
 root.scListLoads = true; sort(); key(true); key(true); key(true); tick(); settle(); assert.deepEqual(at().slice(0, 2), [3, 3]);
 """)
 
+    def test_engine_sorts_in_the_background(self):
+        """Seen in the real Engine: the sort is a job, and the row moves when it is done, on a busy unit after more than a second."""
+        self.tracks(r"""
+makeList(60);
+const starts = () => { sorts(); collectionController.isCollectionJobRunning = true; settle() };
+const lands = () => { engineSorts(reversed(order)); collectionController.isCollectionJobRunning = false; settle() };
+starts(); tick(); tick(); tick(); lands(); assert.deepEqual(at().slice(0, 3), [0, 0, 0], 'the sort took its time');
+tick(); assert.equal(trackList.scStaysTop, false);
+starts(); key(true); key(true); lands(); tick(); assert.deepEqual(at().slice(0, 3), [0, 0, 0], 'the knob before it was done: the rows were the old ones');
+key(true); assert.deepEqual(at().slice(0, 2), [1, 1]);
+starts(); collectionController.isCollectionJobRunning = true; tick(); tick(); tick(); assert.equal(trackList.scStaysTop, true);
+key(true); settle(); assert.equal(trackList.scStaysTop, false, 'another job that takes long does not hold the knob'); collectionController.isCollectionJobRunning = false;
+""")
+
     def test_each_sort_control_says_so_before_engine_sorts(self):
         def before(text, first, then):
             self.assertIn(first, text)
@@ -156,9 +171,9 @@ const model = { _v: 0, get currentIndex() { return this._v }, set currentIndex(v
 const ListView = { Contain: 1 }, verticalScrollBar = { flash() {} };
 const view = { contentY: 0, originY: 0, paging: false, get count() { return order.length }, get currentIndex() { return model.currentIndex }, contentListViewModel: model,
     positionViewAtIndex(i) { this.contentY = Math.max(0, i - SHOWN + 1) * HEIGHT }, positionViewAtBeginning() { this.contentY = 0 } };
-const contentListPane = { visible: true, scStaysTop: false, rowHeight: 88, awaitingRows: false, contentListView: view, contentListViewModel: model };
+const contentListPane = { visible: true, scStaysTop: false, scTopTurns: 0, rowHeight: 88, awaitingRows: false, contentListView: view, contentListViewModel: model };
 const timer = { on: false, restart() { this.on = true } }, ids = { contentListPane, contentListView: view, scTopEnds: timer, root, Qt, Planck, ListView, verticalScrollBar };
-contentListPane.scTop = fn([contentListPane, ids], Q.top || none);
+contentListPane.scTop = fn([contentListPane, ids], Q.top || none); contentListPane.scMoves = fn([contentListPane, ids], Q.moves || none); model.isReady = true; model.isLoading = false;
 const changed = fn([view, contentListPane, ids], body(Q.moved)), show = fn([view, contentListPane, ids], Q.show), sorts = fn([contentListPane, ids], Q.sorts || none);
 const sort = () => { sorts(); const song = order[model.currentIndex]; order = reversed(order); model.currentIndex = order.indexOf(song); Qt.callLater(show); settle() };
 makeList(50);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sandbox only (stem-fx-sandbox.sh with SFX_DRIVER), never shipped: #511, the light of a Stems FX pad and its tile, in the real Engine with the board's own
-controller file. The panel's own bytes go in, the bytes for its lights come out.
+controller file. The panel's own bytes go in, the bytes for its lights come out. Drawing makes every step slow: SFX_NO_DRAW=1 for the whole run, without it
+only the pictures are made.
 
   SFX_PANEL64=1 SFX_DRIVER=$PWD/tools/az01-packer/stems-fx-colour-driver.py bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> JP21 NH08 JC11 JP24
 A 64-bit board has Engine's own Stems FX: there the same steps only say what the official pads do (and it needs the drive a 32-bit one left in <work-dir>)."""
@@ -33,7 +34,8 @@ time.sleep(2)
 js("dismiss()")
 assert stemmed_deck()
 fours = js("Config.device.hardwarePadsCount") <= 4
-draws = js("Config.ui.hasPadsUI") and os.environ.get("SFX_NO_DRAW") != "1"
+tiled = js("Config.ui.hasPadsUI")
+draws = tiled and os.environ.get("SFX_NO_DRAW") != "1"
 plays = lambda: [bool(tr("Stems/%sBackgroundActive" % n)) for n in NAMES]
 went = lambda: [bool(tr("Stems/%sFxBackgroundActive" % n)) for n in NAMES] if OWN else js("[1, 2, 3, 4].map(k => root.scStemsFxIsOut(1, k))")
 
@@ -73,7 +75,7 @@ def look(what, out, parts=None):
     if not fours:
         want = [FULL if x else WAIT for x in out]
         check(v[4:] == want, what + ": the FX pads' lights", v[4:])
-    if draws:
+    if tiled:
         t = [x for x in tiles() if x[0]]
         fx = [x for x in t if x[0].endswith(" FX")]
         if fours:
@@ -113,6 +115,9 @@ look("the vocal out by its FX pad", [I, O, O, O], [O, I, I, I])
 plain_pad(3)
 look("the bass out by its own pad", [I, O, O, O], [O, I, O, I])
 shot("%s-fx-2-vocal-fx-bass-plain" % a.board)
+if draws:
+    time.sleep(1)
+    sys.exit(0)
 fx_pad(4)
 look("the drums too", [I, O, O, I], [O, I, O, O])
 own_mode("CUES")
@@ -174,7 +179,6 @@ if not OWN:  # the mode Custom
     say("INFO", "Custom: FX vocal, vocal, FX bass", v[:3])
     plain_pad(1)
     w = lights_now()
-    shot("%s-fx-3-custom" % a.board)
     if SIMPLE:
         check([x.get("n") for x in v[:3]] == [1, 127, 1] and [x.get("n") for x in w[:3]] == [127, 1, 1], "Custom, one colour: an FX pad is dim while it waits, bright while its part is out", [v[:3], w[:3]])
     else:

@@ -64,7 +64,7 @@ def still(seconds=12):
         v = state()
         if v != last:
             last, since = v, time.time()
-        elif v and v["n"] and not v["busy"] and time.time() - since > (2.5 if CDJ else 1.2):
+        elif v and v["n"] and not v["busy"] and time.time() - since > (2.5 if CDJ else 0.9):
             break
         time.sleep(0.15)
     return last
@@ -77,6 +77,7 @@ def quiet():
 
 
 def pick(row):
+    until(lambda: js("!%s.scStaysTop" % LIST), bool, 6)
     js("(%s.pCurrentIndex.translator.unnormalized = %d, 1)" % (LIST, row))
     time.sleep(0.8)
 
@@ -108,6 +109,7 @@ def picture(name):
 def walk(where):
     """One list, sorted in every way a DJ has."""
     was = quiet()
+    js("(Planck.getProperty('/Qml/ControlFocus/FocusArea').translator.string = 'Tracklist', 1)")  # as after a tap on a song; in the tree of playlists the knob turns there
     pick(0)
     v0 = still()
     say("INFO", where + ": the list", v0)
@@ -146,7 +148,7 @@ def walk(where):
     reverse(), time.sleep(0.2)
     turn(3)
     v = still()
-    judge(v["row"] == v["index"] and 1 <= v["row"] <= 3, where + ": the knob right after the tap is the DJ's", v)
+    judge(v["row"] == v["index"] and v["row"] <= 3 and v["y"] < 46, where + ": the knob right after the tap", v)
     # Further down the list it is as before: the song counts, not the place.
     pick(25)
     v2 = still()
@@ -181,13 +183,9 @@ else:
     js("(tr('/GUI/ShowBrowseView').state = true, tapText('Playlists'))")
     time.sleep(1)
     say("INFO", "on the screen", js("texts().map(t => t[0]).slice(0, 50)"))
-    js("tapText('Collection')")
-    time.sleep(1.5)
-    walk("the collection")
-    js("tapText('Playlists')"), time.sleep(0.7)
-    if js("tapText('Matrix')") == "tapped":
-        time.sleep(1.5)
-        walk("a playlist")
-    else:
-        say("INFO", "no playlist to tap", js("texts().map(t => t[0]).slice(0, 50)"))
+    for name, what in (("Collection", "the collection"), ("Matrix", "a playlist")):
+        if name in os.environ.get("LIST_CASES", "Collection Matrix").split():
+            check(js("tapText(%s)" % json.dumps(name)) == "tapped", what + " opens")
+            time.sleep(1.5)
+            walk(what)
 sys.exit(1 if any(" FAIL" in x or x.startswith("FAIL") for x in open(a.out + "/results.txt")) else 0)

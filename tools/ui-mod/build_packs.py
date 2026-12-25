@@ -20099,18 +20099,22 @@ def edits(dev: bool):
     )]
     # #579: sorted while its first rows are in sight, a list shows its new first rows, and the first one is selected: the knob goes on from what the DJ sees.
     # Engine goes to where the song that was selected is now, perhaps at the other end, and does so once more when a streamed list has come again. Whatever
-    # it does is put right here, until the list is quiet or the DJ does something. Further down a list everything is as Engine has it.
-    def list_top(at_top, busy, top):
+    # it does is put right here, until the list is quiet or the DJ does something. Engine sorts in the background (`sorting`): what the DJ does before that is
+    # done cannot count, the rows are still the old ones; but after two seconds it does, whatever job is running. Further down a list everything is as Engine has it.
+    def list_top(at_top, sorting, busy, top):
         return ("    property bool scStaysTop: false\n"
                 "    function scTop() {\n"
                 "        if (!scStaysTop) return\n"
                 + top +
                 "    }\n"
+                "    property int scTopTurns: 0\n"
+                "    function scMoves() { if (scTopTurns > 2 || !(" + sorting + ")) scStaysTop = false } // the DJ\n"
                 "    Connections {\n"
                 "        target: root\n"
                 "        function onScListSorts() {\n"
                 "            scStaysTop = visible && " + at_top + "\n"
                 "            if (!scStaysTop) return\n"
+                "            scTopTurns = 0\n"
                 "            scTopEnds.restart()\n"
                 "            Qt.callLater(scTop)\n"
                 "        }\n"
@@ -20119,28 +20123,30 @@ def edits(dev: bool):
                 "        id: scTopEnds\n"
                 "        interval: 700; repeat: true; running: scStaysTop\n"
                 "        onTriggered: {\n"
+                "            scTopTurns++\n"
                 "            scTop()\n"
-                "            if (!root.scListLoads && !(" + busy + ")) scStaysTop = false\n"
+                "            if (!root.scListLoads && !(" + busy + ") && !(" + sorting + ")) scStaysTop = false\n"
                 "        }\n"
                 "    }\n")
     out.setdefault(v + "BrowseView/Components/TrackList.qml", []).extend([
         ("    signal sortingTriggered()\n",
          "    signal sortingTriggered()\n" + list_top(
              "rowCount > 0 && trackListView.contentY < trackListView.rowHeight / 2",
+             "collectionController.isCollectionJobRunning",
              "updating || Planck.librarianController.streamingInterfaceController.isRefreshingTracklist",
              "        if (rowCount > 0 && pCurrentIndex.translator.unnormalized !== 0) pCurrentIndex.translator.unnormalized = 0\n"
              "        trackListView.currentRowIndex = 0\n"
              "        trackListView.positionViewAtIndex(0)\n")
-         + "    onCurrentFocusAreaChanged: scStaysTop = false\n"),
+         + "    onCurrentFocusAreaChanged: scMoves()\n"),
         ("    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(index)\n",
          "    function positionViewAtIndex(index) {\n        trackListView.positionViewAtIndex(scStaysTop ? 0 : index)\n"),
-        ("            onMovementStarted: {\n", "            onMovementStarted: {\n                trackList.scStaysTop = false\n"),
-        ("            onRowClicked: mouse => {\n", "            onRowClicked: mouse => {\n                trackList.scStaysTop = false\n"),
-        ("            Keys.onPressed: event => {\n", "            Keys.onPressed: event => {\n                trackList.scStaysTop = false\n"),
+        ("            onMovementStarted: {\n", "            onMovementStarted: {\n                trackList.scMoves()\n"),
+        ("            onRowClicked: mouse => {\n", "            onRowClicked: mouse => {\n                trackList.scMoves()\n"),
+        ("            Keys.onPressed: event => {\n", "            Keys.onPressed: event => {\n                trackList.scMoves()\n"),
         ("                target: trackListView.pBrowseEncoderClick.translator\n                function onStateChanged() {\n",
-         "                target: trackListView.pBrowseEncoderClick.translator\n                function onStateChanged() {\n                    trackList.scStaysTop = false\n"),
+         "                target: trackListView.pBrowseEncoderClick.translator\n                function onStateChanged() {\n                    trackList.scMoves()\n"),
         ("                target: trackListView.pScrollPage.translator\n                function onStateChanged() {\n",
-         "                target: trackListView.pScrollPage.translator\n                function onStateChanged() {\n                    trackList.scStaysTop = false\n"),
+         "                target: trackListView.pScrollPage.translator\n                function onStateChanged() {\n                    trackList.scMoves()\n"),
         ("                    if (trackListView.currentRowIndex !== trackList.pCurrentIndex.translator.unnormalized) {\n",
          "                    if (trackList.scStaysTop) {\n                        Qt.callLater(trackList.scTop)\n"
          "                    } else if (trackListView.currentRowIndex !== trackList.pCurrentIndex.translator.unnormalized) {\n"),
@@ -20150,18 +20156,19 @@ def edits(dev: bool):
     ])
     out["Skins/UIKit/Compounds/Library/ContentListPane.qml"] = [
         ("    ListView {\n        id: contentListView\n",
-         list_top("contentListView.count > 0 && contentListView.contentY - contentListView.originY < rowHeight / 2", "awaitingRows",
+         list_top("contentListView.count > 0 && contentListView.contentY - contentListView.originY < rowHeight / 2",
+                  "contentListViewModel && (!contentListViewModel.isReady || contentListViewModel.isLoading)", "awaitingRows",
                   "        if (contentListView.count > 0 && contentListViewModel && contentListViewModel.currentIndex > 0) contentListViewModel.currentIndex = 0\n"
                   "        contentListView.positionViewAtBeginning()\n")
-         + "    ListView {\n        id: contentListView\n        onMovementStarted: contentListPane.scStaysTop = false\n"),
+         + "    ListView {\n        id: contentListView\n        onMovementStarted: contentListPane.scMoves()\n"),
         ("            if (!paging) {\n                positionViewAtIndex(currentIndex, ListView.Contain)\n",
          "            if (contentListPane.scStaysTop && currentIndex > 0) {\n                Qt.callLater(contentListPane.scTop)\n"
          "            } else if (!paging) {\n                positionViewAtIndex(currentIndex, ListView.Contain)\n"),
         ("            if (currentIndex < 0) {\n                positionViewAtBeginning()\n",
          "            if (currentIndex < 0 || contentListPane.scStaysTop) {\n                positionViewAtBeginning()\n"),
-        ("        Keys.onUpPressed: event => {\n", "        Keys.onUpPressed: event => {\n            contentListPane.scStaysTop = false\n"),
-        ("        Keys.onDownPressed: event => {\n", "        Keys.onDownPressed: event => {\n            contentListPane.scStaysTop = false\n"),
-        ("        function turnPage(pages) {\n", "        function turnPage(pages) {\n            contentListPane.scStaysTop = false\n"),
+        ("        Keys.onUpPressed: event => {\n", "        Keys.onUpPressed: event => {\n            contentListPane.scMoves()\n"),
+        ("        Keys.onDownPressed: event => {\n", "        Keys.onDownPressed: event => {\n            contentListPane.scMoves()\n"),
+        ("        function turnPage(pages) {\n", "        function turnPage(pages) {\n            contentListPane.scMoves()\n"),
     ]
     # #99: five views kept by stream-sync (scView* in EmbeddedMain) and Save View.
     # The GUI takes one latched press at a time (scViewCycleProperty); presses
