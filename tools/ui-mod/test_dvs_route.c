@@ -386,13 +386,13 @@ static void test_key_reader(void) {
 }
 
 /* The player's second position (#506), with the rules that Engine's own code has: it follows the deck, and goes on by itself while a roll, or with SLIP on a scratch,
- * goes on; at the end the deck jumps to it. Here in seconds at the record's speed 1. */
+ * goes on; at the end the deck jumps to it. Here in seconds of a song of 100 BPM; Engine counts in beats. */
 static struct { _Alignas(16) unsigned char is[512]; int roll, action, played, jumps; double at, step; } part;
 static double deck_at;
 #define SL(off) part.is[off]
-static double *const SL_TEMPO = (double *)(void *)&part.is[DVS_SL_TEMPO], *const SL_NUDGE = (double *)(void *)&part.is[DVS_SL_NUDGE];
+static double *const SL_BPM = (double *)(void *)&part.is[DVS_SL_BPM], *const SL_NUDGE = (double *)(void *)&part.is[DVS_SL_NUDGE];
 static double sl_ratio;
-static void sl_step(void) { part.step = SL(DVS_SL_PLAYS) || part.played ? *SL_TEMPO * sl_ratio * *SL_NUDGE : 0.0; }
+static void sl_step(void) { part.step = SL(DVS_SL_PLAYS) || part.played ? *SL_BPM / 100.0 * sl_ratio * *SL_NUDGE : 0.0; }
 static void sl_update(void) {
     const int now = part.roll ? SL(DVS_SL_PLAYS) || (SL(DVS_SL_ON) && part.played) : !SL(DVS_SL_ON) ? 0 : SL(DVS_SL_PLAYS) ? SL(DVS_SL_SCRATCH) : part.played;
     if (part.action && !now) { if (__builtin_fabs(part.at - deck_at) > 1e-12) part.jumps++; deck_at = part.at; }
@@ -435,7 +435,8 @@ static void test_slip(void) {
     AT(part.is, 0, const void *) = table;
     dvs_slip_class = (uintptr_t)table;
     AT(player, DVS_IN_SLIP, const void *) = part.is;
-    *SL_TEMPO = 1.06; *SL_NUDGE = 1.0; sl_ratio = 1.0;  /* the fader stands at +6 %: the record counts */
+    const double fader = *(double *)(void *)(TS + DVS_TS_TEMPO);
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 1.06; *SL_BPM = 106.0; *SL_NUDGE = 1.0; sl_ratio = 1.0; /* the fader stands at +6 %: the record counts */
     SL(DVS_SL_SCRATCH) = 1;                             /* the page has taken hold of the platter */
     player[DVS_IN_PLAYS] = 0; TS[DVS_TS_LOCK] = 0;
     *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD;
@@ -477,6 +478,7 @@ static void test_slip(void) {
     AT(part.is, 0, const void *) = NULL; SL(DVS_SL_PLAYS) = 0; run_slip(1.03, 1.0); assert(!dvs_slipping && !SL(DVS_SL_PLAYS));
     AT(player, DVS_IN_SLIP, const void *) = NULL; run_slip(1.03, 0.1); assert(!dvs_slipping);
     dvs_slip_class = 0;
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = fader;
 }
 
 static void test_key_lock(const char *dir) {

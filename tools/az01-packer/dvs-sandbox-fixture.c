@@ -330,7 +330,7 @@ static void fill_tones(int32_t *out, unsigned long frames) {
 
 /* SBX_REC=<file>: what one output pair (SBX_REC_CH, default 0) plays while the scenario runs, kept in memory and written
  * once it is over: int32 L, R per frame. SBX_REC.idx gets one "capture frame, output frame" pair of uint64 per period,
- * so an output frame can be placed on the capture clock. Off-line analysis: dvs-feel.py. */
+ * so an output frame can be placed on the capture clock. SBX_REC_S: how many seconds at most (60). Off-line analysis: dvs-feel.py. */
 static int32_t *rec_pcm;
 static uint64_t *rec_idx, rec_frames, rec_blocks, rec_cap;
 static int rec_done;
@@ -341,7 +341,7 @@ static void record_playback(const int32_t *data, unsigned long frames) {
     unsigned c0 = env_uint("SBX_REC_CH", 0u);
     if (c0 + 1u >= out_channels || (records_late() && !scen_frames)) return; /* a late record is not read yet */
     if (!rec_pcm) {
-        rec_cap = (uint64_t)hw_rate_hz * 60u;
+        rec_cap = (uint64_t)hw_rate_hz * env_uint("SBX_REC_S", 60u);
         rec_pcm = malloc(rec_cap * 8u);
         rec_idx = malloc(rec_cap); /* room for periods down to 16 frames */
         if (!rec_pcm || !rec_idx) { rec_done = 1; return; }

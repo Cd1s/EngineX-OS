@@ -270,7 +270,7 @@ static void rt_slip_init(void) {
     dvs_slip_class = (uintptr_t)rt_slip_table;
     for (unsigned d = 0; d < 4; d++) {
         *(const void **)(void *)rt_slip_part[d] = rt_slip_table;
-        *(double *)(void *)(rt_slip_part[d] + DVS_SL_TEMPO) = *(double *)(void *)(rt_slip_part[d] + DVS_SL_NUDGE) = 1.0;
+        *(double *)(void *)(rt_slip_part[d] + DVS_SL_BPM) = *(double *)(void *)(rt_slip_part[d] + DVS_SL_NUDGE) = 1.0;
         *(void **)(void *)(rt_player[d] + DVS_IN_SLIP) = rt_slip_part[d];
     }
 }
@@ -1181,7 +1181,8 @@ int main(int argc, char **argv) {
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
     if (!trip) assert(rt_keys_held >= 4u * SIZES && rt_keys_held <= 4u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
-    if (!trip) assert(rt_slip_speeds > 100000 / 64 && rt_slip_others >= 4 && rt_slip_others < rt_slip_speeds); /* the four decks' second positions go with their records */
+    fprintf(stderr, "rt-callback second positions: told the speed %u times, anything else %u times\n", rt_slip_speeds, rt_slip_others);
+    if (!trip) assert(rt_slip_speeds > 100000 / 64 && rt_slip_others >= 4 && rt_slip_others < 2 * rt_slip_speeds); /* the four decks' second positions go with their records, two of which come and go */
     if (!trip) assert(rt_dvs_read > 100000 && rt_dvs_not < rt_dvs_read / 50); /* the clean reading is what they get */
     if (!trip) { /* what that reading costs by itself: four decks on records with Key Lock, a block of 225 frames, the best of a few hundred */
         enum { FRAMES = 225 };

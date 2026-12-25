@@ -47,7 +47,7 @@ def readers():
 
 
 def slip_words(wide):
-    found = re.findall(r"DVS_SL_TEMPO = (\w+), DVS_SL_NUDGE = (\w+), DVS_SL_PLAYS = (\w+), DVS_SL_SCRATCH = (\w+), DVS_SL_ON = (\w+), DVS_EV_FLAG = (\w+)", HOOK.read_text(encoding="utf-8"))
+    found = re.findall(r"DVS_SL_BPM = (\w+), DVS_SL_NUDGE = (\w+), DVS_SL_PLAYS = (\w+), DVS_SL_SCRATCH = (\w+), DVS_SL_ON = (\w+), DVS_EV_FLAG = (\w+)", HOOK.read_text(encoding="utf-8"))
     return [int(x, 0) for x in found[0 if wide else 1]]
 
 
@@ -134,9 +134,9 @@ class DvsScratchSiteTest(unittest.TestCase):
                 label = e.off(e.pointer(e.pointer(slip - word) + word))
                 self.assertEqual(e.d[label:label + 19], b"16SlipModeModifier\0")
                 fn = lambda k: e.pointer(slip + k * word)  # the numbers are SLIP_* in the hook
-                s_tempo, s_nudge, s_plays, s_scratch, s_on, flag = slip_words(e.wide)
+                s_bpm, s_nudge, s_plays, s_scratch, s_on, flag = slip_words(e.wide)
                 self.assertIn((1, ratio * 8), e.doubles_at(fn(10), 5, "load"), "its speed: the event's number")
-                self.assertTrue({s_tempo, s_nudge} <= {o for _, o in e.doubles_at(fn(13), 34, "load")}, "times its tempo and its nudge")
+                self.assertTrue({s_bpm, s_nudge} <= {o for _, o in e.doubles_at(fn(13), 34, "load")}, "times the BPM and its nudge")
                 self.assertIn(s_plays, e.bytes_at(fn(11), 14, "ldrb"), "it plays")
                 self.assertEqual(e.bytes_at(fn(12), 12, "strb")[:1], [s_scratch], "a scratch goes on")
                 self.assertEqual((e.bytes_at(fn(16), 16, "ldrb")[:1], e.bytes_at(fn(16), 16, "strb")[:1]), ([flag], [s_on]), "SLIP on or off")

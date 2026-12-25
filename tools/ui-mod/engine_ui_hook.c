@@ -992,13 +992,13 @@ enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE
 enum { DVS_OW_DECK = 0xa0, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
        DVS_TS_STRETCHER = 72, DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
 /* The player's second position (its SlipModeModifier): where the pointer to it stands, and its words. */
-enum { DVS_IN_SLIP = 448, DVS_SL_TEMPO = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_EV_FLAG = 9 };
+enum { DVS_IN_SLIP = 448, DVS_SL_BPM = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_EV_FLAG = 9 };
 #else
 enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
        DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
 enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
        DVS_TS_STRETCHER = 40, DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
-enum { DVS_IN_SLIP = 288, DVS_SL_TEMPO = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_EV_FLAG = 5 };
+enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_EV_FLAG = 5 };
 #endif
 
 /* Key Lock on a deck that a record drives (dvs_run.h). The deck stays held, state 6, and its position goes on being the record's, sample by sample; for each of
@@ -1086,7 +1086,8 @@ static void dvs_slip_drive(uint32_t bit, unsigned char *in, double speed, int ha
     unsigned char *sl = dvs_slip_part(in);
     if (!sl) return;
     if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_slipping, bit, __ATOMIC_RELAXED);
-    const double own = *(const double *)(const void *)(sl + DVS_SL_TEMPO) * *(const double *)(const void *)(sl + DVS_SL_NUDGE);
+    /* Its own speed is DVS_SL_BPM, the song's tempo with the fader in it, times this number and its nudge: the fader comes out again. */
+    const double own = *(const double *)(const void *)(in + DVS_IN_TS + DVS_TS_TEMPO) * *(const double *)(const void *)(sl + DVS_SL_NUDGE);
     const double event[4] = {[DVS_EV_RATIO] = own > 0.01 ? speed / own : 0.0};
     const unsigned char yes = 1u, scratch = hand != 0;
     dvs_slip_tell(sl, SLIP_SPEED, event); /* first: whatever begins now begins with it */
