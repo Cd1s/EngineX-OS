@@ -141,6 +141,7 @@ int main(void) {
 
 #if !defined(__aarch64__)
         /* Stems FX pads on: its own read stands in the table. The gain is there once. */
+        assert(!mprotect(vtable, sizeof vtable, PROT_READ | PROT_WRITE)); /* the hook has closed the page behind its slot */
         vtable[2] = (uintptr_t)hook_sfx_read;
         ask(0, SC_AM_OUT, 100000, 0);
         run(0, 250);
