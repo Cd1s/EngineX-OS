@@ -192,7 +192,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
     if (!m->moving) {
         if (!(m->power > 2.0f * still)) return 0.0f;
         m->moving = 1;
-        m->phase = dvs_motion_turn(yl, yr);
+        m->phase = yl != 0.0f || yr != 0.0f ? dvs_motion_turn(yl, yr) : 0.0f; /* 0 / 0 would stay in the deck's speed for good */
         return 0.0f;
     }
     const int heard = m->power > still, fast = m->held > DVS_MOTION_FAST ? 1 : m->held < -DVS_MOTION_FAST ? -1 : 0;

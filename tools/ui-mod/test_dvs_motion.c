@@ -374,6 +374,21 @@ static void pairs(void) {
     }
 }
 
+/* A tone that breaks off in the very sample in which it would be heard: nothing in both channels has no angle, and 0 / 0 would stay in the deck's speed. */
+static void no_angle(void) {
+    struct dvs_motion m;
+    struct dvs_motion_coef k;
+    double far = 0.0;
+    memset(&m, 0, sizeof m);
+    dvs_motion_coef_set(&k, SR, 1000);
+    m.power = m.ref = 1e6f;
+    for (unsigned i = 0; i < SR; i++) {
+        const double x = 2 * M_PI * 1000.0 * i / SR;
+        far += dvs_motion_sample(&m, &k, i ? (float)(6000.0 * sin(x)) : 0.0f, i ? (float)(6000.0 * cos(x)) : 0.0f);
+    }
+    CHECK(fabs(fabs(far) - 1000.0) < 10.0, "after a sample with nothing in it the record is followed for %.1f of 1000 turns", far);
+}
+
 int main(void) {
     size_t n = (size_t)(TC_FEEL_SECONDS * SR);
     int16_t *pcm = malloc(n * 4u);
@@ -384,6 +399,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) session(all[i], 0, moved, pos, pcm, n);
     session("serato_2a", 1, moved, pos, pcm, n);
     session("serato_2a", 0, moved, pos, pcm, n);
+    no_angle();
     blocks(pcm, pos, moved);
     comes_back("serato_2a", moved, pos, pcm);
     comes_back("traktor_mk2_a", moved, pos, pcm);

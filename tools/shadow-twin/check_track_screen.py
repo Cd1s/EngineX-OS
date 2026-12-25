@@ -138,6 +138,9 @@ class Screen(check_eject.Eject):
         before = self.stems()
         assert len(before) >= 4, f"this library has {len(before)} songs with Stems: --demo"
 
+        got = self.hold(0)
+        self.stand(got, "the first song of the list")
+        self.close()
         got = self.hold(1)
         self.say(got.get("open", False), "a held row opens the screen", got)
         self.stand(got, "a song with Stems")
