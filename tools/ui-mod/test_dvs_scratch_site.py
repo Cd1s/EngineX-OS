@@ -10,6 +10,7 @@ the directory are skipped; without any the test is skipped.
 Key Lock on a deck that a record drives (#333) calls three handlers of the player's TimeStretchingModifier itself: "a scratch has started" sets its byte "held",
 "a scratch is over" clears it and asks for "plays", and "nudged" multiplies the event's number by the tempo and the trim. That is read here from their first
 instructions, with the offsets the hook uses. And the sound of that deck is read by a function in the vtable of ElastiqueReader (dvs_read.h).
+SLIP and loop rolls (#506) are told to its SlipModeModifier through five functions of its vtable; what each of them reads and writes first is checked as well.
 """
 import os
 import re
@@ -25,7 +26,7 @@ CLASS = b"22JogWheelScratchControl\0"
 def rows():
     text = HOOK.read_text(encoding="utf-8")
     out = {}
-    for m in re.finditer(r"\.dvs_scratch_slot = (0x[0-9a-f]+) \+ (0x[0-9a-f]+), \.dvs_scratch_fn = (0x[0-9a-f]+), \.dvs_ts_start_fn = (0x[0-9a-f]+), \.dvs_ts_stop_fn = (0x[0-9a-f]+), \.dvs_ts_nudge_fn = (0x[0-9a-f]+),", text):
+    for m in re.finditer(r"\.dvs_scratch_slot = (0x[0-9a-f]+) \+ (0x[0-9a-f]+), \.dvs_scratch_fn = (0x[0-9a-f]+), \.dvs_ts_start_fn = (0x[0-9a-f]+), \.dvs_ts_stop_fn = (0x[0-9a-f]+), \.dvs_ts_nudge_fn = (0x[0-9a-f]+), \.dvs_slip_vtable = (0x[0-9a-f]+),", text):
         name = re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]
         out[name] = tuple(int(x, 16) for x in m.groups())
     return out
@@ -43,6 +44,11 @@ def readers():
     for m in re.finditer(r"\.keylock_reader_vtable = (0x[0-9a-f]+), \.keylock_begin_fn = 0x[0-9a-f]+, \.keylock_tempo_fn = (0x[0-9a-f]+), \.keylock_read_fn = (0x[0-9a-f]+),", text):
         out[re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]] = tuple(int(x, 16) for x in m.groups())
     return out
+
+
+def slip_words(wide):
+    found = re.findall(r"DVS_SL_BPM = (\w+), DVS_SL_NUDGE = (\w+), DVS_SL_PLAYS = (\w+), DVS_SL_SCRATCH = (\w+), DVS_SL_ON = (\w+), DVS_EV_FLAG = (\w+)", HOOK.read_text(encoding="utf-8"))
+    return [int(x, 0) for x in found[0 if wide else 1]]
 
 
 class Engine:
@@ -89,6 +95,8 @@ class Engine:
             w = struct.unpack_from("<I", self.d, self.off(at + i * 4))[0]
             if self.wide and w >> 22 == (0x3f5 if op == "load" else 0x3f4):
                 out.append((w >> 5 & 31, (w >> 10 & 0xfff) * 8))
+            elif self.wide and op == "load" and w >> 22 == 0x1b5:  # two at once
+                out += [(w >> 5 & 31, (w >> 15 & 0x3f) * 8), (w >> 5 & 31, (w >> 15 & 0x3f) * 8 + 8)]
             elif not self.wide and w & 0x0fb00f00 == (0x0d900b00 if op == "load" else 0x0d800b00):
                 out.append((w >> 16 & 15, (w & 0xff) * 4))
         return out
@@ -109,7 +117,7 @@ class DvsScratchSiteTest(unittest.TestCase):
             self.skipTest("no stock Engine files (ENGINEX_ENGINES)")
         for name, path in found.items():
             with self.subTest(engine=name):
-                e, (vtable, slot, fn, start, stop, nudge) = Engine(path), rows()[name]
+                e, (vtable, slot, fn, start, stop, nudge, slip) = Engine(path), rows()[name]
                 word = 8 if e.wide else 4
                 typeinfo = e.pointer(vtable - word)
                 label = e.off(e.pointer(typeinfo + word))
@@ -123,6 +131,15 @@ class DvsScratchSiteTest(unittest.TestCase):
                 self.assertIn(lock, e.bytes_at(stop, 26, "ldrb"), "and for Key Lock")
                 self.assertIn((1, ratio * 8), e.doubles_at(nudge, 12, "load"), "nudged: the event's number")
                 self.assertTrue({(0, tempo), (0, trim)} <= set(e.doubles_at(nudge, 12, "load")), "times tempo and trim")
+                label = e.off(e.pointer(e.pointer(slip - word) + word))
+                self.assertEqual(e.d[label:label + 19], b"16SlipModeModifier\0")
+                fn = lambda k: e.pointer(slip + k * word)  # the numbers are SLIP_* in the hook
+                s_bpm, s_nudge, s_plays, s_scratch, s_on, flag = slip_words(e.wide)
+                self.assertIn((1, ratio * 8), e.doubles_at(fn(10), 5, "load"), "its speed: the event's number")
+                self.assertTrue({s_bpm, s_nudge} <= {o for _, o in e.doubles_at(fn(13), 34, "load")}, "times the BPM and its nudge")
+                self.assertIn(s_plays, e.bytes_at(fn(11), 14, "ldrb"), "it plays")
+                self.assertEqual(e.bytes_at(fn(12), 12, "strb")[:1], [s_scratch], "a scratch goes on")
+                self.assertEqual((e.bytes_at(fn(16), 16, "ldrb")[:1], e.bytes_at(fn(16), 16, "strb")[:1]), ([flag], [s_on]), "SLIP on or off")
                 vtable, speed, sample = readers()[name]
                 label = e.off(e.pointer(e.pointer(vtable - word) + word))
                 self.assertEqual(e.d[label:label + 18], b"15ElastiqueReader\0")

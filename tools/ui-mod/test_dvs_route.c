@@ -14,6 +14,7 @@
  *     another jog mode, not for another deck, not before enginex-dvsd knows the record.
  *  2c. With Key Lock on, Engine's time stretcher is told that the record runs, nobody else is told anything, and the sound of that deck alone is
  *     read by dvs_read.h.
+ *  2d. The player's second position (SLIP, loop rolls) goes with the record, and is told of a scratch only while a hand is on it (#506).
  *  3. Engine's mmap capture offering the same frames to two snd_pcm_mmap_begin
  *     calls (commit of fewer frames than begin offered) reaches the decoder once:
  *     no repeated timeline and no muted zeros (fails on the r2 hook, which fed
@@ -384,6 +385,102 @@ static void test_key_reader(void) {
     free(t);
 }
 
+/* The player's second position (#506), with the rules that Engine's own code has: it follows the deck, and goes on by itself while a roll, or with SLIP on a scratch,
+ * goes on; at the end the deck jumps to it. Here in seconds of a song of 100 BPM; Engine counts in beats. */
+static struct { _Alignas(16) unsigned char is[512]; int roll, action, played, jumps; double at, step; } part;
+static double deck_at;
+#define SL(off) part.is[off]
+static double *const SL_BPM = (double *)(void *)&part.is[DVS_SL_BPM], *const SL_NUDGE = (double *)(void *)&part.is[DVS_SL_NUDGE];
+static double sl_ratio;
+static void sl_step(void) { part.step = SL(DVS_SL_PLAYS) || part.played ? *SL_BPM / 100.0 * sl_ratio * *SL_NUDGE : 0.0; }
+static void sl_update(void) {
+    const int now = part.roll ? SL(DVS_SL_PLAYS) || (SL(DVS_SL_ON) && part.played) : !SL(DVS_SL_ON) ? 0 : SL(DVS_SL_PLAYS) ? SL(DVS_SL_SCRATCH) : part.played;
+    if (part.action && !now) { if (__builtin_fabs(part.at - deck_at) > 1e-12) part.jumps++; deck_at = part.at; }
+    part.action = now;
+}
+static void sl_speed(void *sl, const void *e) { assert(sl == part.is); sl_ratio = ((const double *)e)[DVS_EV_RATIO]; sl_step(); }
+static void sl_plays(void *sl, const void *e) {
+    assert(sl == part.is);
+    if (SL(DVS_SL_PLAYS) == *(const unsigned char *)e) return;
+    SL(DVS_SL_PLAYS) = *(const unsigned char *)e; sl_step(); if (SL(DVS_SL_PLAYS)) part.played = 1; sl_update();
+}
+static void sl_scratch(void *sl, const void *e) { assert(sl == part.is); SL(DVS_SL_SCRATCH) = *(const unsigned char *)e; sl_step(); sl_update(); }
+static void sl_switch(void *sl, const void *e) {
+    assert(sl == part.is);
+    SL(DVS_SL_ON) = ((const unsigned char *)e)[DVS_EV_FLAG];
+    if (!SL(DVS_SL_ON)) part.at = deck_at;
+    const int played = SL(DVS_SL_PLAYS) && SL(DVS_SL_ON);
+    if (part.played == played) return;
+    part.played = played; sl_step(); sl_update();
+}
+static void sl_other(void *sl, const void *e) { (void)sl; (void)e; assert(!"a function of the second position that is not ours to call"); }
+/* A block with the record at this speed, and what Engine does with it sample by sample. */
+static void slip_block(double speed) {
+    capture_block(2, 1000.0, speed, 0); worker_turn(1000);
+    hook_scratch_fill(control, 256);
+    const double *v = (const double *)(const void *)(control + DVS_SC_SPEED);
+    for (int i = 0; i < 256; i++) {
+        deck_at += v[i] / 200.0;
+        part.at = part.action ? part.at + part.step / 44100.0 : deck_at;
+    }
+}
+static void run_slip(double speed, double seconds) { for (int i = 0; i < seconds * 44100 / 256; i++) slip_block(speed); }
+
+static void test_slip(void) {
+    static const void *table[24];
+    for (int i = 0; i < 24; i++) table[i] = (const void *)(uintptr_t)sl_other;
+    table[SLIP_SPEED] = (const void *)(uintptr_t)sl_speed; table[SLIP_PLAYS] = (const void *)(uintptr_t)sl_plays;
+    table[SLIP_SCRATCH] = (const void *)(uintptr_t)sl_scratch; table[SLIP_SWITCH] = (const void *)(uintptr_t)sl_switch;
+    memset(&part, 0, sizeof part); memset(dvs_slips, 0, sizeof dvs_slips); dvs_slipping = 0;
+    AT(part.is, 0, const void *) = table;
+    dvs_slip_class = (uintptr_t)table;
+    AT(player, DVS_IN_SLIP, const void *) = part.is;
+    const double fader = *(double *)(void *)(TS + DVS_TS_TEMPO);
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 1.06; *SL_BPM = 106.0; *SL_NUDGE = 1.0; sl_ratio = 1.0; /* the fader stands at +6 %: the record counts */
+    SL(DVS_SL_SCRATCH) = 1;                             /* the page has taken hold of the platter */
+    player[DVS_IN_PLAYS] = 0; TS[DVS_TS_LOCK] = 0;
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD;
+    run_slip(1.03, 3.0);
+    assert(dvs_slipping == 8u && SL(DVS_SL_PLAYS) && !SL(DVS_SL_SCRATCH) && !part.action && !part.jumps && !player[DVS_IN_PLAYS]);
+
+    /* A loop roll, SLIP off: the deck goes round half a second, and is afterwards where the record nobody rolled is, to the sample. */
+    double apart = deck_at;
+    part.roll = 1; sl_update(); assert(part.action);
+    for (int i = 0; i < 300; i++) { slip_block(1.03); if (deck_at > apart + 0.5) deck_at -= 0.5; }
+    part.roll = 0; sl_update();
+    assert(part.jumps == 1 && __builtin_fabs(deck_at - apart - 300 * 256 / 44100.0 * 1.03) < 2e-4);
+    /* SLIP off, a scratch: as it always was, the song is where the hand left it. */
+    part.jumps = 0; run_slip(0.0, 1.0); assert(!part.action); run_slip(-1.0, 0.5); run_slip(1.03, 2.0);
+    assert(!part.jumps);
+    /* SLIP on: a hand that stops the record for a second and pulls it back; when it runs again the song is where it would have been. */
+    SL(DVS_SL_ON) = 1; sl_update(); assert(!part.action);
+    run_slip(1.03, 3.0); assert(!part.action && !part.jumps);
+    apart = deck_at;
+    slip_block(0.0); slip_block(0.0); assert(part.action && SL(DVS_SL_SCRATCH));
+    run_slip(0.0, 1.0); run_slip(-2.0, 0.3); run_slip(1.03, 1.0);
+    assert(!part.action && part.jumps == 1 && !SL(DVS_SL_SCRATCH));
+    const int blocks = 2 + (int)__builtin_ceil(44100 / 256.0) + (int)__builtin_ceil(0.3 * 44100 / 256) + (int)__builtin_ceil(44100 / 256.0);
+    assert(__builtin_fabs(deck_at - apart - blocks * 256 / 44100.0 * 1.03) < 0.012);
+    /* The record goes away under the hand, SLIP on: the deck stays where it is, nothing goes on underneath, and SLIP stays on. */
+    part.jumps = 0; run_slip(0.0, 0.5); assert(part.action);
+    apart = deck_at;
+    *(int *)(void *)(control + DVS_SC_MODE) = 0;
+    hook_scratch_fill(control, 256);
+    assert(!dvs_slipping && !part.action && !part.jumps && deck_at == apart && !SL(DVS_SL_PLAYS) && !part.played && !SL(DVS_SL_SCRATCH) && SL(DVS_SL_ON) == 1 && sl_ratio == 1.0 && part.step == 0.0);
+    /* The same while the DJ's own PLAY is on: it plays on, and SLIP goes on being ready. */
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD; player[DVS_IN_PLAYS] = 1;
+    run_slip(1.03, 2.0);
+    *(int *)(void *)(control + DVS_SC_MODE) = 0;
+    hook_scratch_fill(control, 256);
+    assert(!part.action && !part.jumps && SL(DVS_SL_PLAYS) && part.played && SL(DVS_SL_ON) == 1);
+    /* Another part where this one is looked for, or none: left alone. */
+    *(int *)(void *)(control + DVS_SC_MODE) = DVS_SCRATCH_HELD; player[DVS_IN_PLAYS] = 0;
+    AT(part.is, 0, const void *) = NULL; SL(DVS_SL_PLAYS) = 0; run_slip(1.03, 1.0); assert(!dvs_slipping && !SL(DVS_SL_PLAYS));
+    AT(player, DVS_IN_SLIP, const void *) = NULL; run_slip(1.03, 0.1); assert(!dvs_slipping);
+    dvs_slip_class = 0;
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = fader;
+}
+
 static void test_key_lock(const char *dir) {
     bind_jc11(dir, 3); /* Deck 4 */
     memset(&inputs, 0, sizeof inputs);
@@ -405,6 +502,7 @@ static void test_key_lock(const char *dir) {
     dvs_ts_start = ts_start; dvs_ts_stop = ts_stop; dvs_ts_nudge = ts_nudge;
     AT(TS, DVS_TS_STRETCHER, const void *) = NULL;
     test_key_reader();
+    AT(player, DVS_IN_SLIP, const void *) = NULL;
     told[0] = 0; TS[DVS_TS_HELD] = 1; TS[DVS_TS_PLAYS] = 0;
 
     for (int i = 0; i < 300; i++) key_block(1.03, 0);
@@ -458,6 +556,8 @@ static void test_key_lock(const char *dir) {
     *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = NULL;
     for (int i = 0; i < 300; i++) { capture_block(2, 1000.0, 1.03, 0); worker_turn(1000); hook_scratch_fill(control, 256); }
     assert(!told[0] && !dvs_keys);
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = player;
+    test_slip();
     dvs_ts_start = dvs_ts_stop = dvs_ts_nudge = NULL;
     memset(control, 0, sizeof control);
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);

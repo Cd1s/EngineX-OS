@@ -77,6 +77,7 @@
 #include "dvs_rt.h"
 #include "dvs_run.h"
 #include "dvs_read.h"
+#include "dvs_slip.h"
 #include "mixer_inputs.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
@@ -990,11 +991,14 @@ enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE
 /* From the control's owner to the deck's player, and the words of the time stretcher in it (its TimeStretchingModifier). */
 enum { DVS_OW_DECK = 0xa0, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
        DVS_TS_STRETCHER = 72, DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
+/* The player's second position (its SlipModeModifier): where the pointer to it stands, and its words. */
+enum { DVS_IN_SLIP = 448, DVS_SL_BPM = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_EV_FLAG = 9 };
 #else
 enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
        DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
 enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
        DVS_TS_STRETCHER = 40, DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
+enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_EV_FLAG = 5 };
 #endif
 
 /* Key Lock on a deck that a record drives (dvs_run.h). The deck stays held, state 6, and its position goes on being the record's, sample by sample; for each of
@@ -1060,11 +1064,59 @@ static void dvs_key_rest(uint32_t bit, unsigned char *in, int held) {
     dvs_key_speed(ts, 0.0);
 }
 
+/* SLIP and loop rolls on a deck that a record drives (dvs_slip.h, #506). Engine's SlipModeModifier keeps a second position, which goes on by itself while a loop roll,
+ * or with SLIP on a held cue or a scratch, goes on; at the end the deck jumps to it. It is told by its own functions, and it alone, what is true of a record: the deck
+ * plays, so fast, and a scratch goes on only while a hand is on it. The speed is what the record did in the block that comes, so the second position goes with it to the
+ * sample. When the record has gone, its words are the player's again. */
+enum { SLIP_SPEED = 10, SLIP_PLAYS = 11, SLIP_SCRATCH = 12, SLIP_SWITCH = 16 }; /* slots of its vtable */
+static uintptr_t dvs_slip_class;         /* its vtable; 0: not this Engine */
+static struct dvs_slip dvs_slips[4];
+static uint32_t dvs_slipping;            /* bit per deck whose second position goes with the record */
+
+static unsigned char *dvs_slip_part(const unsigned char *in) {
+    unsigned char *p = dvs_slip_class ? *(unsigned char *const *)(const void *)(in + DVS_IN_SLIP) : NULL;
+    return p && *(const uintptr_t *)(const void *)p == dvs_slip_class ? p : NULL;
+}
+
+static void dvs_slip_tell(unsigned char *sl, unsigned slot, const void *what) {
+    ((void (*)(void *, const void *))(*(const uintptr_t *const *)(const void *)sl)[slot])(sl, what);
+}
+
+static void dvs_slip_drive(uint32_t bit, unsigned char *in, double speed, int hand) {
+    unsigned char *sl = dvs_slip_part(in);
+    if (!sl) return;
+    if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_slipping, bit, __ATOMIC_RELAXED);
+    /* Its own speed is DVS_SL_BPM, the song's tempo with the fader in it, times this number and its nudge: the fader comes out again. */
+    const double own = *(const double *)(const void *)(in + DVS_IN_TS + DVS_TS_TEMPO) * *(const double *)(const void *)(sl + DVS_SL_NUDGE);
+    const double event[4] = {[DVS_EV_RATIO] = own > 0.01 ? speed / own : 0.0};
+    const unsigned char yes = 1u, scratch = hand != 0;
+    dvs_slip_tell(sl, SLIP_SPEED, event); /* first: whatever begins now begins with it */
+    if (sl[DVS_SL_SCRATCH] != scratch) dvs_slip_tell(sl, SLIP_SCRATCH, &scratch);
+    if (!sl[DVS_SL_PLAYS]) dvs_slip_tell(sl, SLIP_PLAYS, &yes);
+}
+
+/* The record has gone: the deck stays where it left it. SLIP is switched off and on again, for a switch that goes off is the one end after which nothing jumps back. */
+static void dvs_slip_rest(uint32_t bit, unsigned char *in, int held) {
+    if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) return;
+    __atomic_fetch_and(&dvs_slipping, ~bit, __ATOMIC_RELAXED);
+    unsigned char *sl = dvs_slip_part(in);
+    if (!sl) return;
+    const unsigned char on = sl[DVS_SL_ON], plays = in[DVS_IN_PLAYS], scratch = held != 0;
+    unsigned char event[32] = {0};
+    const double alone[4] = {[DVS_EV_RATIO] = 1.0};
+    dvs_slip_tell(sl, SLIP_SWITCH, event);
+    dvs_slip_tell(sl, SLIP_SPEED, alone);
+    dvs_slip_tell(sl, SLIP_PLAYS, &plays);
+    dvs_slip_tell(sl, SLIP_SCRATCH, &scratch);
+    event[DVS_EV_FLAG] = on;
+    dvs_slip_tell(sl, SLIP_SWITCH, event);
+}
+
 static void hook_scratch_fill(void *self, uint32_t frames) {
     unsigned char *o = self;
     dvs_scratch_fill_orig(self, frames); /* takes the jog's own events off its queue: touches, ticks, release */
     uint32_t active = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE);
-    if (!active && !__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED)) return;
+    if (!active && !(__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED))) return;
     const unsigned char *owner = *(unsigned char *const *)(o + DVS_SC_OWNER);
     const unsigned char *deck = owner ? *(unsigned char *const *)(owner + DVS_SC_DECK) : NULL;
     if (!deck) return;
@@ -1077,7 +1129,11 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     struct dvs_motion_queue *q = &dvs_ring.queue[d];
     if (!carrier || !held || !frames || frames > DVS_SCRATCH_FRAMES) {
         dvs_run_reset(&dvs_runs[d]);
-        if (in) dvs_key_rest(bit, in, held);
+        dvs_slip_reset(&dvs_slips[d]);
+        if (in) {
+            dvs_key_rest(bit, in, held);
+            dvs_slip_rest(bit, in, held);
+        }
         if (active & bit) dvs_motion_skip(q);
         return;
     }
@@ -1088,6 +1144,8 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     if (in) {
         if (dvs_run_block(&dvs_runs[d], speeds, frames, (double)rate, in[DVS_IN_TS + DVS_TS_LOCK])) dvs_key_hold(d, in + DVS_IN_TS, dvs_runs[d].told);
         else dvs_key_rest(bit, in, 1);
+        const int hand = dvs_slip_block(&dvs_slips[d], speeds, frames, (double)rate);
+        dvs_slip_drive(bit, in, dvs_slips[d].speed, hand);
     }
     /* Engine works out the platter's rpm from these two before the next block; only ticks move the first one. */
     *(double *)(void *)(o + DVS_SC_ANGLE_BEFORE) = *(const double *)(const void *)(o + DVS_SC_ANGLE) - moved;
@@ -4694,7 +4752,8 @@ struct engine_build {
     // #333, #506: JogWheelScratchControl's vtable slot that fills the platter speeds of one block, and that function
     // (hook_scratch_fill). Its class name follows from the typeinfo in the vtable. 0: not verified, not installed.
     // dvs_ts_*: TimeStretchingModifier's handlers for ScratchEvents::Start and Stop and for NudgeEvents::Nudge (Key Lock with a record, dvs_run.h).
-    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn;
+    // dvs_slip_vtable: SlipModeModifier, the player's second position for loop rolls and SLIP (dvs_slip.h).
+    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn, dvs_slip_vtable;
     uint8_t recorder_wav_write_prefix_size;
     uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
@@ -9514,7 +9573,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
-     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340,
+     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
      .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
@@ -9737,7 +9796,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
-     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8,
+     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
      .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
@@ -9813,7 +9872,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
-     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98,
+     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
      .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
@@ -17834,6 +17893,8 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
         dvs_ts_start = (void (*)(void *, const void *))(base + build->dvs_ts_start_fn);
         dvs_ts_nudge = (void (*)(void *, const void *))(base + build->dvs_ts_nudge_fn);
         dvs_ts_stop = (void (*)(void *, const void *))(base + build->dvs_ts_stop_fn);
+        const uintptr_t *const slip = (const uintptr_t *)(base + build->dvs_slip_vtable);
+        if (build->dvs_slip_vtable && !strcmp(((const char *const *)slip[-1])[1], "16SlipModeModifier")) dvs_slip_class = (uintptr_t)slip;
     }
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)stock, __ATOMIC_RELEASE);
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);

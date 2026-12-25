@@ -256,6 +256,24 @@ static void rt_dvs_deck(unsigned d, int frames, int channels) { /* its Stems, an
     }
 }
 static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
+/* And its second position for SLIP and loop rolls (dvs_slip.h): told the record's speed in every block, and the rest once. */
+static _Alignas(16) unsigned char rt_slip_part[4][512];
+static const void *rt_slip_table[24];
+static unsigned rt_slip_speeds, rt_slip_others;
+static void rt_slip_speed(void *sl, const void *e) { (void)sl; if (((const double *)e)[DVS_EV_RATIO] > 0.5) rt_slip_speeds++; }
+static void rt_slip_plays(void *sl, const void *e) { ((unsigned char *)sl)[DVS_SL_PLAYS] = *(const unsigned char *)e; rt_slip_others++; }
+static void rt_slip_scratch(void *sl, const void *e) { ((unsigned char *)sl)[DVS_SL_SCRATCH] = *(const unsigned char *)e; rt_slip_others++; }
+static void rt_slip_switch(void *sl, const void *e) { (void)sl; (void)e; rt_slip_others++; }
+static void rt_slip_init(void) {
+    rt_slip_table[SLIP_SPEED] = (const void *)(uintptr_t)rt_slip_speed; rt_slip_table[SLIP_PLAYS] = (const void *)(uintptr_t)rt_slip_plays;
+    rt_slip_table[SLIP_SCRATCH] = (const void *)(uintptr_t)rt_slip_scratch; rt_slip_table[SLIP_SWITCH] = (const void *)(uintptr_t)rt_slip_switch;
+    dvs_slip_class = (uintptr_t)rt_slip_table;
+    for (unsigned d = 0; d < 4; d++) {
+        *(const void **)(void *)rt_slip_part[d] = rt_slip_table;
+        *(double *)(void *)(rt_slip_part[d] + DVS_SL_BPM) = *(double *)(void *)(rt_slip_part[d] + DVS_SL_NUDGE) = 1.0;
+        *(void **)(void *)(rt_player[d] + DVS_IN_SLIP) = rt_slip_part[d];
+    }
+}
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
         *(unsigned char **)(void *)(rt_control[d] + DVS_SC_OWNER) = rt_owner[d];
@@ -814,6 +832,7 @@ static void *rt_contended_controls(void *unused) {
 int main(int argc, char **argv) {
     rt_keylock_init();
     rt_dvs_init();
+    rt_slip_init();
     rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
@@ -1162,6 +1181,8 @@ int main(int argc, char **argv) {
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
     if (!trip) assert(rt_keys_held >= 4u * SIZES && rt_keys_held <= 4u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
+    fprintf(stderr, "rt-callback second positions: told the speed %u times, anything else %u times\n", rt_slip_speeds, rt_slip_others);
+    if (!trip) assert(rt_slip_speeds > 100000 / 64 && rt_slip_others >= 4 && rt_slip_others < 2 * rt_slip_speeds); /* the four decks' second positions go with their records, two of which come and go */
     if (!trip) assert(rt_dvs_read > 100000 && rt_dvs_not < rt_dvs_read / 50); /* the clean reading is what they get */
     if (!trip) { /* what that reading costs by itself: four decks on records with Key Lock, a block of 225 frames, the best of a few hundred */
         enum { FRAMES = 225 };
