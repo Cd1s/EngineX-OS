@@ -430,7 +430,9 @@ def ensure_base_artifacts(
         print(f"==> Building UI packs (--dev) ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
         shutil.rmtree(packs_dir, ignore_errors=True)
         packs_dir.mkdir(parents=True, exist_ok=True)
-        sh(f'python3 "{src_dir}/tools/ui-mod/build_packs.py" --dev --qrc "{QRC_DIR}" --out "{packs_dir}" > "{WORK}/packs.log"')
+        past = LAB / "page-history.tar.xz"  # the screens of the released versions, for Mods made for one of them
+        history = f'--history "{past}"' if past.is_file() and "--history" in (src_dir / "tools/ui-mod/build_packs.py").read_text() else ""
+        sh(f'python3 "{src_dir}/tools/ui-mod/build_packs.py" {history} --dev --qrc "{QRC_DIR}" --out "{packs_dir}" > "{WORK}/packs.log"')
         for em in packs_dir.glob("*/Skins/Embedded/EmbeddedMain.qml"):
             txt = em.read_text()
             if "function rtTr(" not in txt:
