@@ -7187,6 +7187,33 @@ class UiModBuildTest(unittest.TestCase):
         self.assertIn("!PlanckGUI.views.getOutputEQ()", expr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
+    def test_stems_quality_stands_on_the_screen_where_it_counts_513(self):
+        # A DJ with a computer that makes the better Stems looked for the choice on the deck; it was in the Web Console only.
+        src = BUILD_PACKS.read_text(encoding="utf-8")
+        row = re.search(r"readonly property bool scStemsQualityRow: (.*\n.*)\n", src).group(1)
+        script = """
+const assert = require('node:assert/strict');
+const row = (scStemsTarget, scStemsQuality, scLanStemsInfo, scIsAZ04) => %s;
+const mac = {online: true, quality: ['standard', 'high']}, old = {online: true};
+for (const target of ['auto', 'lan', 'server']) for (const az04 of [false, true]) {
+    assert.equal(row(target, 'standard', mac, az04), true, target);
+    assert.equal(row(target, 'standard', old, az04), false, 'a computer that knows Standard only');
+    assert.equal(row(target, 'standard', null, az04), false, 'no computer');
+    assert.equal(row(target, 'high', null, az04), true, 'chosen, and the computer is off now: the way back stays');
+}
+assert.equal(row('official', 'standard', mac, false), true, 'Official goes to the computer on the 32-bit models');
+assert.equal(row('official', 'high', mac, true), false, 'and to Engine itself on the 64-bit ones');
+assert.equal(row('local', 'high', mac, false), false, 'the unit has one quality');
+""" % row
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for entries in (bp.SERVICES_ENTRIES, "".join(new for _, new in bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/LibraryTabContent.qml"])):
+            self.assertRegex(entries, r'(?s)text: "Stems Processing".{0,600}?text: "Stems Quality"\n\t*visible: root\.scStemsQualityRow\n')
+        for wired in ('scStemsQuality = v.stemsQuality === "high" ? "high" : "standard"', 'else if (key === "stemsQuality") scStemsQuality = ',
+                      'else if (key === "stems_quality") root.scStemsQuality = ', 'root.scStemsQuality = "standard"\n'):
+            self.assertIn(wired, src)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the rule")
     def test_two_output_equalizers_never_run_in_a_row_511(self):
         # The Web Console offered ours on the PRIME 4 G2 and SYSTEM ONE, whose own Output EQ the unit's screen shows in its place: both could
         # run, and nothing on the screen said so or switched ours off.

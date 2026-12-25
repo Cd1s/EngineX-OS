@@ -1855,6 +1855,11 @@ SERVICES_MAIN = """
 	property string scNeteaseMode: "official"
 	property string scSpotifySource: "auto"
 	property string scStemsTarget: "official"
+	property string scStemsQuality: "standard"
+	// #513: High stands on the screen while there is a computer that can make it, and as long as it is chosen.
+	// Not where the unit itself makes them: On Deck, or the official ones of the PRIME 4 G2 and SYSTEM ONE.
+	readonly property bool scStemsQualityRow: scStemsTarget !== "local" && !(scIsAZ04 && scStemsTarget === "official") &&
+		(scStemsQuality === "high" || !!scLanStemsInfo && (scLanStemsInfo.quality || []).indexOf("high") >= 0)
 	property string scPerformanceMode: "standard" // standard | club | minimal | ultra
 	readonly property bool scMinimalVisuals: scPerformanceMode === "minimal" || scPerformanceMode === "ultra"
 	readonly property bool scPerfBlocksOptional: scPerformanceMode !== "standard"
@@ -8533,6 +8538,7 @@ SERVICES_MAIN = """
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
 			else if (key === "spotifySource" && val) scSpotifySource = val
 			else if (key === "stemsTarget" && val) scStemsTarget = val
+			else if (key === "stemsQuality") scStemsQuality = val === "high" ? "high" : "standard"
 			else if ((key === "performanceMode" || key === "performance_mode") && ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0) scPerformanceMode = val
 			else if (key === "broadcast") scBroadcastOn = on
 			else if (key === "soundSwitchQuickAccess") scSoundSwitchQuickAccess = on
@@ -9131,6 +9137,7 @@ SERVICES_MAIN = """
 		scNeteaseMode = v.neteaseMode || "official"
 		scSpotifySource = v.spotifySource || "auto"
 		scStemsTarget = v.stemsTarget || "official"
+		scStemsQuality = v.stemsQuality === "high" ? "high" : "standard"
 		if (v.performanceMode !== undefined) scPerformanceMode = ["standard", "club", "minimal", "ultra"].indexOf(String(v.performanceMode)) >= 0 ? String(v.performanceMode) : "standard"
 		scUpdateRepo = v.githubRepo || scUpdateRepo
 		if (v.accessCode) scAccessCode = v.accessCode
@@ -9423,6 +9430,7 @@ SERVICES_MAIN = """
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
 		root.scStemsTarget = "official"
+		root.scStemsQuality = "standard"
 		root.scPerformanceMode = "standard"
 		root.scPhonoA = "line"
 		root.scPhonoB = "line"
@@ -9478,6 +9486,7 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
 			else if (key === "stems_target") root.scStemsTarget = ["official", "auto", "lan", "server", "local"].indexOf(val) >= 0 ? val : "official"
+			else if (key === "stems_quality") root.scStemsQuality = val === "high" ? "high" : "standard"
 			else if (key === "performance_mode") root.scPerformanceMode = ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0 ? val : "standard"
 			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
@@ -12914,6 +12923,16 @@ ListEntry {
 """
 
 # Profile -> Library, under "Show Stems List". The Stems Processing setting of Settings -> Services: same name, same choices, same property.
+STEMS_QUALITY_ENTRY = """
+		EntryBase.ListEntry {
+			text: "Stems Quality"
+			visible: root.scStemsQualityRow
+			readonly property var ids: ["standard", "high"]
+			values: ["Standard", "High"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scStemsQuality))]
+			onSelected: function(index) { root.scCall("stemsQuality=" + ids[index]) }
+		},"""
+
 STEMS_ANALYSIS_ENTRY = """
 		EntryBase.ListEntry {
 			text: "Stems Processing"
@@ -12955,8 +12974,7 @@ QUALITY_ENTRY = """
 			values: ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
 			onSelected: function(index) { root.scCall("stemsTarget=" + ids[index]) }
-		},
-"""
+		},""" + STEMS_QUALITY_ENTRY + "\n"
 
 def switch_entry(text, flag, key, extra="", call="scCall"):
     """An On/Off setting as Engine's own switch row (Entries/Base/SwitchEntry.qml), the
@@ -19758,7 +19776,7 @@ def edits(dev: bool):
     # the finer options stay in the Web Console.
     out[prefs + "LibraryTabContent.qml"].append((
         "StemsList {},",
-        STEMS_ANALYSIS_ENTRY.lstrip() + "\n\t\tStemsList {}," + """
+        STEMS_ANALYSIS_ENTRY.lstrip() + STEMS_QUALITY_ENTRY + "\n\t\tStemsList {}," + """
 \t\tText {
 \t\t\tvisible: !(""" + az04_official_stems + """)
 \t\t\tLayout.fillWidth: true
