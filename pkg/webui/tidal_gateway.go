@@ -233,7 +233,9 @@ type tidalGateway struct {
 	webdavGridFix int
 
 	rbxBrowse rbxPrefetchQueue
-	rbxShown  rbxShownList // of the rekordbox list shown last, for the sort menu and its column (#579)
+	rbxShown  rbxShownList     // of the rekordbox list shown last, for the sort menu and its column (#579)
+	rbxIndex  rbxComputerIndex // the computer's collection, for the search (#580)
+	rbxFound  rbxSearchKept    // the last search's answer
 	// rbxNav is where the rekordbox browse is, one folder level at a time (#434).
 	rbxNav rbxNavState
 
@@ -3226,6 +3228,11 @@ func (g *tidalGateway) search(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("query required"))
 		return
 	}
+	// #580: a linked player's and a computer's libraries, searched here: every page of what was found.
+	if g.s.scope() == rekordboxScope && !g.s.omniSource() {
+		g.rbxSearch(w, r, query)
+		return
+	}
 	// Providers return one page, but Engine asks for six per keystroke. Answering
 	// the rest locally keeps fast typing from tripping NetEase's rate limit, which
 	// would empty the results of the query that counts.
@@ -3330,6 +3337,10 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		return []any{}, []any{} // NAS switched off (or the slot changed) during the search: nothing of it
 	}
 	trackItems, listItems = []any{}, []any{}
+	if scope == rekordboxScope { // with OmniSource on, beside the drives (#580)
+		hits, _ := g.rbxSearchHits(ctx, query, "default", "asc")
+		trackItems = g.rbxSearchPage("default", hits[:min(len(hits), 50)], hits, true)
+	}
 	for i, v := range sources {
 		g.s.cfg.BPM.Enrich(ctx, tracks[i])
 		for _, t := range tracks[i] {

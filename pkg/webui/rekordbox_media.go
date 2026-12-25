@@ -38,6 +38,8 @@ type rbxMediaLib struct {
 	stamp  string
 	lib    *rekordbox.Library
 	tracks map[uint32]*rekordbox.Track
+	seen   time.Time   // when the player was last asked whether the export is still this one
+	search *rbxCatalog // what a search looks at, made once for this export (#580)
 }
 
 func rbxMediaKey(ip string, slot byte) string { return ip + "/" + strconv.Itoa(int(slot)) }
@@ -170,17 +172,18 @@ func openMedia(ctx context.Context, ip net.IP, slot byte) (*mediaLink, error) {
 			if err != nil {
 				return nil, err
 			}
-			lib = rbxMediaLib{stamp: stamp, lib: parsed, tracks: map[uint32]*rekordbox.Track{}}
+			lib = rbxMediaLib{stamp: stamp, lib: parsed, tracks: map[uint32]*rekordbox.Track{}, search: &rbxCatalog{}}
 			for i := range parsed.Tracks {
 				lib.tracks[parsed.Tracks[i].ID] = &parsed.Tracks[i]
 			}
-			rbxMediaLibs.Lock()
-			if len(rbxMediaLibs.m) >= 8 {
-				clear(rbxMediaLibs.m)
-			}
-			rbxMediaLibs.m[key] = lib
-			rbxMediaLibs.Unlock()
 		}
+		lib.seen = time.Now()
+		rbxMediaLibs.Lock()
+		if len(rbxMediaLibs.m) >= 8 && rbxMediaLibs.m[key].lib == nil {
+			clear(rbxMediaLibs.m)
+		}
+		rbxMediaLibs.m[key] = lib
+		rbxMediaLibs.Unlock()
 		return &mediaLink{ctx: ctx, nfs: c, export: export, rbxMediaLib: lib}, nil
 	}
 	return nil, errors.New("prolink: no rekordbox export on the player's medium")
@@ -190,7 +193,7 @@ func (l *mediaLink) Close() {}
 
 func (l *mediaLink) row(t *rekordbox.Track) prolink.RekordboxTrack {
 	return prolink.RekordboxTrack{ID: t.ID, Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: t.Key, DurationMS: int64(t.Duration * 1000), Rating: t.Rating,
-		Genre: t.Genre, Comment: t.Comment, Year: t.Year, Added: t.DateAdded}
+		Genre: t.Genre, Comment: t.Comment, Year: t.Year, Added: t.DateAdded, Album: t.Album, Label: t.Label}
 }
 
 func (l *mediaLink) Tracks() ([]prolink.RekordboxTrack, error) {
