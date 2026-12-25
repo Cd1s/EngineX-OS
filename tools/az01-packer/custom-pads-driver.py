@@ -230,7 +230,10 @@ def screen():
     count = js("find(o => o.objectName === 'Deck_Custom_Tile_Label' && shown(o)).length")
     tiles = js("find(o => o.objectName === 'Deck_Custom_Tile_Label' && shown(o)).map(o => o.text)")
     want = ["Cue 1", "Roll 1/2", "Loop 4", "Vocal only", "Jump \u2212 4", "Cue 5", "Drums FX", ""][:count]
-    check(count in (4, 8) and tiles == want, "the tiles on the screen say each pad's job", tiles)
+    if js("Config.ui.hasPadsUI"):
+        check(count in (4, 8) and tiles == want, "the tiles on the screen say each pad's job", tiles)
+    else:  # SYSTEM ONE: the official screen never shows the pads
+        check(count == 0, "this model's screen has no pads, and gets none", tiles)
     js("shot('custom')")
     until(lambda: js("shots.length"), bool, 20)
     time.sleep(2)
