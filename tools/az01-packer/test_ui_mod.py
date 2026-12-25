@@ -23080,22 +23080,22 @@ function make(i) {
     };
 }
 let row = [0, 1, 2, 3, 4, 5, 6, 7].map(make);
-const settle = () => { row.forEach(f => f()); const was = flashed; flashed = []; return was.sort() };
-const plain = i => { models[i].flash = true; const seen = settle(); models[i].flash = false; settle(); return seen };
-const fx = (part, deck = 1) => { globalConfig.scStemsFxTap('/Engine/Deck' + deck + '/', part); models[part - 1].flash = true; const seen = settle();
-    resting.forEach(pad => { pad.scFxTapped = false }); resting = []; seen.push(...settle().map(i => 'late ' + i)); models[part - 1].flash = false; settle(); return seen };
-assert.deepEqual(settle(), []);
+const calm = () => { row.forEach(f => f()); const was = flashed; flashed = []; return was.sort() };
+const plain = i => { models[i].flash = true; const seen = calm(); models[i].flash = false; calm(); return seen };
+const fx = (part, deck = 1) => { globalConfig.scStemsFxTap('/Engine/Deck' + deck + '/', part); models[part - 1].flash = true; const seen = calm();
+    resting.forEach(pad => { pad.scFxTapped = false }); resting = []; seen.push(...calm().map(i => 'late ' + i)); models[part - 1].flash = false; calm(); return seen };
+assert.deepEqual(calm(), []);
 assert.deepEqual([plain(0), plain(3)], [[0], [3]], 'the plain pads');
 assert.deepEqual([fx(1), fx(1), fx(1), fx(4)], [[4], [4], [4], [7]], 'the FX pads, also while the pad is held');
 assert.deepEqual([plain(0), fx(2), plain(1)], [[0], [5], [1]]);
-globalConfig.scStemsFxTap('/Engine/Deck3/', 3); assert.deepEqual(settle(), [], 'a deck that is not shown');
-pads.deckIndex = 3; assert.deepEqual(settle(), [], 'and that comes to be shown');
+globalConfig.scStemsFxTap('/Engine/Deck3/', 3); assert.deepEqual(calm(), [], 'a deck that is not shown');
+pads.deckIndex = 3; assert.deepEqual(calm(), [], 'and that comes to be shown');
 assert.deepEqual([fx(3, 3), plain(2)], [[6], [2]]);
-padsLayout.padViewMode = 'CUES'; assert.deepEqual(settle(), []); assert.deepEqual([plain(0), plain(6)], [[0], [6]], 'another pad mode: every tile has a model of its own');
-padsLayout.padViewMode = 'STEMS'; assert.deepEqual(settle(), []);
-root.scStemsFxOn = false; settle(); assert.deepEqual([plain(0), plain(5)], [[0], [5]], 'switched off');
+padsLayout.padViewMode = 'CUES'; assert.deepEqual(calm(), []); assert.deepEqual([plain(0), plain(6)], [[0], [6]], 'another pad mode: every tile has a model of its own');
+padsLayout.padViewMode = 'STEMS'; assert.deepEqual(calm(), []);
+root.scStemsFxOn = false; calm(); assert.deepEqual([plain(0), plain(5)], [[0], [5]], 'switched off');
 // Four tiles are both pads: they flash as they always did.
-root.scStemsFxOn = true; pads.padViewDeckModeSelect.padViews = Array(4).fill(0); row = [0, 1, 2, 3].map(make); settle();
+root.scStemsFxOn = true; pads.padViewDeckModeSelect.padViews = Array(4).fill(0); row = [0, 1, 2, 3].map(make); calm();
 assert.deepEqual([plain(1), fx(2, 3)], [[1], [1]]);
 console.log('ok');
 """, GLOBAL=self.global_parts(), T={"tap": self.function(self.main, "scStemsFxTap"), "row": self.binding(delegate, "scFxTap"), "flash": self.binding(tile, "scFlash"),
