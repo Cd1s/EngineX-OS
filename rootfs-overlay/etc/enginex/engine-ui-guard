@@ -459,8 +459,10 @@ cm_say() { echo "engine-ui-guard: Computer Mode at the start: $*" >&2; }
 cm_sync() { sync "$cm_dir" 2>/dev/null || sync 2>/dev/null || :; }
 cm_board_read() { cm_board=$(tr -d '\000\r\n ' < "${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}" 2>/dev/null | tr '[:lower:]' '[:upper:]'); }
 cm_start() { # 0: this start goes into Computer Mode
-    cm_want=
-    IFS= read -r cm_want 2>/dev/null < "$cm_set" || :
+    [ -s "$cm_set" ] || return 1
+    cm_want='' cm_more=''
+    { IFS= read -r cm_want; IFS= read -r cm_more; } 2>/dev/null < "$cm_set" || :
+    [ -z "$cm_more" ] || cm_want='' # one word and nothing else: a damaged file is no wish
     case $cm_want in
     next) # taken back before anything else happens
         rm -f "$cm_set" 2>/dev/null || :

@@ -243,7 +243,11 @@ rm -f "$U/safe-mode" "$U/mods-quarantined"
 for b in JP24 RMZ2; do echo always > "$set_file"; board $b; boot; start; want "$b ignores it" in_engine; over; done
 board NH10; mv "$B/planck-remote-screen" "$W/away"; boot; start; want 'without the program' in_engine; over; mv "$W/away" "$B/planck-remote-screen"
 echo sometimes > "$set_file"; boot; start; want 'an unknown word' in_engine; over
-echo 'PASS safe mode, models without it, unknown words'
+for damage in 'always\nand more' 'button\n\0\0\0\001' 'next\nnext' 'alwaysalways' '' '\0\0\0\0\0\0\0' '\n'; do
+    printf "$damage" > "$set_file"; boot; start; want "a damaged file ($damage)" in_engine; over
+done
+printf always > "$set_file"; rm -f "$try"; boot; start; want 'the word without an end of line' in_computer_mode; over; rm -f "$W/reason" "$try"
+echo 'PASS safe mode, models without it, unknown words, damaged files'
 
 # drives: all off first, through the drive service; the unit's own memory stays; one that does not let go means no Computer Mode
 echo always > "$set_file"; boot
