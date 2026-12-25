@@ -4,7 +4,8 @@
 
 There the official software goes where the platter goes, always. A deck with DVS has two that want to move it: the record must win, evenly, whatever the platter
 does and whoever pressed PLAY; and when the needle is up the platter has its deck again. Both decks, each with its own record; the bench's motors start and stop
-as Engine tells the front panel (dvs_ask.py).
+as Engine tells the front panel (dvs_ask.py). SYNC there is the motor's speed, so it does nothing in a bench without platters: two decks that play by them, and SYNC
+on the second one.
 """
 import threading
 import time
@@ -35,6 +36,22 @@ def way(ask, seconds):
     return out
 
 
+def sync(ask, deck, motor):
+    """120 and 128 beats a minute, both decks by their platters: SYNC slows the second motor, and the beats fall together."""
+    beat = "(function () { return [1, 2].map(d => ms(d, 'TrackPosition') / 60000 * [120, 128][d - 1] % 1) })()"
+    apart = lambda: (lambda b: abs((b[1] - b[0] + 0.5) % 1 - 0.5))(ask.js(beat))
+    for d in (1, 2):
+        ask.seek(d, 60); deck(d, "Play", True); time.sleep(0.4)
+    time.sleep(1.5)
+    ask.js('press("/Engine/Deck2/Sync")'); time.sleep(4.0)
+    off = float(np.median([apart() for _ in range(9)]))
+    ask.check(abs(motor()[1] - 120 / 128) < 0.011 and abs(ask.rate(2) - 120 / 128) < 0.015 and off < 0.04, "SYNC on deck 2: its motor goes %.2f times as fast, deck 1's %.2f, and the beats are %.3f of a beat apart" % (motor()[1], motor()[0], off))
+    ask.js('press("/Engine/Deck2/UnSync"); tr("/Engine/Deck2/Speed").value = 0.5')
+    for d in (1, 2):
+        deck(d, "Play", False)
+    time.sleep(1.5)
+
+
 def run(ask):
     ask.song(1, 120, 400); ask.song(2, 128, 400)
     deck = lambda d, what, on: ask.js('tr("/Engine/Deck%d/%s").state = %s' % (d, what, "true" if on else "false"))
@@ -47,6 +64,7 @@ def run(ask):
         ask.platter(d, -0.5); time.sleep(0.6)
         ask.check(abs(ask.rate(d) + 0.5) < 0.02, "    a hand turns it back at half speed, the deck as well")
         ask.platter(d, None); deck(d, "Play", False); time.sleep(1.0)
+    sync(ask, deck, motor)
     ask.settings(dvs_deck1="serato", dvs_deck2="traktor")
     ask.record("serato_2a", [(60.0, steady(1.0, 170))]); ask.record("traktor_b", [(60.0, steady(0.9, 170))], SECOND)
     ask.start(); ask.at(4.0)
