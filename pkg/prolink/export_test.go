@@ -1820,6 +1820,14 @@ func TestNFSServerStopsServingAVolumeBeingEjected(t *testing.T) {
 	if _, _, err := c.Fetch(t.Context(), "/C/", "/Music/two.flac", 1<<26); err == nil {
 		t.Fatal("export still serves a stick Engine is ejecting")
 	}
+	// Engine gave up half a minute ago ("Failed to eject"), the stick is still in: the linked players have it again.
+	ago := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(EjectingMark(root), ago, ago); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Fetch(t.Context(), "/C/", "/Music/two.flac", 1<<26); err != nil {
+		t.Fatalf("after an Eject that failed: %v", err)
+	}
 }
 
 func TestExportIdleWithoutPeersAndWakesOnPeerArrival(t *testing.T) {

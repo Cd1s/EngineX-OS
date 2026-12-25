@@ -451,8 +451,8 @@ func (s *NFSServer) readDir(rel string) ([]os.DirEntry, error) {
 	return f.ReadDir(-1)
 }
 
-// EjectingDir holds the edisksd hook's mark of an Eject of a mounted volume, kept from
-// the first attempt until the volume is mounted again (tests move it).
+// EjectingDir holds the edisksd hook's mark of an Eject of a mounted volume, made anew with each attempt and kept
+// until the volume is mounted again (tests move it). Who reads asks EjectingNow; who writes to the drive goes by the mark itself.
 var EjectingDir = "/run"
 
 // EjectingMark is that mark for a mount path: FNV-1a 64 of the path, as the hook names it.
@@ -481,7 +481,7 @@ func EjectingNow(root string) bool {
 // (the stick was replaced or remounted elsewhere) or while Engine ejects it, so a
 // peer's reads cannot keep it busy. The caller closes it.
 func (s *NFSServer) openRoot() (*os.Root, error) {
-	if _, err := os.Lstat(EjectingMark(s.Root)); err == nil {
+	if EjectingNow(s.Root) { // not after an Eject that failed: the linked players would have lost the drive until it is put in again
 		return nil, errors.New("prolink: export root is being ejected")
 	}
 	fs, err := os.OpenRoot(s.Root)

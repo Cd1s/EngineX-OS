@@ -252,10 +252,9 @@ func cleanEnginePath(p string) (string, error) {
 	return compat.CleanRelative(p)
 }
 
-func isVolumeEjecting(mount string) bool {
-	_, err := os.Lstat(prolink.EjectingMark(mount))
-	return err == nil
-}
+// isVolumeEjecting: an Eject goes on in this moment. After one that failed the DJ plays on from the drive, and the songs loaded then
+// have to come with their cues and grid as before.
+func isVolumeEjecting(mount string) bool { return prolink.EjectingNow(mount) }
 
 func fdMntID(fd int) (uint64, bool) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
