@@ -498,6 +498,7 @@ type cdjFetch struct {
 	size   int64
 
 	mu    sync.Mutex
+	path  string // of file
 	file  *os.File
 	total int64
 	users int
@@ -696,8 +697,14 @@ func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 // is not read along; a player gets it when it is whole.
 func (c *cdjStreams) comes(f *cdjFetch, path string, size int64) {
 	f.mu.Lock()
+	if f.over { // it was let go of, and the download goes on for one of our decks
+		f.mu.Unlock()
+		return
+	}
+	c.wg.Add(1) // fetchSong is there until over
+	defer c.wg.Done()
 	known := f.file != nil
-	if known && size != f.total { // it begins anew, and is another one
+	if known && (size != f.total || path != f.path) { // it begins anew, and is another one
 		f.err = errNotAudio
 	}
 	f.mu.Unlock()
@@ -741,7 +748,7 @@ func (c *cdjStreams) comes(f *cdjFetch, path string, size int64) {
 			f.err = errNotAudio
 			file.Close()
 		default:
-			f.file, f.total, f.users = file, size, f.users+1
+			f.path, f.file, f.total, f.users = path, file, size, f.users+1
 		}
 		f.mu.Unlock()
 		f.once.Do(func() { close(f.begun) })

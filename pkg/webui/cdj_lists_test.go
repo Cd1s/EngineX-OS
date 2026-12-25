@@ -381,7 +381,7 @@ func TestASongThatDoesNotComeCannotBeLoaded(t *testing.T) {
 
 func (l *slowServer) sends(t *testing.T, n int32, why string) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); l.now.Load() != n; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(5 * time.Second); l.now.Load() != n; time.Sleep(5 * time.Millisecond) { // half of the time that a song takes
 		if time.Now().After(end) {
 			t.Fatalf("%s: %d songs are coming in, not %d", why, l.now.Load(), n)
 		}
@@ -598,6 +598,80 @@ func TestALetGoSongStillComesForOurDeck(t *testing.T) {
 	if n := line.asked.Load(); n != 3 {
 		t.Fatalf("%d requests: the shared song goes on, the other begins anew", n)
 	}
+}
+
+// One of our decks and a CDJ load the same song, whoever is first: it comes in once, and the CDJ reads it along.
+func TestOurDeckAndACDJLoadTheSameSong(t *testing.T) {
+	song := clickWAV(120, 24) // 2.1 MB
+	line := newSlowServer(t, 500_000, map[string][]byte{"deck.wav": song, "cdj.wav": song})
+	c := newCDJOnLink(t, 27, line, "deck.wav", "cdj.wav")
+	c.s.cdjStreams.noAhead = true
+	call := c.browse()
+	songs := c.open(call)
+	for i, first := range []string{"deck", "cdj"} {
+		deck := make(chan error, 1)
+		load := func() {
+			path, err := c.s.jobs.FetchNoImport(context.Background(), providers.Track{ID: "/music/" + first + ".wav", Title: first, Artist: "Mara", Provider: "webdav"})
+			if b, rerr := os.ReadFile(path); err == nil && (rerr != nil || len(b) < len(song)) {
+				err = fmt.Errorf("%d bytes, %v", len(b), rerr)
+			}
+			deck <- err
+		}
+		if first == "deck" {
+			go load()
+			line.sends(t, 1, "our deck's song")
+			time.Sleep(300 * time.Millisecond)
+		}
+		start := time.Now()
+		path, size := c.load(call, songs[first])
+		if path == "" || int(size) != len(song) || time.Since(start) > 2*time.Second {
+			t.Fatalf("%s first: the CDJ gets %q, %d bytes, after %v", first, path, size, time.Since(start))
+		}
+		if first == "cdj" {
+			go load()
+		}
+		var at atomic.Int64
+		got := &firstByte{at: &at}
+		if _, err := c.nfs.FetchTo(context.Background(), "/B/", path, got, 1<<30); err != nil || !bytes.Equal(got.Bytes(), song) {
+			t.Fatalf("%s first: %d bytes, %v", first, got.Len(), err)
+		}
+		if sound, whole := time.Unix(0, at.Load()).Sub(start), time.Since(start); sound > whole/2 {
+			t.Fatalf("%s first: first sound after %v, all of it after %v: it was not read along", first, sound, whole)
+		}
+		endsWithin(t, 20*time.Second, "our deck's song", func() {
+			if err := <-deck; err != nil {
+				t.Errorf("%s first: our deck: %v", first, err)
+			}
+		})
+		if n := line.asked.Load(); int(n) != i+1 {
+			t.Fatalf("%s first: the song was asked for %d times", first, int(n)-i)
+		}
+	}
+}
+
+// A deck of ours that asks in the moment when the CDJ's download is being ended waits for that and begins its own.
+func TestOurDeckAsksWhileTheCDJLetsGo(t *testing.T) {
+	line := newSlowServer(t, 0, map[string][]byte{"one.wav": clickWAV(120, 1)})
+	j := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir(), AllowLossy: true, Media: line.line()}})
+	defer endsWithin(t, 30*time.Second, "the downloads", j.Close)
+	server := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: line.URL + "/music", Enabled: true}, line.line())
+	j.selfHosted = func() *providers.SelfHostedProvider { return server }
+	tr := providers.Track{ID: "/music/one.wav", Title: "one", Artist: "Mara", Provider: "webdav"}
+	ending := &downloadFlight{done: make(chan struct{}), dropped: true, err: context.Canceled}
+	j.fetches[trackKey(tr)] = ending
+	j.pause = func(at string) {
+		if at == "wait" {
+			j.mu.Lock()
+			delete(j.fetches, trackKey(tr))
+			j.mu.Unlock()
+			close(ending.done)
+		}
+	}
+	endsWithin(t, 20*time.Second, "the deck's song", func() {
+		if path, err := j.FetchNoImport(context.Background(), tr); err != nil || path == "" {
+			t.Errorf("%q %v", path, err)
+		}
+	})
 }
 
 // Only sources that hand out plain files are fetched from, whatever a list says.

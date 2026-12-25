@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,12 +148,38 @@ type downloadFlight struct {
 	// A download that only players on the link wanted (openFetch) ends when they let go of it. Under Jobs.mu.
 	shared  bool // somebody else waits for it too
 	dropped bool // it was ended that way, and says nothing about the song
+	// The file it is written to and how long it will be, as soon as that is known, and who wants to know. Under Jobs.mu.
+	file string
+	size int64
+	tell []func(path string, size int64)
 }
 
 func (f *downloadFlight) raise() {
 	if f.first != nil {
 		f.once.Do(func() { close(f.first) })
 	}
+}
+
+// comes is what a download says of its file (providers.Incoming), for all players that read it along, whoever began it.
+func (j *Jobs) comes(f *downloadFlight, path string, size int64) {
+	j.mu.Lock()
+	f.file, f.size = path, size
+	tell := slices.Clone(f.tell)
+	j.mu.Unlock()
+	for _, say := range tell {
+		say(path, size)
+	}
+}
+
+type flightKey struct{}
+
+// readAlong lets the download in ctx be read along. Only the sources that hand out plain files (openSource) call it.
+func (j *Jobs) readAlong(ctx context.Context) context.Context {
+	f, _ := ctx.Value(flightKey{}).(*downloadFlight)
+	if f == nil {
+		return ctx
+	}
+	return providers.WithIncoming(ctx, func(path string, size int64) { j.comes(f, path, size) })
 }
 
 type forDeckKey struct{}
@@ -872,6 +899,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
 	var ownerFlight *downloadFlight
+	told := map[*downloadFlight]bool{}
 	for {
 		// Check the cache and claim the download under one lock so a fetch
 		// finishing in between cannot trigger a second download.
@@ -894,7 +922,16 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		} else if ok && !busy.dropped {
 			busy.shared = true
 		}
+		file, size := "", int64(0)
+		if busy != nil && open != nil && !busy.dropped && !told[busy] {
+			told[busy] = true
+			busy.tell = append(busy.tell, open.coming)
+			file, size = busy.file, busy.size
+		}
 		j.mu.Unlock()
+		if file != "" {
+			open.coming(file, size)
+		}
 		if busy != nil && wait.Value(forDeckKey{}) != nil {
 			busy.raise()
 		}
@@ -942,7 +979,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	go func() {
 		defer j.fetchWG.Done()
 		defer stop()
-		path, err := j.fetchOwned(run, key, session, t, guest, gen, skipImport, open)
+		path, err := j.fetchOwned(context.WithValue(run, flightKey{}, ownerFlight), key, session, t, guest, gen, skipImport, open)
 		if path == "" && err == nil {
 			err = errors.New("fetch aborted")
 		}
@@ -984,7 +1021,7 @@ func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.
 	var dl *deemixclient.Download
 	var err error
 	if open != nil {
-		matched, dl, err = j.acquireOpen(providers.WithIncoming(ctx, open.coming), session, t)
+		matched, dl, err = j.acquireOpen(ctx, session, t)
 	} else {
 		matched, dl, err = j.acquire(ctx, session, t, guest, nil)
 	}
@@ -1512,6 +1549,7 @@ func (j *Jobs) tagDownload(t, matched providers.Track, dl *deemixclient.Download
 // (SoundCloud's own MP3/AAC, the smallest file) straight away. Lossless first
 // tries the uploader's original, then falls back to that stream.
 func (j *Jobs) fromSoundCloud(ctx context.Context, t providers.Track) (*deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	name := "soundcloud-" + t.ID
 	lossless := j.p.Deemix.Lossless()
 	cached := j.p.Deemix.Cached(name)
@@ -1649,6 +1687,7 @@ func (j *Jobs) saveBeatportStream(ctx context.Context, b *providers.Beatport, na
 const neteaseMatchToleranceMS = 5000
 
 func (j *Jobs) fromNetease(ctx context.Context, n *providers.Netease, t providers.Track) (providers.Track, *deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	if t.Provider != "netease" {
 		primary := t.Artist
 		if len(t.Artists) > 0 {
@@ -1694,6 +1733,7 @@ func (j *Jobs) selfHostedFor(t providers.Track) *providers.SelfHostedProvider {
 }
 
 func (j *Jobs) fromSelfHosted(ctx context.Context, t providers.Track) (*deemixclient.Download, error) {
+	ctx = j.readAlong(ctx)
 	if j.p.Deemix == nil {
 		return nil, errors.New("nas: download cache unavailable")
 	}
