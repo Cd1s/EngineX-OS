@@ -348,7 +348,7 @@ static void test_ends(void) {
     CHECK(frame(0, NAN, 2, out) == stock_frame(NAN, &readers[0], 2, own), "no place");
 }
 
-/* The unit has too much to do: the short filter, then Engine's curve, and all of it back with the next load. No step is heard. */
+/* The unit has too much to do: the short filter, then Engine's curve, and all of it back with a load after the wait. No step is heard. */
 static double master_at;
 static unsigned master_spin; /* microseconds the block takes on top */
 static uint32_t slow_master(void *host, void *context, int in_channels, const float *const *in, int out_channels, float *const *out, int frames) {
@@ -364,6 +364,60 @@ static uint32_t slow_master(void *host, void *context, int in_channels, const fl
     do clock_gettime(CLOCK_MONOTONIC, &b); while ((b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000 < (long)master_spin);
     return 2;
 }
+/* #506: how long it stays down. Everything in seconds of sound. */
+enum { GUARD_BLOCK = 5102041 }; /* 225 frames at 44.1 kHz */
+struct guard_day { struct song_guard g; unsigned loads, downs, ups; double at; };
+static void guard_runs(struct guard_day *d, double seconds, unsigned percent, int used, double load_every) {
+    double next = d->at + load_every;
+    for (double end = d->at + seconds; d->at < end; d->at += GUARD_BLOCK * 1e-9) {
+        if (load_every > 0 && d->at >= next) d->loads++, next += load_every;
+        const unsigned was = d->g.step;
+        /* the filter is what makes it too much: with Engine's curve the block has room again */
+        const unsigned step = song_guard_block(&d->g, used, (uint64_t)GUARD_BLOCK / 100 * (was ? 60 : percent), GUARD_BLOCK, 0, d->loads);
+        d->downs += step > was;
+        d->ups += step < was;
+    }
+}
+static void test_guard_waits(void) {
+    struct guard_day d = {.loads = 0};
+    /* what the log showed: too much to do, and a load every two seconds or so. Once down, and it stays there for half a minute. */
+    guard_runs(&d, 24, 110, 1, 2.2);
+    CHECK(d.downs == 1 && !d.ups && d.g.step == 1, "to and fro: %u times down, %u up", d.downs, d.ups);
+    guard_runs(&d, 8, 110, 1, 2.2); /* 32 s: it tried again, was too much at once, and now it waits for two minutes */
+    CHECK(d.downs == 2 && d.ups == 1 && d.g.step == 1, "after half a minute: %u down, %u up", d.downs, d.ups);
+    guard_runs(&d, 110, 110, 1, 2.2);
+    CHECK(d.downs == 2 && d.ups == 1, "within the two minutes: %u down, %u up", d.downs, d.ups);
+    guard_runs(&d, 20, 110, 1, 2.2);
+    CHECK(d.downs == 3 && d.ups == 2 && d.g.step == 1, "after them: %u down, %u up", d.downs, d.ups);
+    guard_runs(&d, 3600, 110, 1, 2.2);
+    CHECK(d.downs >= 8 && d.downs <= 9 && d.g.step == 1, "ten minutes each from then on: %u down in an hour", d.downs);
+    /* a load during the wait is not lost, and without one nothing changes within the song */
+    memset(&d, 0, sizeof d);
+    guard_runs(&d, 1, 110, 1, 0);
+    d.loads++;
+    guard_runs(&d, 27, 40, 1, 0);
+    CHECK(d.g.step == 1, "the load brought it back within the wait");
+    guard_runs(&d, 4, 40, 1, 0);
+    CHECK(d.g.step == 0, "the load was forgotten");
+    guard_runs(&d, 1, 110, 1, 0);
+    guard_runs(&d, 3000, 40, 1, 0);
+    CHECK(d.g.step == 1 && d.downs == 2, "it came back within a song");
+    /* well for two minutes: the next wait is a short one again */
+    d.loads++;
+    guard_runs(&d, 125, 40, 1, 0);
+    CHECK(d.g.step == 0 && !d.g.tries, "well for two minutes, and %u tries are remembered", d.g.tries);
+    guard_runs(&d, 1, 110, 1, 0);
+    d.loads++;
+    guard_runs(&d, 31, 40, 1, 0);
+    CHECK(d.g.step == 0, "the wait was not a short one");
+    /* nobody plays that way for ten seconds: from the beginning, without a load */
+    guard_runs(&d, 1, 110, 1, 0);
+    CHECK(d.g.step == 1, "down once more");
+    guard_runs(&d, 9, 110, 0, 0);
+    CHECK(d.g.step == 1, "nine seconds are a pause of the DJ");
+    guard_runs(&d, 2, 110, 0, 0);
+    CHECK(d.g.step == 0 && !d.g.tries, "ten seconds without such a deck: step %u, tries %u", d.g.step, d.g.tries);
+}
 static void test_guard(void) {
     enum { MS = 1000000, BLOCK = 4687500 }; /* 225 frames at 48 kHz */
     struct song_guard g = {0};
@@ -373,8 +427,10 @@ static void test_guard(void) {
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, i % 8 ? 3 * MS : 5 * MS, BLOCK, 0, 0);
     for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 0, 5 * MS, BLOCK, i / 100, 0);
     CHECK(!step, "steps down without a reason: %u", step);
-    for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, BLOCK - MS / 10, BLOCK, 49, 0);
-    CHECK(!step, "a unit that is just in time is in time: %u", step);
+    for (unsigned i = 0; i < 5000; i++) step |= song_guard_block(&g, 1, BLOCK / 100 * 84, BLOCK, 49, 0);
+    CHECK(!step, "a unit that needs four fifths of its time is well: %u", step);
+    for (unsigned i = 0; i < 4; i++) step = song_guard_block(&g, 1, BLOCK / 100 * 86, BLOCK, 49, 0);
+    CHECK(step == 1 && g.why == SONG_GUARD_TIME && g.percent > 80 && g.percent < 90, "it steps down before a block is late (#506): %u, %u %%", step, g.percent);
     g = (struct song_guard){0};
     /* later than they last, block after block: 1 with the fourth, 2 a third of a second later, and no further */
     unsigned first = 0, second = 0;
@@ -410,6 +466,8 @@ static void test_guard(void) {
     song_guard_block(&g, 1, MS, BLOCK, 0, 0);
     for (unsigned i = 0; i < 100; i++) song_guard_block(&g, 0, 5 * MS, BLOCK, i > 50, 0);
     CHECK(!song_guard_block(&g, 1, MS, BLOCK, 1, 0), "a gap long after the last deck that was read this way");
+
+    test_guard_waits();
 
     /* The same in the hook, and what is heard. */
     static float side[2][225];
@@ -447,7 +505,10 @@ static void test_guard(void) {
     ((void *(*)(void *, void *))vtable[11])(&readers[0], NULL);
     master_spin = 0;
     hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
-    CHECK(song_step == 0, "the next load");
+    CHECK(song_step == 2 && song_guard.wait > 20000000000u, "the next load brought it back at once: step %u, %.1f s to go", song_step, (double)song_guard.wait * 1e-9);
+    song_guard.wait = 0;
+    hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
+    CHECK(song_step == 0, "the next load, when the wait is over");
     song_sound_poll();
     alsa_xrun_count++;
     hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
@@ -456,6 +517,31 @@ static void test_guard(void) {
     forget_all();
     hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
     song_sound_poll();
+
+    /* #506: a PRIME 4, whose sound card's rate the hook did not know: it said 96 kHz, and the unit runs at 44.1. Six tenths of a block's time are well.
+     * Long blocks, a tenth of a second each: what else this computer has to do in between does not make one late. */
+    enum { LONG = 4410 };
+    static float longer[2][LONG];
+    float *to[2] = {longer[0], longer[1]};
+    forget_all();
+    memset(&song_guard, 0, sizeof song_guard);
+    song_guard.gaps = alsa_xrun_count;
+    song_guard.loads = song_loads;
+    song_step = 0;
+    master_rate = 96000;
+    master_spin = 60000;
+    master_at = 20000.3;
+    for (unsigned i = 0; i < 8; i++) {
+        bt_render = 44100; /* as it is measured on a unit; here the blocks come one after the other */
+        bt_m_ns = bt_last_ns = 0;
+        bt_unknown = 0;
+        hook_master_output(NULL, NULL, 0, NULL, 2, to, LONG);
+    }
+    CHECK(!song_step && song_guard.near, "a block with time to spare was late, %u %%", song_guard.percent);
+    bt_render = 0;
+    bt_m_ns = bt_last_ns = 0;
+    master_rate = 48000;
+    master_spin = 0;
 }
 
 /* ---- the real programs ---- */

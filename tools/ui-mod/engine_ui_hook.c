@@ -6935,7 +6935,9 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     }
     if (out && out_channels > 0 && frames > 0) {
         clock_gettime(CLOCK_MONOTONIC, &done);
-        song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, rate);
+        // How long a block lasts is measured (#506): the inner sound card of a PRIME 4 and 4+ is a USB one, whose rate the hook did not know. It took 96 kHz
+        // for 44.1 kHz there, and a block that needed half its time was late for the guard.
+        song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, render ? render : rate);
     }
     return rc;
 }
