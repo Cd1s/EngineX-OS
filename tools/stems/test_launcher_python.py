@@ -1,7 +1,9 @@
 """The starter and the computer's Python: the newest one is often newer than some package of the model. The real run-home-worker.sh with stand-ins:
 nothing is installed or downloaded."""
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,13 +65,15 @@ class LauncherPython(unittest.TestCase):
                 (self.home / 'bin' / ('python' + v)).write_text(PYTHON)
                 (self.home / 'bin' / ('python' + v)).chmod(0o755)
             (self.home / 'bin' / 'python3').symlink_to('python' + start)
-        import json
+            # Only the programs the starter needs: this machine's own Pythons would be tried as well, and would install the real model.
+            for tool in ('sh', 'cat', 'cut', 'dirname', 'mkdir', 'mv', 'rm', 'sed', 'tr', 'uname'):
+                (self.home / 'bin' / tool).symlink_to(shutil.which(tool, path='/bin:/usr/bin'))
         state = self.home / 'state'
         state.write_text('')
-        env = dict(PATH='%s:/usr/bin:/bin' % (self.home / 'bin'), HOME=str(self.home), ENGINEX_STEMS_HOME=str(self.home / 'home'), ENGINEX_STEMS_ENGINE='torch', SSL_CERT_FILE='/x',
+        env = dict(PATH=str(self.home / 'bin'), HOME=str(self.home), ENGINEX_STEMS_HOME=str(self.home / 'home'), ENGINEX_STEMS_ENGINE='torch', SSL_CERT_FILE='/x',
                    STATE=str(state), READY=json.dumps(ready), OFFLINE='1' if offline else '0')
         (self.home / 'home').mkdir(exist_ok=True)
-        r = subprocess.run(['sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(['/bin/sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         return r, state.read_text().splitlines()
 
     def test_a_python_that_everything_is_ready_made_for(self):
