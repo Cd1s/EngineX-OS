@@ -81,6 +81,8 @@
 #include "dvs_slip.h"
 #include "dvs_missing.h"
 #include "mixer_inputs.h"
+#include "mod_sound.h"
+#include "mod_sound_reader.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
@@ -2396,6 +2398,17 @@ static uint32_t hp_gain_bits = 0x3f800000u; // 1.0
 static int hp_pair; // this board's headphone pair (headphone_pair_of); 0: it has none, or the official setting serves it
 static struct sc_tg_player_smoother hp_smooth; // audio thread only, as hp_limit: the limiter holds the pair for the gain
 static int hp_limit;
+// #534 The sound of a Mod in the headphones (mod_sound.h). mod_sound: NULL while no Mod may play, so the audio thread has one load to do. cue_volume is Engine's
+// own headphone volume, the object the knob moves (mod_sound_register).
+static struct ms_sound *mod_sound;
+static struct ms_sound *mod_sound_memory; // taken when the DJ allows the first Mod, and kept
+static int mod_sound_pair, mod_sound_runs; // the headphone pair of this board, 0: none; 1: the reader is there
+static uint32_t mod_sound_full_bits;       // how loud a song at full level is on that pair, the knob at full
+static int mod_sound_needs_knob;           // this board's knob is Engine's volume: without it nobody knows how loud the DJ has it, and no Mod is heard
+static const char *mod_sound_dir = "/run/enginex/mod-sound"; // pkg/mods/sound.go
+static const char *cue_volume;
+static uintptr_t cue_volume_vtable;
+static void mod_sound_poll(void);
 static unsigned sfx_ticks; // output blocks so far; a deck that was not read for SFX_STOOD_STILL of them (about 0.2 s) stood still
 enum { SFX_STOOD_STILL = 40, STEMS_COMING = 1 };
 static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // #513, see stems_ahead and stems_look. NULL: not this Engine
@@ -4057,6 +4070,18 @@ static int headphone_pair_of(const char *code) {
     return 0;
 }
 
+/* #534: the headphone pair of every model that has a headphone socket, for the sound of a Mod: with the PRIME 4 and PRIME 4+, whose mixer chip plays the
+ * software's third pair and has the knob. full: how loud a song at full level comes out there with the knob at full, measured in each model's real 5.4.0
+ * Engine with the channel's CUE on: a Mod at full is as loud as that. knob: Engine's own volume is the knob. */
+static const struct mod_sound_board { char code[6]; char pair, knob; float full; } mod_sound_boards[] = {
+    {"JP11", 1, 1, 1.603f}, {"JP11S", 1, 1, 1.603f}, {"JC16", 1, 0, 0.4007f}, {"NH08", 1, 1, 1.603f}, {"NH08S", 1, 1, 1.603f}, {"NH10", 1, 1, 1.603f},
+    {"JP20", 2, 1, 1.445f}, {"JP21", 2, 1, 1.445f}, {"JP24", 1, 1, 1.603f}, {"RMZ2", 1, 1, 1.4143f}, {"JC11", 2, 0, 0.1811f}, {"JC11S", 2, 0, 0.1811f},
+};
+static const struct mod_sound_board *mod_sound_board(const char *code) {
+    for (unsigned i = 0; i < sizeof mod_sound_boards / sizeof *mod_sound_boards; i++) if (!strcmp(code, mod_sound_boards[i].code)) return &mod_sound_boards[i];
+    return NULL;
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -4065,6 +4090,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     mic_fx_aux_publish();
     track_gain_poll();
     song_sound_poll();
+    mod_sound_poll();
     xrun_publish_once();
     static struct stat previous;
     static int had_settings;
@@ -4213,6 +4239,14 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         memcpy(&loud_bits, &loud, sizeof loud_bits);
         __atomic_store_n(&hp_gain_bits, loud_bits, __ATOMIC_RELAXED);
         __atomic_store_n(&hp_pair, phones, __ATOMIC_RELEASE);
+        const struct mod_sound_board *sounds = hf_on(HF_MOD_SOUND) && hf_on(HF_DSP_GUARDS) && alsa_read_trimmed_line(product_code_path, code, sizeof code) ? mod_sound_board(code) : NULL;
+        if (sounds) {
+            uint32_t full;
+            memcpy(&full, &sounds->full, sizeof full);
+            __atomic_store_n(&mod_sound_full_bits, full, __ATOMIC_RELAXED);
+            __atomic_store_n(&mod_sound_needs_knob, sounds->knob, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&mod_sound_pair, sounds ? sounds->pair : 0, __ATOMIC_RELEASE);
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
         mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
@@ -6745,6 +6779,43 @@ static struct sc_am_feed *am_feed; // the mapped file, written before am_ready
 static uint64_t am_epoch;          // when it was switched on: what an earlier Engine was asked is not for this one
 static int am_ready;
 
+static int dsp_buffers_overlap(const float *a, const float *b, uint32_t frames);
+/* #534: how loud a full sample of a Mod is in the headphones now: as loud as one of a song in the DJ's cue. So it goes with the knob, by the very gain
+ * Engine's volume has reached in this block (its curve, its smoothing; Engine keeps it times CUE_FULL, which takes back the headroom of its cue mix), and
+ * with the Headphone Gain. */
+#if defined(__aarch64__)
+enum { CUE_CONTROL_VOLUME = 0x128, CUE_VOLUME_FADER = 0x90, CUE_FADER_NOW = 24, CUE_FADER_EXTRA = 76 };
+#else
+enum { CUE_CONTROL_VOLUME = 0x9c, CUE_VOLUME_FADER = 0x50, CUE_FADER_NOW = 16, CUE_FADER_EXTRA = 68 };
+#endif
+#define CUE_FULL 4.0f
+static float mod_sound_cue(void) {
+    const char *f = __atomic_load_n(&cue_volume, __ATOMIC_ACQUIRE);
+    const uint32_t bits = __atomic_load_n(&mod_sound_full_bits, __ATOMIC_RELAXED);
+    float gain, now, extra;
+    memcpy(&gain, &bits, sizeof gain);
+    if (f) {
+        uintptr_t is;
+        memcpy(&is, f, sizeof is);
+        memcpy(&extra, f + CUE_FADER_EXTRA, sizeof extra);
+        memcpy(&now, f + CUE_FADER_NOW, sizeof now);
+        if (is != cue_volume_vtable || extra != CUE_FULL || !(now >= 0.0f)) return 0.0f; /* not that object any more: rather nothing than too loud */
+        gain *= now < CUE_FULL ? now / CUE_FULL : 1.0f;
+    } else if (__atomic_load_n(&mod_sound_needs_knob, __ATOMIC_RELAXED)) {
+        return 0.0f;
+    }
+    return hp_smooth.init && __atomic_load_n(&hp_pair, __ATOMIC_RELAXED) ? gain * (float)hp_smooth.cur : gain;
+}
+/* The Mods into the headphone pair. Only there: a unit whose output has no such pair, or gives one buffer to two outputs, plays none. While a PRIME 4 hands
+ * its CH3 over (mixer_inputs.h) they rest: its hardware then has the headphones where Booth is otherwise, and changes over by itself when it is lost. */
+static void mod_sound_play(struct ms_sound *s, int channels, float *const *out, int frames, unsigned rate) {
+    const int pair = __atomic_load_n(&mod_sound_pair, __ATOMIC_ACQUIRE);
+    if (!pair || channels < pair * 2 + 2 || !out[pair * 2] || !out[pair * 2 + 1]) return;
+    for (int c = 0; c < channels; c++)
+        if (c / 2 != pair && (dsp_buffers_overlap(out[c], out[pair * 2], (uint32_t)frames) || dsp_buffers_overlap(out[c], out[pair * 2 + 1], (uint32_t)frames))) return;
+    ms_mix(s, out[pair * 2], out[pair * 2 + 1], (uint32_t)frames, rate, mod_sound_cue(), MI_GET(mi.armed));
+}
+
 static uint32_t hook_master_output(void *host, void *context, int in_channels, const float *const *in,
                                    int out_channels, float *const *out, int frames) {
     audio_callback_fn orig = (audio_callback_fn)dsp_originals[DSP_MASTER];
@@ -6851,6 +6922,10 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     unsigned render = 0;
     if (out && out_channels > 0) {
         render = cfx_publish_rate(host, frames); // one clock read per master block, also for Color FX (cfx_render_rate)
+        // #534: after everything that listens to the outputs for somebody else (Live Stream, the tap for a USB mixer), so that a Mod is in the headphones
+        // alone. A Bluetooth speaker has it only when the DJ sends it the headphones.
+        struct ms_sound *mods = __atomic_load_n(&mod_sound, __ATOMIC_ACQUIRE);
+        if (mods && frames > 0 && host == bt_key) mod_sound_play(mods, out_channels, out, frames, render);
     }
     if (out && out_channels > 0 && bt_send_orig) {
         if (render && bt_idle < BT_IDLE) {
@@ -11354,6 +11429,121 @@ __attribute__((unused)) static int track_gain_level_in(const char *path) {
     return level;
 }
 
+/* #534: the Mods' sound. Engine has one object for its headphones (CueChannelControl), made once at every start; its volume is what the knob moves, and
+ * the fader in that has the gain the DJ's cue gets in every block. The constructor is run as it is, and then the fader is looked up; nothing of Engine's is
+ * changed. Models without that volume (their knob is in the mixer chip or behind the sound card) have none there. */
+static void *(*cue_control_original)(void *, void *, void *, void *);
+#if !defined(__aarch64__)
+static void *function_trampoline_pc_literal(uintptr_t entry, size_t page);
+#endif
+static void mod_sound_register(const char *control) {
+    const char *volume = NULL, *fader = NULL;
+    uintptr_t is = 0;
+    float extra = 0.0f;
+    if (control) memcpy(&volume, control + CUE_CONTROL_VOLUME, sizeof volume);
+    if (volume) memcpy(&fader, volume + CUE_VOLUME_FADER, sizeof fader);
+    if (!fader) return;
+    memcpy(&is, fader, sizeof is);
+    if (is == cue_volume_vtable) memcpy(&extra, fader + CUE_FADER_EXTRA, sizeof extra);
+    if (extra != CUE_FULL) {
+        fprintf(stderr, "engine-ui-hook: Mod sound: the headphone volume is not what it was: no Mod is heard\n");
+        return;
+    }
+    __atomic_store_n(&cue_volume, fader, __ATOMIC_RELEASE);
+}
+static void *hook_cue_control(void *self, void *a, void *b, void *c) {
+    void *made = cue_control_original(self, a, b, c);
+    mod_sound_register(self);
+    return made;
+}
+static int install_mod_sound(uintptr_t base, size_t page) {
+    char code[16] = "";
+    if (!hf_on(HF_MOD_SOUND) || !alsa_read_trimmed_line(product_code_path, code, sizeof code) || !mod_sound_board(code)) return 0;
+#if defined(__aarch64__)
+    static const struct { const char *engine; uint32_t ctor, vtable, code[4]; } sites[] = {
+        {"5.4.0-az04", 0xf17080, 0x2e1e210, {0xd503233f, 0xd10503ff, 0xd000fae4, 0x91174085}}, // paciasp; sub sp; adrp x4; add x5,x4,#1488
+    };
+#else
+    static const struct { const char *engine; uint32_t ctor, vtable, code[4]; } sites[] = { // ldr ip,[pc,#2688]; strd r4,[sp,#-36]!; strd r8,[sp,#16]; mov r8,r2
+        {"5.4.0", 0x1c72e7c, 0x2c84cb8, {0xe59fca80, 0xe16d42f4, 0xe1cd81f0, 0xe1a08002}},
+        {"5.4.0-sclive4", 0x1cee96c, 0x2d06c50, {0xe59fca80, 0xe16d42f4, 0xe1cd81f0, 0xe1a08002}},
+    };
+#endif
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        if (strcmp(build->name, sites[i].engine) || memcmp((const void *)(base + sites[i].ctor), sites[i].code, sizeof sites[i].code)) continue;
+#if defined(__aarch64__)
+        void *original = function_trampoline(base + sites[i].ctor, page);
+#else
+        void *original = function_trampoline_pc_literal(base + sites[i].ctor, page);
+#endif
+        if (!original) break;
+        cue_volume_vtable = base + sites[i].vtable;
+        cue_control_original = (void *(*)(void *, void *, void *, void *))original;
+        redirect_function(HF_MOD_SOUND, base + sites[i].ctor, hook_cue_control, page);
+        fprintf(stderr, "engine-ui-hook: Mod sound: a Mod that the DJ allows can play into the headphones\n");
+        return 1;
+    }
+    fprintf(stderr, "engine-ui-hook: Mod sound: Engine code differs: no Mod is heard\n");
+    return 0;
+}
+
+/* The reader of the Mods' pipes (mod_sound.h). It is there only while the DJ allows a Mod. */
+static void mod_sound_look(struct ms_sound *s) {
+    char path[256], text[MS_MODS * (MS_ID + 8) + 64];
+    int had[MS_MODS];
+    if ((size_t)snprintf(path, sizeof path, "%s/.list", mod_sound_dir) >= sizeof path) return;
+    ms_allow(s, text, hf_read_small(path, text, sizeof text));
+    for (int i = 0; i < MS_MODS; i++) {
+        struct ms_mod *m = &s->mod[i];
+        had[i] = m->fd;
+        if (m->id[0] && m->listed) ms_open(m, mod_sound_dir);
+        if (had[i] < 0 && m->fd >= 0) fprintf(stderr, "engine-ui-hook: Mod sound: %s may play into the headphones\n", m->id);
+    }
+}
+static void *mod_sound_reader(void *arg) {
+    (void)arg;
+    struct ms_sound *s = mod_sound_memory;
+    uint64_t looked = 0;
+    prctl(PR_SET_NAME, "enginex-modsnd", 0, 0, 0);
+    setpriority(PRIO_PROCESS, 0, -10); /* a few percent of one core, and it must not come late */
+    __atomic_store_n(&mod_sound, s, __ATOMIC_RELEASE);
+    for (;;) {
+        struct timespec t;
+        struct pollfd p[MS_MODS];
+        int fds[MS_MODS], count;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        const uint64_t now = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+        if (!looked || now - looked >= MS_LOOK_MS * 1000000u) {
+            looked = now;
+            mod_sound_look(s);
+        }
+        const int wait = ms_turn(s, now, fds, &count);
+        if (ms_empty(s)) break;
+        for (int i = 0; i < count; i++) p[i] = (struct pollfd){.fd = fds[i], .events = POLLIN};
+        poll(p, (nfds_t)count, wait);
+    }
+    fprintf(stderr, "engine-ui-hook: Mod sound: no Mod may play into the headphones\n");
+    __atomic_store_n(&mod_sound, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&mod_sound_runs, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+/* About once a second, on the thread that reads the settings: one stat while no Mod may play. */
+static void mod_sound_poll(void) {
+    static int said;
+    char path[256];
+    struct stat st;
+    if (!__atomic_load_n(&mod_sound_pair, __ATOMIC_ACQUIRE) || __atomic_load_n(&mod_sound_runs, __ATOMIC_ACQUIRE)) return;
+    if ((size_t)snprintf(path, sizeof path, "%s/.list", mod_sound_dir) >= sizeof path || stat(path, &st) || !st.st_size) return;
+    if (!mod_sound_memory) {
+        struct ms_sound *s = sc_mem_take(sizeof *s, "the sound of Mods", &said);
+        if (!s) return;
+        ms_init(s);
+        mod_sound_memory = s;
+    }
+    __atomic_store_n(&mod_sound_runs, 1, __ATOMIC_RELEASE);
+    if (!start_thread_arg(mod_sound_reader, NULL)) __atomic_store_n(&mod_sound_runs, 0, __ATOMIC_RELEASE); // again in a second
+}
+
 /* What install_track_gain did. */
 enum { TG_NOT_AVAILABLE = 0, TG_INSTALLED = 1, TG_WAITING = 2 };
 
@@ -11809,6 +11999,10 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
         __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
         hf_runtime_off(HF_TRACK_GAIN);
+        hf_publish();
+    }
+    if (!dsp_ready || !install_mod_sound(base, page)) {
+        hf_runtime_off(HF_MOD_SOUND);
         hf_publish();
     }
     if (dsp_ready) {

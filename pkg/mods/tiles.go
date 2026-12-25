@@ -70,6 +70,7 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	v := struct {
 		*plain
 		Tiles json.RawMessage `json:"controlCenterTiles"`
+		Sound json.RawMessage `json:"headphoneSound"`
 	}{plain: (*plain)(m)}
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
@@ -81,15 +82,23 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	if m.tilesErr == nil {
 		m.Tiles, m.tilesErr = parseTiles(keys["controlCenterTiles"])
 	}
+	m.HeadphoneSound, m.soundErr = false, exactKeysOf("headphoneSound", keys, "headphoneSound")
+	if m.soundErr == nil {
+		m.HeadphoneSound, m.soundErr = parseHeadphoneSound(keys["headphoneSound"])
+	}
 	return nil
 }
 
 // exactKeys refuses one of these keys written in other letters: one reader would see it, the other would not.
 func exactKeys(keys map[string]json.RawMessage, names ...string) error {
+	return exactKeysOf("controlCenterTiles", keys, names...)
+}
+
+func exactKeysOf(entry string, keys map[string]json.RawMessage, names ...string) error {
 	for k := range keys {
 		for _, name := range names {
 			if k != name && strings.EqualFold(k, name) {
-				return fmt.Errorf("controlCenterTiles: write %q, not %q", name, k)
+				return fmt.Errorf("%s: write %q, not %q", entry, name, k)
 			}
 		}
 	}

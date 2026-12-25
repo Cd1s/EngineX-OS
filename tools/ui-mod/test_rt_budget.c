@@ -60,6 +60,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "keylock_curve.h"
 #include "dvs_rt.h"
 #include "mixer_inputs.h"
+#include "mod_sound.h"
 #include "pioneer_fx.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
@@ -547,6 +548,34 @@ int main(void)
             if (peak < best) best = peak;
         }
         report("mixer-inputs-rise", 512, 5, budget, best, best > budget);
+        failures += best > budget;
+    }
+    { /* #534: four Mods in the headphones at full level: the bus, its loudness, the knob, the limiter */
+        static struct ms_sound s;
+        static float l[512], r[512];
+        uint64_t best = UINT64_MAX;
+        const uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+        const float loud = 1.0f;
+        ms_init(&s);
+        for (int i = 0; i < MS_MODS; i++) {
+            memcpy(&s.mod[i].level, &loud, sizeof loud);
+            s.mod[i].order = 1;
+            for (unsigned k = 0; k < MS_RING; k++) s.mod[i].ring[0][k] = s.mod[i].ring[1][k] = 0.9f * sinf((float)k * 0.031f);
+        }
+        for (int pass = 0; pass < PASSES; pass++) {
+            uint64_t peak = 0;
+            for (int b = 0; b < BLOCKS; b++) {
+                for (int i = 0; i < 512; i++) l[i] = r[i] = 0.9f * sinf((float)i * 0.021f);
+                for (int i = 0; i < MS_MODS; i++) s.mod[i].head = s.mod[i].tail + 6000u;
+                uint64_t t0 = now_ns();
+                ms_mix(&s, l, r, 512, 96000, b & 1 ? 1.6f : 0.4f, 0);
+                uint64_t dt = now_ns() - t0;
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        for (int i = 0; i < MS_MODS; i++) assert(s.mod[i].playing);
+        report("mods-in-headphones-4", 512, 5, budget, best, best > budget);
         failures += best > budget;
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -67,7 +67,8 @@
     X(TRACK_GAIN, "track-gain") \
     X(DVS, "dvs") \
     X(INPUT_WAIT, "input-wait") \
-    X(SYNC_PHASE, "sync-phase")
+    X(SYNC_PHASE, "sync-phase") \
+    X(MOD_SOUND, "mod-sound")
 
 enum {
     HF_ALWAYS = 0,
