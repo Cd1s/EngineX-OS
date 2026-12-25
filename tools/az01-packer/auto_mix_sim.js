@@ -54,14 +54,17 @@ function unit(source, opts) {
     sim.beat = beatOf; sim.bpm = bpm
     const props = (d, n) => {
         const x = D[d], s = x.song, rate = 44100
-        if (s && !(sim.now < x.pathAt)) x.name = uri(s) // Engine leaves the last song's path there when the deck is emptied
+        // As the real Engine does it: the last song's path stays when a deck is emptied. When the next one is loaded, its path is there first, while the deck
+        // still says that it has a song (the old one); shortly before it is there the deck has none for a moment (35 ms), and then the new one.
+        const lately = x.coming && sim.now > x.loadingUntil - 80, none = x.coming && sim.now > x.loadingUntil - 60
+        if (lately) x.name = uri(x.coming); else if (s && !x.coming) x.name = uri(s)
         switch (n) {
         case "Track/SampleRate": return {value: s ? rate : 0}
         case "Track/TrackLength": return {unnormalized: s ? s.len / 1000 * rate : 0}
         case "Track/TrackPosition": return {unnormalized: (sim.stale ? sim.stale[d].pos : x.pos) / 1000 * rate}
-        case "Track/SongLoaded": return {state: !!s}
+        case "Track/SongLoaded": return {state: !!s && !none}
         case "Track/SongLoading": return {state: !!x.coming}
-        case "Track/TrackUri": return {string: sim.now < x.pathAt ? "" : x.name || ""} // a moment after the song and its file name are there
+        case "Track/TrackUri": return {string: x.name || ""}
         case "Track/TrackId": return {string: s ? String(s.id) : ""}
         case "Track/TrackNetworkPath": return {string: ""}
         case "Track/FileName": return {string: s ? "song-" + s.id + ".wav" : ""}
@@ -160,7 +163,7 @@ function unit(source, opts) {
                 else if (x.fade.kind === "in") { x.gain = x.fade.from + (1 - x.fade.from) * f(k); if (k >= 1) x.fade = null }
                 else { x.gain = x.fade.from * f(1 - k); if (t > x.fade.ms + x.fade.keep) x.fade = {kind: "free", at: sim.now, from: x.gain} }
             }
-            if (x.coming && sim.now >= x.loadingUntil) { x.song = x.coming; x.coming = null; x.pathAt = sim.now + (o.pathMs === undefined ? 120 : o.pathMs); x.pos = x.song.cue || 0; x.plays = !!x.playAfter; if (x.plays) { x.was = true; sim.starts.push([sim.now, d, x.song.id, x.latch ? "by itself" : "continue"]) } }
+            if (x.coming && sim.now >= x.loadingUntil) { x.song = x.coming; x.coming = null; x.pos = x.song.cue || 0; x.plays = !!x.playAfter; if (x.plays) { x.was = true; sim.starts.push([sim.now, d, x.song.id, x.latch ? "by itself" : "continue"]) } }
             if (x.latch && x.plays && x.song && x.gain > 0.02) sim.blip = (sim.blip || 0) + ms // heard, and nobody has pressed PLAY
             if (x.plays && x.song) {
                 if (!x.was) sim.starts.push([sim.now, d, x.song.id, "mix"])

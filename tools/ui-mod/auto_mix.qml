@@ -78,8 +78,7 @@
 			loaded: loaded,
 			loading: !!g("Track/SongLoading").state,
 			plays: !!g("PlayState").state && loaded, // a deck that was emptied while it played says so for ever
-			// Its path; that of the last song stays when a deck is emptied. For a moment after a load only the file's name is there, which is another name for
-			// the same song: it is not used, or the song would look as if somebody had loaded one more.
+			// Its path; that of the last song stays when a deck is emptied.
 			song: !g("Track/SongLoaded").state ? "" : String(g("Track/TrackUri").string || g("Track/TrackNetworkPath").string || ""),
 			len: known ? len / hz * 1000 : 0,
 			pos: known ? pos / hz * 1000 : 0,
@@ -165,6 +164,8 @@
 			if (!look) continue
 			const h = scAm.heard[d] || (scAm.heard[d] = {song: look.song, ms: 0, at: now, touched: 0, ownUntil: 0, pos: look.pos})
 			let touched = false
+			// While a deck loads nothing it says about its song counts: the new path stands beside the old song's "loaded", and then it has none for a moment.
+			if (look.loading) { h.at = now; h.pos = look.pos; continue }
 			if (h.song !== look.song) {
 				h.song = look.song; h.ms = 0
 				delete scAm.played[d]; delete scAm.ours[d] // also when it is the same one again: somebody has loaded it
@@ -338,7 +339,7 @@
 
 	function scAmLoad(a, b, now) {
 		const here = b.loaded && !!b.song && b.song === scAm.ours[scAm.into] && b.song !== scAm.before
-		if (!scAmStands(a, here || !b.song ? {plays: false} : b)) return // no song: its path is not there yet
+		if (!scAmStands(a, here ? {plays: false} : b)) return
 		if (!scAm.pressed) { if (now - scAm.at > 3000) { scAm.none = true; scAmBack("the hook does not answer") } return }
 		if (b.loading) { scAm.at = now; if ((scAm.plan.toMs - a.pos) / a.rate < scAmShortestMs) { scAm.none = true; scAmBack("the next song did not come") } return }
 		if (here) {
