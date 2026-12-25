@@ -518,8 +518,9 @@ static void test_guard(void) {
     hook_master_output(NULL, NULL, 0, NULL, 2, out, 225);
     song_sound_poll();
 
-    /* #506: a PRIME 4, whose sound card's rate the hook did not know: it said 96 kHz, and the unit runs at 44.1. Six tenths of a block's time are well.
-     * Long blocks, a tenth of a second each: what else this computer has to do in between does not make one late. */
+    /* #506: a PRIME 4, whose sound card's rate the hook did not know: it said 96 kHz, and the unit runs at 44.1. Four tenths of a block's time are well;
+     * at 96 kHz they would be nine. Long blocks, a tenth of a second each: what else this computer has to do, and the address checker, which makes the
+     * filter itself take a quarter of one, do not make it late. */
     enum { LONG = 4410 };
     static float longer[2][LONG];
     float *to[2] = {longer[0], longer[1]};
@@ -529,7 +530,7 @@ static void test_guard(void) {
     song_guard.loads = song_loads;
     song_step = 0;
     master_rate = 96000;
-    master_spin = 60000;
+    master_spin = 42000;
     master_at = 20000.3;
     for (unsigned i = 0; i < 8; i++) {
         bt_render = 44100; /* as it is measured on a unit; here the blocks come one after the other */
