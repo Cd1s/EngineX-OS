@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/driverest"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -296,7 +297,11 @@ func StreamSync(args []string) error {
 	webui.DropStaleStreamOverviews(build)
 	go watchEngineTemp(ctx)
 	go watchPersistentClock(ctx)
-	go ui.WatchCues(ctx) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go ui.WatchCues(ctx)                               // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go driverest.Watch(ctx, func(target string) bool { // a card pulled at rest is not "in use" for Windows
+		_, err := os.Lstat(prolink.EjectingMark(target))
+		return err == nil
+	})
 	// #451: the journal is in RAM, so a compressed copy of this boot's log is saved to /data
 	// now and then and when stream-sync stops; the next boot's log download includes it.
 	logCopy := make(chan struct{})
