@@ -11529,6 +11529,15 @@ SERVICES_MAIN = """
 	property string scStemSrcEpoch: "" // names the server process that made it: a restarted server counts versions from 1 again
 	property var scStemSlots: ({}) // universal-id library slot -> {uuid, base, at}
 	property bool scStemSrcBusy: false
+	// #548: the songs whose Stems a computer has made without Engine, library uuid -> {track id: true}. Engine learns of them when the drive comes in the
+	// next time; until then its rows say "no Stems", although a deck that loads the song has them. null: there are none, and then no row asks for anything.
+	property var scStemMade: null
+	function scStemByComputer(uid) {
+		const id = Number(uid), all = scStemMade
+		if (!all || !(id > 0)) return false
+		const s = scStemSlot(id), lib = s.uuid ? all[s.uuid] : null
+		return !!lib && lib[String(id - s.base)] === true
+	}
 	// #513: the streamed rows whose Stems exist, by the title they show: a gateway row by its number, a row of Engine's own services as
 	// "<service>-<id>" (streamedStems in stream-sync). Engine knows nothing of them, so their rows had no Stems icon until they were loaded.
 	// null: there is none, and then no row asks for anything. A row asks Engine for its uri only when its title is in here.
@@ -11571,6 +11580,7 @@ SERVICES_MAIN = """
 				root.scStemSrcEpoch = typeof d.epoch === "string" ? d.epoch : ""
 				root.scStemOrigin = d.origins && typeof d.origins === "object" ? d.origins : {}
 				root.scStemSrc = d.libraries
+				root.scStemMade = d.computer && typeof d.computer === "object" && Object.keys(d.computer).length ? d.computer : null
 				root.scStreamStems = d.streams && typeof d.streams === "object" && Object.keys(d.streams).length ? d.streams : null
 				root.scStemSrcVer = d.version
 			}
@@ -24181,7 +24191,7 @@ def edits(dev: bool):
         "\t\t\t\treadonly property int stemState: modelData.stems || 0\n"
         "\t\t\t\treadonly property real stemsRenderProgress: modelData.stemsRenderProgress || 0.0\n",
         '\t\t\t\treadonly property string scStem: (typeof root !== "undefined" && root && (root.scStemTotal === undefined || root.scStemTotal > 0 || root.scStemMarked) && root.scStemState) ? root.scStemState(modelData.trackId) : ""\n'
-        '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0)\n'
+        '\t\t\t\treadonly property int stemState: scStem === "render" ? 2 : scStem === "wait" ? 1 : (modelData.stems || 0) || (typeof root !== "undefined" && root && root.scStemMade && !isStreamingTrack && root.scStemByComputer(modelData.trackId) ? 3 : 0)\n'
         '\t\t\t\treadonly property real stemsRenderProgress: scStem === "render" ? Math.max(root.scStemOwn, 0.001) : (modelData.stemsRenderProgress || 0.0)\n'
         # #513: a streamed row whose Stems exist shows the icon and what made them. Only that: Engine has no Stems for the row itself, so everything else of it stays.
         '\t\t\t\treadonly property var scStreamStem: isStreamingTrack && !stemState && typeof root !== "undefined" && root && root.scStreamStems ? root.scStreamStem(modelData.song, modelData.trackId) : undefined\n',

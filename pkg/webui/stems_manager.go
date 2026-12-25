@@ -67,7 +67,18 @@ type stemsRequest struct {
 	// asked counts how often the deck could not look at it because a song was being loaded, notBefore is the next look (askAgain).
 	asked     int
 	notBefore time.Time
+	// Computer is the one that has the song, or made it (stems_computers.go, #548); with: it has it now, not the deck. engine: only Engine can make
+	// it. tried are the computers it should not go to again, tries how many could not make it, gone how many went away with it, stolen how often a
+	// quicker one got it, seconds its length.
+	Computer            string `json:"computer,omitempty"`
+	with, engine        bool
+	tried               []string
+	tries, gone, stolen int
+	seconds             float64
 }
+
+// onDeck: the deck has the request, and is to say how it ends.
+func (q *stemsRequest) onDeck() bool { return q.Status == "running" && !q.with }
 
 // stemsPin is the full identity of a requested track: its library, its own number, the library's folder and drive, and its audio
 // file (the path as the library lists it, that path made absolute, its size and modification time). A drive that reuses the
@@ -138,8 +149,9 @@ type stemsManagerState struct {
 	run stemsRun
 	// marked is what the deck's Stems helper was last told about the list (markList); nil: nothing since the start. yields: the DJ's own
 	// songs stand behind one that waits for its computer.
-	marked *bool
-	yields bool
+	marked    *bool
+	yields    bool
+	computers stemsComputers
 	// leftoverMu lets one delete of left-over files run at a time.
 	leftoverMu sync.Mutex
 
@@ -616,6 +628,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 		items = append(items, j)
 	}
 	st := &s.stemsMgr
+	defer s.wakeStemsComputers()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	queued := []stemsRequest{}
@@ -647,7 +660,7 @@ func (s *Server) stemsRequestsPost(w http.ResponseWriter, r *http.Request) {
 			LibraryUUID: strings.ToLower(f.LibraryUUID), TrackID: f.TrackID,
 			Title: strings.TrimSpace(strings.Trim(f.Artist+" - "+f.Title, " -")), Status: "pending", At: time.Now().Unix(), token: f.Token}
 		req.OriginTrackID, req.OriginUUID = stemFileOrigin(f)
-		req.outputName = f.Filename
+		req.outputName, req.seconds = f.Filename, float64(f.Seconds)
 		pin := j.pin
 		req.Pin = &pin
 		st.reqs = append(st.reqs, req)
@@ -1035,7 +1048,7 @@ func stemFileOrigin(f stems.StemFileInfo) (int64, string) {
 // The caller holds st.mu.
 func (st *stemsManagerState) expireRunning(now time.Time) {
 	for i := range st.reqs {
-		if st.reqs[i].Status == "running" && now.Sub(time.Unix(st.reqs[i].At, 0)) > stemsRunningDeadline {
+		if st.reqs[i].onDeck() && now.Sub(time.Unix(st.reqs[i].At, 0)) > stemsRunningDeadline {
 			st.reqs[i].Status, st.reqs[i].Reason = "failed", "no_answer"
 			st.endAgain(st.reqs[i].ID, false, now) // nobody knows whether Engine has it: its old Stems come back when Engine's queue is empty
 		}
@@ -1047,6 +1060,9 @@ func (st *stemsManagerState) expireRunning(now time.Time) {
 // on one clock.
 func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
+	s.uiMu.Lock()
+	high := stems.NormalizeQuality(s.loadUI().StemsQuality) == stems.QualityHigh
+	s.uiMu.Unlock()
 	now := time.Now()
 	st.mu.Lock()
 	st.expireRunning(now)
@@ -1057,6 +1073,14 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 		out[i].Making = slices.ContainsFunc(st.waiting, func(w stemsWaiting) bool { return w.id == out[i].ID && w.first && !w.removing })
 	}
 	epoch, progress := st.epochLocked(), st.progress()
+	computers := st.computers.rows(now, high)
+	var alone time.Time
+	var last string
+	if progress != nil {
+		if progress.SecondsLeft = st.secondsLeft(now); st.computers.runs {
+			alone, last = st.computers.alone, st.computers.last
+		}
+	}
 	var polled int64
 	if !st.deckPolled.IsZero() {
 		polled = st.deckPolled.Unix()
@@ -1066,8 +1090,13 @@ func (s *Server) stemsRequestsGet(w http.ResponseWriter, r *http.Request) {
 	if progress != nil {
 		resp["progress"] = progress
 	}
+	if computers != nil {
+		resp["computers"] = computers
+	}
 	if a := stems.WaitsFor(); a != nil {
 		resp["waitsFor"] = map[string]any{"who": a.Who, "since": a.Since}
+	} else if !alone.IsZero() {
+		resp["waitsFor"] = map[string]any{"who": last, "since": alone.Unix()}
 	}
 	respond(w, resp)
 }
@@ -1090,17 +1119,25 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	st := &s.stemsMgr
 	left := stemsLeft(r)
 	st.mu.Lock()
+	idle := !st.computers.runs && slices.ContainsFunc(st.reqs, stemsForComputers)
+	st.mu.Unlock()
+	if idle {
+		s.wakeStemsComputers() // before Engine gets a song that is the computers'
+	}
+	st.mu.Lock()
 	now := time.Now()
 	st.deckPolled = now
 	st.expireRunning(now)
 	waiting := false
 	// A song was being loaded at the last look: that is so for the next song of the list, too.
 	loading := slices.ContainsFunc(st.reqs, func(q stemsRequest) bool { return q.Status == "pending" && now.Before(q.notBefore) })
-	held := func(q stemsRequest) bool { return loading || left > 1 && q.Action != stemsActionDelete }
+	held := func(q stemsRequest) bool {
+		return loading || left > 1 && q.Action != stemsActionDelete || st.computers.keeps(q, now)
+	}
 	want := stemsWanted{}
 	first, firsts := stemsWanted{}, map[string]bool{} // the next songs without Stems, not a whole library of them for each one handed over
 	for i := range st.reqs {
-		if st.reqs[i].Status == "running" {
+		if st.reqs[i].onDeck() {
 			st.mu.Unlock()
 			respond(w, map[string]any{"request": nil})
 			return
@@ -1139,7 +1176,7 @@ func (s *Server) stemsDeckNext(w http.ResponseWriter, r *http.Request) {
 	defer st.mu.Unlock()
 	now = time.Now()
 	for i := range st.reqs {
-		if st.reqs[i].Status == "running" {
+		if st.reqs[i].onDeck() {
 			// Another poll handed one out meanwhile: one at a time.
 			respond(w, map[string]any{"request": nil})
 			return
@@ -1213,7 +1250,7 @@ func (s *Server) stemsDeckPlayer(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	st.expireRunning(now)
 	for _, q := range st.reqs {
-		if q.Status == "running" || (q.Status == "pending" && stemsKey(q.LibraryUUID, q.TrackID) == key) {
+		if q.onDeck() || (q.Status == "pending" || q.with) && stemsKey(q.LibraryUUID, q.TrackID) == key {
 			st.mu.Unlock()
 			fail(w, http.StatusConflict, errors.New("busy"))
 			return
@@ -1314,7 +1351,7 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 	var q stemsRequest
 	found := false
 	for _, x := range st.reqs {
-		if x.ID == body.ID && x.Status == "running" {
+		if x.ID == body.ID && x.onDeck() {
 			q, found = x, true
 			if x.Pin != nil {
 				pin := *x.Pin
@@ -1365,7 +1402,7 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for i := range st.reqs {
-		if st.reqs[i].ID == body.ID && st.reqs[i].Status == "running" {
+		if st.reqs[i].ID == body.ID && st.reqs[i].onDeck() {
 			st.reqs[i].Status = body.Status
 			st.reqs[i].Reason = stems.SanitizeProvenanceTag(body.Reason)
 			back = st.endAgain(body.ID, body.Status == "done", time.Now())

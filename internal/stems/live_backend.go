@@ -184,6 +184,9 @@ func (b *Backend) liveManager() *liveSegmentManager {
 // Close cancels queued and in-flight live jobs, then reaps the model process.
 // Existing whole-track renders retain their own request-scoped lifetimes.
 func (b *Backend) Close() error {
+	if b.songs != nil {
+		b.songs.close()
+	}
 	m := b.liveManager()
 	m.cancel()
 	m.gate <- struct{}{}
@@ -309,13 +312,12 @@ func (m *liveSegmentManager) dispatch(ctx context.Context, b *Backend, w http.Re
 		return nil
 	}
 	if b.Slot != nil {
-		select {
-		case b.Slot <- struct{}{}:
-			defer func() { <-b.Slot }()
-		default:
+		release, ok := b.takeSlot(ctx)
+		if !ok {
 			http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 			return nil
 		}
+		defer release()
 	}
 	if !b.renderMemoryOK(w, ModelStandard) { // live segments always use the standard model (#507)
 		return nil

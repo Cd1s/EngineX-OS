@@ -67,6 +67,15 @@ jobs:
       - name: The question, and somebody presses Enter
         shell: cmd
         run: python tools\stems\real_run.py ask S:\ cmd.exe /c tools\stems\run-home-worker.bat
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: In the network, a unit sends two songs at once
+        shell: cmd
+        run: >-
+          go build -o tools\stems\enginex-stemsd.exe ./cmd/enginex-stemsd &&
+          %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py network S:\ 127.0.0.1:17890 cmd.exe /c tools\stems\run-home-worker.bat demucs
       - name: The files once more, and the program's own tests
         shell: cmd
         run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3 && cd tools\stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -m unittest test_drive_stems'
@@ -111,6 +120,14 @@ jobs:
         run: ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
       - name: The question, and somebody presses Enter
         run: '"$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py ask "$STICK" sh tools/stems/run-home-worker.command'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: In the network, a unit sends two songs at once
+        run: |
+          go build -o tools/stems/enginex-stemsd ./cmd/enginex-stemsd
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/run-home-worker.command demucs
       - name: The files once more, and the program's own tests
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3

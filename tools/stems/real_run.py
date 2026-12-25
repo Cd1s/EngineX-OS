@@ -5,11 +5,13 @@ what is needed, the real model, and the finished files. No test of the suites: i
   real_run.py check DRIVE SONGS     so many of them have Stems, and all parts together are the song
   real_run.py ask DRIVE COMMAND...  takes one away again, starts COMMAND at a keyboard and presses Enter at its question
   real_run.py twice COMMAND...      two windows at once: one installs, the other one waits for it
+  real_run.py network DRIVE HOST:PORT COMMAND...  starts the helper with COMMAND and sends it two songs at once, as a unit does
   real_run.py file STEMS NUMBER     this file is the Stems of the stick's song with that number
 """
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -146,5 +148,31 @@ def twice(*command):
     print('TWICE OK')
 
 
+def network(root, address, *command):
+    """COMMAND is the helper in its network way. A unit sends it two songs at the same moment and gets the Stems of both."""
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as d:
+        log = open(os.path.join(d, 'helper.txt'), 'w+b')
+        helper = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+        try:
+            sent = []
+            for i in (1, 2):
+                out = os.path.join(d, '%d.stems' % i)
+                sent.append((i, out, subprocess.Popen([sys.executable, str(here / 'real_song.py'), address, str(Path(root) / 'Music' / NAMES[i]), out, '--wait', '600'])))
+            for i, out, p in sent:
+                assert p.wait(1200) == 0, (NAMES[i], p.returncode)
+                measure(out, i)
+        finally:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(helper.pid)], capture_output=True)
+            else:
+                os.killpg(helper.pid, signal.SIGTERM)
+            helper.wait(60)
+            log.seek(0)
+            print('--- the helper:\n' + log.read().decode('utf-8', 'replace')[-4000:])
+            log.close()
+    print('NETWORK OK')
+
+
 if __name__ == '__main__':
-    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure}[sys.argv[1]](*sys.argv[2:])
+    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure, 'network': network}[sys.argv[1]](*sys.argv[2:])

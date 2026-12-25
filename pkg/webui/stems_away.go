@@ -3,6 +3,7 @@ package webui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -32,7 +33,7 @@ func (st *stemsManagerState) markList(left int) {
 	} else if left > own && stems.WaitsFor() != nil {
 		st.yields = true
 	}
-	mark, on := stemsListMark(), st.stillToMake() > 0 && !st.yields
+	mark, on := stemsListMark(), st.engineToMake() && !st.yields
 	if st.marked != nil && *st.marked == on {
 		return
 	}
@@ -45,6 +46,14 @@ func (st *stemsManagerState) markList(left int) {
 	if os.WriteFile(mark, []byte(strconv.Itoa(os.Getpid())), 0o644) != nil {
 		st.marked = nil // again at the next look
 	}
+}
+
+// engineToMake: songs of the list are with Engine, or will be; those that computers make without it do not count (stems_computers.go). The caller holds st.mu.
+func (st *stemsManagerState) engineToMake() bool {
+	now := time.Now()
+	return slices.ContainsFunc(st.reqs, func(q stemsRequest) bool {
+		return q.Action != stemsActionDelete && (q.onDeck() || q.Status == "pending" && !st.computers.keeps(q, now))
+	}) || slices.ContainsFunc(st.waiting, func(w stemsWaiting) bool { return !w.removing && w.until.IsZero() })
 }
 
 // stemsAskAgain and stemsAskPause: a request that came just as a song was being loaded ("a deck's state is unknown") has not failed.

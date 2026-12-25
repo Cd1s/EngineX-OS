@@ -24,6 +24,8 @@ type stemsProgress struct {
 	Done        int `json:"done"`
 	Left        int `json:"left"`
 	SecondsEach int `json:"secondsEach,omitempty"` // 0: none is finished yet
+	// SecondsLeft is about how long the whole rest takes when several computers share it (stems_computers.go).
+	SecondsLeft int `json:"secondsLeft,omitempty"`
 }
 
 // stillToMake counts the songs that are asked for or in Engine's queue. The caller holds st.mu.

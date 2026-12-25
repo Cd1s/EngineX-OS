@@ -1,14 +1,19 @@
 """#576: Stems for a drive that is plugged into the computer (drive_stems.py). The model is a stand-in; the library, the drive and the files are real."""
 import contextlib
 import errno
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
+import queue
 import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 import wave
@@ -423,9 +428,7 @@ class LauncherTests(Drive):
         self.assertEqual(self.ask(''), ('', ''))
 
 
-@unittest.skipUnless(HAVE_AV, 'needs PyAV')
-class SoundTests(unittest.TestCase):
-    """The length and the first sample that the real 5.4.0 Engine has of each kind of file (recorded in its Stems job, 2026-12-25)."""
+class Coded:
     N = 54445  # samples of the song
 
     def coded(self, name, codec, rate=44100, layout='stereo', options=None, **kw):
@@ -453,6 +456,11 @@ class SoundTests(unittest.TestCase):
             for q in s.encode(None):
                 c.mux(q)
         return p, x
+
+
+@unittest.skipUnless(HAVE_AV, 'needs PyAV')
+class SoundTests(Coded, unittest.TestCase):
+    """The length and the first sample that the real 5.4.0 Engine has of each kind of file (recorded in its Stems job, 2026-12-25)."""
 
     def heard(self, p):
         c = d.sound(p)
@@ -578,6 +586,148 @@ class FileTests(Drive):
             return quarters(x, rate)
         self.assertEqual(self.run_it(FakeMaker(separate=breaks)), (0, {'it did not work: out of memory': ['Artist - Title 1']}))
         self.assertEqual(self.ours(), [])
+
+
+@unittest.skipUnless(HAVE_AV, 'needs PyAV')
+class SongsTests(Coded, unittest.TestCase):
+    """#548: songs that units in the network send, to a program of its own with a model that gives each part a quarter of the song."""
+    CODE = """
+import os, sys, time
+import numpy as np, worker, drive_stems as d
+loads = []
+class M(d.Maker):
+    def __init__(self, high):
+        loads.append(high); print('loading a model'); os.write(1, b'a library writes to stdout')
+        self.model, self.worker, self.separate = 'htdemucs_ft' if high else 'htdemucs', worker, self.part
+    def part(self, x, rate):
+        time.sleep(float(os.environ.get('PACE', '0')))
+        if np.abs(x).max() > 0.99:
+            raise RuntimeError('out of memory')
+        return np.repeat(x[None] * np.float32(0.25), 4, axis=0)
+d.Maker = M
+worker.available_engine = lambda: 'torch'
+sys.argv = ['drive_stems.py', '--songs']
+d.main()
+"""
+
+    def program(self, **env):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = subprocess.Popen([sys.executable, '-W', 'ignore', '-c', self.CODE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=d.HERE,
+                             env=dict(os.environ, TMPDIR=self.tmp.name, TEMP=self.tmp.name, TMP=self.tmp.name, **env))
+        self.addCleanup(lambda: (p.kill(), p.wait(), [f.close() for f in (p.stdin, p.stdout, p.stderr)]))
+        return p
+
+    def send(self, p, n, data, **v):
+        self.tell(p, song=n, size=len(data), **v)
+        p.stdin.write(data)
+        p.stdin.flush()
+
+    def tell(self, p, **v):
+        p.stdin.write(json.dumps(v).encode() + b'\n')
+        p.stdin.flush()
+
+    def line(self, p):
+        return json.loads(p.stdout.readline())
+
+    def end(self, p, n):
+        """The last word about a song, and its file."""
+        while True:
+            v = self.line(p)
+            if v.get('song') == n and 'at' not in v:
+                return v, p.stdout.read(v.get('size', 0))
+
+    def test_the_same_file_as_for_a_drive_and_the_model_is_loaded_once(self):
+        p = self.program()
+        m = FakeMaker()
+        for n, (name, codec, kw) in enumerate((('a.wav', 'pcm_s24le', {}), ('a.flac', 'flac', {}), ('a.m4a', 'alac', {}), ('b.m4a', 'aac', {'bit_rate': 256000}), ('a.aiff', 'pcm_s16be', {}),
+                                              ('a.mp3', 'libmp3lame', {'bit_rate': 320000}), ('b.mp3', 'libmp3lame', {'bit_rate': 192000, 'box': {'write_xing': '0'}}))):
+            with self.subTest(name):
+                path, _ = self.coded(name, codec, **kw)
+                out = io.BytesIO()
+                m.make(path, out)
+                self.send(p, n, Path(path).read_bytes(), kind=name.split('.')[1], high=True)
+                v, file = self.end(p, n)
+                self.assertEqual((v['frames'], v['rate'], v['model']), (*m.samples, 'htdemucs_ft'))
+                self.assertEqual(v['sha256'], hashlib.sha256(Path(path).read_bytes()).hexdigest(), 'whose Stems are these?')
+                self.assertTrue(file == out.getvalue(), 'not the same file')
+        self.send(p, 50, Path(path).read_bytes(), kind='mp3', high=False)
+        self.assertEqual(self.end(p, 50)[0]['model'], 'htdemucs')
+        p.stdin.close()
+        self.assertEqual(p.stderr.read().count(b'loading a model'), 2)
+        self.assertEqual(os.listdir(self.tmp.name), [])
+
+    def test_a_song_waits_goes_on_and_is_given_up(self):
+        p = self.program(PACE='0.05')
+        path = os.path.join(self.tmp.name, 'x.wav')
+        wav(path, 60)
+        song = Path(path).read_bytes()
+        os.remove(path)
+        self.send(p, 1, song, kind='wav')
+        self.assertEqual(self.line(p), {'song': 1, 'at': 0})
+        self.tell(p, hold=True)
+        v = self.line(p)
+        while 'held' not in v:
+            v = self.line(p)
+        self.assertEqual(v, {'held': True})
+        said = queue.Queue()  # read beside the test: select knows only sockets on Windows
+        threading.Thread(target=lambda: said.put(self.line(p)), daemon=True).start()
+        with self.assertRaises(queue.Empty, msg='it works on while it should wait'):
+            said.get(timeout=0.6)
+        self.send(p, 2, song[:44 + 44100 * 4 * 9], kind='wav')  # the next song comes meanwhile
+        self.tell(p, hold=False)
+        self.assertEqual(said.get(timeout=60), {'held': False})
+        v, file = self.end(p, 1)
+        self.assertEqual(v['frames'], 60 * 44100)
+        self.assertEqual(len(file), v['size'])
+        self.tell(p, hold=True)
+        v = self.line(p)
+        while 'held' not in v:
+            v = self.line(p)
+        self.tell(p, stop=2)  # also while it waits
+        self.assertEqual(self.end(p, 2)[0], {'song': 2, 'no': 'stopped'})
+        self.tell(p, hold=False)
+        self.send(p, 3, song[:44 + 44100 * 4 * 3], kind='wav')
+        self.assertGreater(self.end(p, 3)[0]['size'], 100000)
+
+    def test_what_it_cannot_make_and_what_went_wrong(self):
+        p = self.program()
+        with tempfile.TemporaryDirectory() as t:
+            secret = os.path.join(t, 'secret.wav')
+            wav(secret, 3)
+            path = os.path.join(t, 'mono.wav')
+            wav(path, 3, channels=1)
+            self.send(p, 1, Path(path).read_bytes(), kind='wav')
+            self.assertEqual(self.end(p, 1)[0], {'song': 1, 'no': 'left_out', 'why': 'mono: Engine makes no Stems of it'})
+            # A list that names another file of this computer is no song, whatever its name says.
+            for n, (kind, text) in enumerate((('m3u8', '#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nfile://%s\n#EXT-X-ENDLIST\n' % secret), ('ffconcat', "ffconcat version 1.0\nfile '%s'\n" % secret),
+                                              ('../../x', 'no song at all')), 2):
+                self.send(p, n, text.encode(), kind=kind)
+                v = self.end(p, n)[0]
+                self.assertEqual(v['no'], 'left_out', v)
+            loud = os.path.join(t, 'loud.wav')
+            with wave.open(loud, 'wb') as w:
+                w.setnchannels(2), w.setsampwidth(2), w.setframerate(44100)
+                w.writeframes(b'\xff\x7f' * 44100 * 6)
+            self.send(p, 7, Path(loud).read_bytes(), kind='wav')
+            self.assertEqual(self.end(p, 7)[0], {'song': 7, 'no': 'failed', 'why': 'out of memory'})
+            self.send(p, 8, Path(secret).read_bytes(), kind='wav', limit=100000)
+            self.assertEqual(self.end(p, 8)[0]['no'], 'left_out')
+            self.send(p, 9, Path(secret).read_bytes(), kind='wav')
+            self.assertGreater(self.end(p, 9)[0]['size'], 100000)
+
+    def test_it_ends_with_the_service_in_the_middle_of_a_song(self):
+        p = self.program(PACE='30')
+        path = os.path.join(self.tmp.name, 'x.wav')
+        wav(path, 20)
+        song = Path(path).read_bytes()
+        os.remove(path)
+        self.send(p, 1, song, kind='wav')
+        self.line(p)
+        time.sleep(0.5)
+        self.assertEqual(os.listdir(self.tmp.name), [], 'the song lies on the disk')
+        p.stdin.close()
+        p.wait(10)
 
 
 class ProgramTests(Drive):

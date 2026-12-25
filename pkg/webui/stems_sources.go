@@ -49,6 +49,7 @@ type stemsSourceCache struct {
 	ready     bool
 	libs      map[string]map[string]string // lower-case library UUID -> track id -> tag
 	origins   map[string]map[string]string // lower-case library UUID -> track id -> "<origin track id> <origin library uuid>" (Desktop exports only)
+	computer  map[string]map[string]bool   // lower-case library UUID -> track ids whose Stems a computer made as a whole file (#548), as the last scan found them
 	internal  string                       // the internal library's UUID in libs
 	builtSig  string                       // signature the cache was built from
 	hasSig    bool
@@ -140,6 +141,26 @@ func stemsOriginsFromFiles(files []stems.StemFileInfo) map[string]map[string]str
 				out[uuid] = map[string]string{}
 			}
 			out[uuid][strconv.FormatInt(id, 10)] = strconv.FormatInt(oid, 10) + " " + ouuid
+		}
+	}
+	return out
+}
+
+// stemsByComputer lists the tracks whose Stems a computer made as a whole file and that lie in our folder (stems_computers.go, #548). Engine looks a drive's
+// Stems through when the drive comes in and learns of others only when it makes them itself, so its rows of these songs have no Stems icon until the drive
+// is plugged in again, although a deck that loads one has its Stems. The screen shows the icon for them. Nothing stale may be in here: a label without a
+// file does no harm, an icon would.
+func stemsByComputer(files []stems.StemFileInfo) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for uuid, tracks := range newestStemFiles(files) {
+		for id, f := range tracks {
+			if !f.Ours || f.Target != stems.TargetComputer || f.SizeBytes <= 0 {
+				continue
+			}
+			if out[uuid] == nil {
+				out[uuid] = map[string]bool{}
+			}
+			out[uuid][strconv.FormatInt(id, 10)] = true
 		}
 	}
 	return out
@@ -331,7 +352,18 @@ func (c *stemsSourceCache) finish(sig string, files []stems.StemFileInfo, err er
 		c.fails++
 		return
 	}
-	next, nextOrigins := stemsSourcesFromFiles(files), stemsOriginsFromFiles(files)
+	next, nextOrigins, computer := stemsSourcesFromFiles(files), stemsOriginsFromFiles(files), stemsByComputer(files)
+	if partial { // the libraries that were not read keep theirs
+		for uuid, ids := range c.computer {
+			if !slices.ContainsFunc(files, func(f stems.StemFileInfo) bool { return strings.EqualFold(strings.TrimSpace(f.LibraryUUID), uuid) }) {
+				computer[uuid] = ids
+			}
+		}
+	}
+	if !maps.EqualFunc(c.computer, computer, maps.Equal[map[string]bool]) {
+		c.computer = computer
+		c.version++
+	}
 	for _, f := range files {
 		if u := strings.ToLower(strings.TrimSpace(f.LibraryUUID)); u != "" && f.DriveKind == "internal" {
 			c.internal = u
@@ -474,7 +506,7 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		c.epoch = newStemsSourcesEpoch()
 	}
 	version, epoch, ready := c.version, c.epoch, c.ready
-	libs, origins := c.libs, c.origins
+	libs, origins, computer := c.libs, c.origins, c.computer
 	streams := map[string]map[string]string{} // title -> row id -> what made its Stems, as for the library's rows; "" while that is not known
 	for title, rows := range c.streams {
 		streams[title] = map[string]string{}
@@ -495,5 +527,5 @@ func (s *Server) stemsSources(w http.ResponseWriter, r *http.Request) {
 		origins = map[string]map[string]string{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs, "origins": origins, "streams": streams})
+	respond(w, map[string]any{"version": version, "epoch": epoch, "ready": ready, "libraries": libs, "origins": origins, "streams": streams, "computer": computer})
 }
