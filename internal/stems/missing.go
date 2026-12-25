@@ -83,6 +83,12 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			streamed += " || IFNULL(" + col + ", '')"
 		}
 	}
+	length := "0"
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('Track') WHERE name = 'length'`).Scan(&has); err != nil {
+		return nil, 0, err
+	} else if has > 0 {
+		length = "CAST(IFNULL(length, 0) AS INTEGER)"
+	}
 	const cols = `SELECT id, IFNULL(originTrackId, 0), IFNULL(originDatabaseUuid, ''), IFNULL(title, ''), IFNULL(artist, ''), IFNULL(album, ''),
 		IFNULL(path, ''), IFNULL(filename, ''), `
 	var out []StemFileInfo
@@ -100,7 +106,7 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 		for rows.Next() {
 			var tm TrackMeta
 			var path, filename, stream string
-			if err := rows.Scan(&tm.TrackID, &tm.OriginTrackID, &tm.OriginDatabaseUUID, &tm.Title, &tm.Artist, &tm.Album, &path, &filename, &stream); err != nil {
+			if err := rows.Scan(&tm.TrackID, &tm.OriginTrackID, &tm.OriginDatabaseUUID, &tm.Title, &tm.Artist, &tm.Album, &path, &filename, &tm.Seconds, &stream); err != nil {
 				return n, last, err
 			}
 			n, last = n+1, tm.TrackID
@@ -129,7 +135,7 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			f := StemFileInfo{Drive: opts.DriveName, DriveKind: opts.DriveKind, LibraryRoot: opts.LibraryRoot, Filename: name, NoStems: true,
 				OriginTrackID: id, OriginDatabaseUUID: lib, TrackOriginID: tm.OriginTrackID, TrackOriginUUID: strings.ToLower(tm.OriginDatabaseUUID),
 				TrackID: tm.TrackID, Title: tm.Title, Artist: tm.Artist, Album: tm.Album, TrackPath: tm.TrackPath,
-				Resolved: true, Renderable: true, LibraryUUID: uuid}
+				Resolved: true, Renderable: true, LibraryUUID: uuid, Seconds: tm.Seconds}
 			if there {
 				f.Renderable, f.BlockedReason, f.NoStems = false, BlockedHasStems, false
 			}
@@ -146,7 +152,7 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			for i, id := range chunk {
 				args[i] = id
 			}
-			if _, _, err := read(cols+streamed+` FROM Track WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...); err != nil {
+			if _, _, err := read(cols+length+", "+streamed+` FROM Track WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -156,7 +162,7 @@ func TracksWithoutStems(ctx context.Context, opts ScanOptions, q MissingQuery) (
 			_ = db.QueryRowContext(ctx, `SELECT MAX(id) FROM Track`).Scan(&top)
 		}
 		for last := int64(0); ; {
-			n, to, err := read(cols+streamed+` FROM Track WHERE id > ? ORDER BY id LIMIT ?`, last, missingPage)
+			n, to, err := read(cols+length+", "+streamed+` FROM Track WHERE id > ? ORDER BY id LIMIT ?`, last, missingPage)
 			if err != nil {
 				return nil, 0, err
 			}

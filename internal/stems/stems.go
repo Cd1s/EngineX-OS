@@ -944,6 +944,7 @@ type Backend struct {
 	Working func() (done func())
 	liveMu  sync.Mutex
 	live    *liveSegmentManager
+	songs   *songWork // whole songs (#548); nil: not offered
 }
 type flushWriter struct {
 	w    http.ResponseWriter
@@ -970,6 +971,14 @@ func (b *Backend) qualities() []string {
 }
 
 func (b *Backend) renderMemoryOK(w http.ResponseWriter, model string) bool {
+	if !b.memoryOK(model) {
+		http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
+func (b *Backend) memoryOK(model string) bool {
 	need := b.MinFree
 	if model == ModelHigh {
 		need += need / 2 // #507: htdemucs_ft peaked near 3 GB where htdemucs takes 1.9 GB
@@ -980,7 +989,6 @@ func (b *Backend) renderMemoryOK(w http.ResponseWriter, model string) bool {
 				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
 					float64(need)/(1<<30))
 			}
-			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
 			return false
 		}
 	}
@@ -1018,17 +1026,24 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		device, _ := os.Hostname()
 		w.Header().Set("Content-Type", "application/json")
 		h := map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
-			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot),
+			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": b.slotsBusy(),
 			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC},
 			"realtime": b.Name != "" && b.Name != "hpss", "realtime_protocol": liveProtocol}
 		if b.Name == Neural {
 			h["quality"], h["quality_protocol"] = b.qualities(), QualityProtocol
+		}
+		if a := b.SongAbility(); a != nil {
+			h["songs"] = a
 		}
 		json.NewEncoder(w).Encode(h)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/v1/stems/segment" {
 		b.serveLiveSegment(w, r)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == SongPath {
+		b.serveSong(w, r)
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/engine" {
@@ -1039,13 +1054,12 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "protocol required", 400)
 		return
 	}
-	select {
-	case b.Slot <- struct{}{}:
-		defer func() { <-b.Slot }()
-	default:
+	release, ok := b.takeSlot(r.Context())
+	if !ok {
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
+	defer release()
 	model := ""
 	if b.Name == Neural {
 		model = sessionModel(r.Header.Get(QualityHeader), b.qualities())

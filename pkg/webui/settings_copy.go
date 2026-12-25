@@ -31,7 +31,7 @@ var copyUIEnums = map[string][]string{
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types,
-	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -123,6 +123,9 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 	}
 	if v.StemsHome != "enginex" { // and for #545
 		delete(all, "stemsHome")
+	}
+	if v.StemsComputers != stemsComputersAll { // and for #548
+		delete(all, "stemsComputers")
 	}
 	return all
 }
@@ -235,6 +238,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	}
 	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
 		merged["stemsHome"] = json.RawMessage(`"library"`)
+	}
+	if _, ok := values["stemsComputers"]; !ok && values["stemsTarget"] != nil { // #548: the same
+		merged["stemsComputers"] = json.RawMessage(`"one"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings

@@ -6,6 +6,7 @@
   drive_stems.py --drive /Volumes/STICK --part 1/2    half of the songs; another computer takes --part 2/2
   drive_stems.py --drive /Volumes/STICK --join /Volumes/COPY    copies the Stems that another drive with the same library has and this one lacks
   drive_stems.py --drive /Volumes/STICK --list        only says what there is to do
+  drive_stems.py --songs                              (for enginex-stemsd) the same for songs that units in the network send (#548), see Songs
 
 run-home-worker (.command, .sh, .ps1) installs what this needs and starts it. The model and the quality are the ones the units get from this
 computer: High when it is installed here (--high-quality), else Standard.
@@ -25,6 +26,8 @@ import argparse
 import contextlib
 import errno
 import hashlib
+import io
+import json
 import os
 import queue
 import select
@@ -48,6 +51,8 @@ BYTES_PER_SECOND = 84000  # 640 kbit/s and the marks
 KEEP_FREE = 256 << 20  # the unit's library needs room as well
 # What FFmpeg calls the container, and the kinds of sound in it that were compared with Engine's.
 KINDS = {'mp3': ('mp3',), 'flac': ('flac',), 'wav': None, 'aiff': None, 'mov,mp4,m4a,3gp,3g2,mj2': ('aac', 'alac'), 'ogg': ('vorbis', 'opus', 'flac')}
+# FFmpeg looks into a file for its kind, and some kinds name other files or addresses to read (playlists): it may open these kinds only.
+ONLY = {'format_whitelist': ','.join(k.split(',')[0] for k in KINDS), 'protocol_whitelist': 'file'}
 
 
 class LeftOut(Exception):
@@ -270,20 +275,26 @@ def wanted(songs, lib, better=False, part=(1, 1)):
 # ---- the sound, as Engine has it
 
 def sound(path):
-    """The song as Engine decodes it for its Stems: first the rate, then float32 arrays (2, n). Measured against the real 5.4.0 Engine: the same first
-    sample, the same length and the same samples for WAV, AIFF, FLAC, ALAC, MP3 (any header), M4A and Ogg. FFmpeg does it alike, but for one thing: of an
-    M4A or Ogg file Engine keeps the end that FFmpeg takes off. Mono, surround and rates above 96 kHz: Engine makes no Stems of them."""
+    """The song (a path, or an open file that has a name) as Engine decodes it for its Stems: first the rate, then float32 arrays (2, n). Measured
+    against the real 5.4.0 Engine: the same first sample, the same length and the same samples for WAV, AIFF, FLAC, ALAC, MP3 (any header), M4A and Ogg.
+    FFmpeg does it alike, but for one thing: of an M4A or Ogg file Engine keeps the end that FFmpeg takes off. Mono, surround and rates above 96 kHz:
+    Engine makes no Stems of them."""
     import numpy as np
     import av
     from av.codec.context import Flags2
+
+    def gone():
+        return isinstance(path, str) and not os.path.exists(path)
     try:
         try:
-            box = av.open(path, metadata_errors='ignore')  # an older PyAV stops at a title it cannot read
+            box = av.open(path, metadata_errors='ignore', options=dict(ONLY))  # an older PyAV stops at a title it cannot read
         except TypeError:
-            box = av.open(path)
+            box = av.open(path, options=dict(ONLY))
     except (av.error.FFmpegError, OSError, ValueError) as e:
-        if not os.path.exists(path):
+        if gone():
             raise
+        if getattr(e, 'errno', 0) == errno.EINVAL:
+            raise LeftOut('a kind of file that Engine or this program does not know')
         raise LeftOut('cannot be opened (%s)' % (getattr(e, 'strerror', '') or e))
     with box:
         tracks = box.streams.audio
@@ -315,7 +326,7 @@ def sound(path):
                     lead = max(0, round(-packet.pts * packet.time_base * rate))  # the encoder's delay
                 frames = packet.decode()
             except av.error.FFmpegError as e:
-                if e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.ENOENT) or not os.path.exists(path):
+                if e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.ENOENT) or gone():
                     raise OSError(e.errno, 'the drive is gone')
                 bad = e.strerror or str(e)  # behind the last good sound (a tag, junk, a file cut off) it does no harm: Engine ends there too
                 continue
@@ -363,8 +374,8 @@ def sound_config(rate):
 class StemsFile:
     """The MP4 that Engine's own writer makes of a song's parts: one AAC track of eight channels, the encoder's delay in the edit list."""
 
-    def __init__(self, f, rate):
-        self.f, self.rate, self.sizes, self.data = f, rate, [], 0
+    def __init__(self, f, rate, limit=None):
+        self.f, self.rate, self.limit, self.sizes, self.data = f, rate, limit, [], 0
         self.head = box(b'ftyp', b'isom', struct.pack('>I', 512), b'isomiso2mp41') + box(b'free')
         f.write(self.head + struct.pack('>I4s', 8, b'mdat'))
 
@@ -374,6 +385,8 @@ class StemsFile:
         self.f.write(p)
         self.sizes.append(len(p))
         self.data += len(p)
+        if self.limit and self.data > self.limit:
+            raise LeftOut('too long for this computer')
 
     def finish(self, frames):
         n, rate = len(self.sizes), self.rate
@@ -456,12 +469,12 @@ class Maker:
         self.worker, self.separate = worker, worker.load_demucs()
         self.model = getattr(worker.load_demucs, 'model', self.model)
 
-    def make(self, path, out, tell=lambda seconds: None):
-        """The Stems of one song, written to the open file out."""
+    def make(self, path, out, tell=lambda seconds: None, limit=None):
+        """The Stems of one song, written to the open file out. Returns its seconds; samples is how many it has, and their rate."""
         from engine_aac import EngineEncoder
         chunks = sound(path)
         rate = next(chunks)
-        file, encoder = StemsFile(out, rate), EngineEncoder(rate, 2)
+        file, encoder = StemsFile(out, rate, limit), EngineEncoder(rate, 2)
         parts = self.worker.DemucsSeparator(2, rate, separate=self.separate)
         jobs, wrong = queue.Queue(maxsize=2), []
 
@@ -505,6 +518,7 @@ class Maker:
         if encoder.frames != frames or parts.returned != frames:
             raise RuntimeError('%d of %d samples came back' % (encoder.frames, frames))
         file.finish(frames)
+        self.samples = frames, rate
         return frames / rate
 
 
@@ -643,6 +657,134 @@ def room(d, size, made):
                    'start this again.' % (left >> 20, KEEP_FREE >> 20, count(made)))
 
 
+# ---- songs of the units in the network (#548)
+
+class Stopped(Exception):
+    """Nobody waits for this song any more."""
+
+
+class Songs:
+    """--songs: enginex-stemsd has the Stems of songs made here that units in the network send. It writes to stdin and reads from stdout:
+
+      in   {"song": 7, "size": 9000000, "kind": "mp3", "high": true, "limit": 268435456} and the song's file behind the line
+           {"hold": true}, {"hold": false}   somebody else needs the model for a moment: wait after this window, and go on
+           {"stop": 7}                       nobody waits for that song any more
+      out  {"song": 7, "at": 12.3}           so many seconds of it are separated
+           {"held": true}, {"held": false}
+           {"song": 7, "size": 7000000, "frames": 9261000, "rate": 44100, "model": "htdemucs", "sha256": "..."} and the finished Stems file behind
+                                          the line; sha256 is that of the song's file as it was decoded
+           {"song": 7, "no": "left_out", "why": "mono: ..."}   nobody can make this one this way; "failed": this computer could not; "stopped"
+
+    The song and its Stems are kept in memory; none of it is written to this computer's disk. The model stays loaded from one song to the next. When
+    stdin ends the program ends, in the middle of a song too."""
+
+    def __init__(self, source, out, maker=None):
+        self.source, self.out, self.maker = source, out, maker or Maker
+        self.model = self.high = None
+        self.todo, self.said = queue.Queue(), threading.Lock()
+        self.word, self.hold, self.stopped = threading.Condition(), False, set()
+
+    def say(self, _file=b'', **line):
+        with self.said:
+            self.out.write(json.dumps(line).encode() + b'\n')
+            if len(_file):
+                self.out.write(_file)
+            self.out.flush()
+
+    def read(self):
+        """Beside the work: a word that comes in the middle of a song is heard."""
+        try:
+            while True:
+                line = self.source.readline(4096)
+                if not line.endswith(b'\n'):
+                    break
+                v = json.loads(line)
+                if 'song' in v:
+                    data = self.source.read(v['size'])
+                    if len(data) != v['size']:
+                        break
+                    self.todo.put((v, data))
+                    del data
+                    continue
+                with self.word:
+                    if 'stop' in v:
+                        self.stopped.add(v['stop'])
+                    else:
+                        self.hold = bool(v['hold'])
+                    self.word.notify_all()
+        finally:
+            self.todo.put(None)
+            self.ended()
+
+    def ended(self):
+        os._exit(0)
+
+    def make(self, v, data):
+        n = v['song']
+
+        def tell(seconds):
+            with self.word:
+                if self.hold and n not in self.stopped:
+                    self.say(held=True)
+                    self.word.wait_for(lambda: not self.hold or n in self.stopped)
+                    self.say(held=False)
+                if n in self.stopped:
+                    raise Stopped
+            self.say(song=n, at=round(seconds, 1))
+        tell(0)
+        if self.model is None or self.high != bool(v.get('high')):
+            self.model = None  # one model at a time: the other one's memory goes first
+            self.model, self.high = self.maker(bool(v.get('high'))), bool(v.get('high'))
+        song, out = io.BytesIO(data), io.BytesIO()
+        song.name = 'song.' + ''.join(c for c in str(v.get('kind', '')) if c.isalnum())[:5]
+        self.model.make(song, out, tell, limit=v.get('limit'))
+        (frames, rate), file = self.model.samples, out.getbuffer()
+        self.say(file, song=n, size=len(file), frames=frames, rate=rate, model=self.model.model, sha256=hashlib.sha256(song.getbuffer()).hexdigest())
+        print('Stems for a unit: %d s of music in %s' % (frames / rate, 'High' if self.high else 'Standard'), file=sys.stderr, flush=True)
+
+    def serve(self):
+        threading.Thread(target=self.read, daemon=True).start()
+        while True:
+            job = self.todo.get()
+            if job is None:
+                return
+            n = job[0]['song']
+            try:
+                self.make(*job)
+            except Stopped:
+                self.say(song=n, no='stopped')
+            except LeftOut as e:
+                self.say(song=n, no='left_out', why=str(e)[:200])
+            except Exception as e:
+                why = (str(e).splitlines() or [''])[0] or type(e).__name__
+                print('Stems for a unit did not work: %s' % why, file=sys.stderr, flush=True)
+                self.model = None  # whatever it was: the next song begins anew
+                self.say(song=n, no='failed', why=why[:200])
+            self.stopped.discard(n)
+            job = None
+
+
+def able():
+    """Can this computer make whole Stems files? None, or why not."""
+    import worker
+    if worker.available_engine() is None:
+        return 'The model is not installed on this computer.'
+    try:
+        from engine_aac import EngineEncoder
+        EngineEncoder(44100, 2)
+    except RuntimeError as e:
+        return 'This computer cannot write Stems files (%s).' % e
+    return None
+
+
+def serve_songs():
+    """What libraries print must not get between the lines: stdout is ours alone, theirs goes where the errors go."""
+    out = os.fdopen(os.dup(1), 'wb')
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    Songs(sys.stdin.buffer, out).serve()
+
+
 def still_there(lib, uuid, made=None):
     """Is this still the drive we began with? Another one may lie at the same place meanwhile."""
     try:
@@ -769,12 +911,23 @@ def main(argv=None):
     p.add_argument('--join', metavar='DRIVE', help='copy the Stems that this other drive with the same library has')
     p.add_argument('--list', action='store_true', help='say what there is to do, and make nothing')
     p.add_argument('--offer', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--songs', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--songs-check', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     for f in (sys.stdout, sys.stderr):
         if hasattr(f, 'reconfigure'):
             f.reconfigure(errors='replace')  # a title that this console has no letters for
     if a.offer:
         offer()
+        return 0
+    if a.songs or a.songs_check:
+        sys.path.insert(0, HERE)
+        why = able()
+        if why:
+            print(why, file=sys.stderr)
+            return 1
+        if a.songs:
+            serve_songs()
         return 0
     try:
         n, _, of = a.part.partition('/')
@@ -802,14 +955,9 @@ def main(argv=None):
             return 0
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         sys.path.insert(0, HERE)
-        import worker
-        if worker.available_engine() is None:
-            raise Stop('The model is not installed on this computer. Start this with run-home-worker, it installs what is needed.')
-        try:
-            from engine_aac import EngineEncoder
-            EngineEncoder(44100, 2)
-        except RuntimeError as e:
-            raise Stop('This computer cannot write Stems files (%s). Start this with run-home-worker, it installs what is needed.' % e)
+        why = able()
+        if why:
+            raise Stop(why + ' Start this with run-home-worker, it installs what is needed.')
         high = a.quality != 'standard' and 'high' in ask_worker()
         if a.quality == 'high' and not high:
             raise Stop('High quality is not installed on this computer: start the helper once with --high-quality (-HighQuality on Windows).')

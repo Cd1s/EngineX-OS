@@ -623,6 +623,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if isDeckStateDir(cfg.StateDir) { // on the deck, not in tests
 		s.startLoudnessDrive()
 	}
+	s.restoreStemsList()
 	s.syncDVSProcess(initUI)
 	s.mux.HandleFunc("GET /api/mounts", s.handleMounts)
 	s.mux.HandleFunc("POST /api/mounts", s.handleMounts)
@@ -1055,6 +1056,7 @@ func (s *Server) Close() {
 		tgq.close()
 	}
 	s.stopLoudnessDrive()
+	s.closeStemsComputers()
 	s.offline.wait()
 }
 

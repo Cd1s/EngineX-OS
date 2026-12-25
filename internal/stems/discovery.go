@@ -42,6 +42,10 @@ type Beacon struct {
 	Hostname         string `json:"hostname"`
 	Realtime         bool   `json:"realtime,omitempty"`
 	RealtimeProtocol int    `json:"realtime_protocol,omitempty"`
+	// #548: this computer makes whole songs (the version of SongPath), so many at once, and these are its Stems qualities.
+	Songs       int      `json:"songs,omitempty"`
+	SongsAtOnce int      `json:"songs_at_once,omitempty"`
+	Qualities   []string `json:"quality,omitempty"`
 }
 
 // LANState is what the deck console shows about the home renderer.

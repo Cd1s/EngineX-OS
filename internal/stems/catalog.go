@@ -136,6 +136,8 @@ type StemFileInfo struct {
 	// Cut: a computer made these Stems, and the file is far too small for the song. Up to 5.4.0.5 r4 a song of up to a minute got
 	// silent Stems after three seconds and counted as made (#576).
 	Cut bool `json:"cut,omitempty"`
+	// Seconds is the song's length in the library, 0 when it is not known.
+	Seconds int64 `json:"-"`
 	// NoStems marks a song without Stems (missing.go, #549): Filename is the name its Stems will have, nothing is on the drive yet.
 	NoStems bool `json:"noStems,omitempty"`
 }
@@ -768,7 +770,7 @@ func ScanLibrary(ctx context.Context, opts ScanOptions) ([]StemFileInfo, error) 
 			}
 		}
 		info.EngineLabel = EngineLabel(info.Engine, info.Model, info.Target, info.Host, info.Fallback)
-		info.Cut = isCut(info, seconds)
+		info.Cut, info.Seconds = isCut(info, seconds), seconds
 
 		files = append(files, info)
 	}
@@ -796,7 +798,7 @@ func ResolveRemovedStem(ctx context.Context, opts ScanOptions, name string, loca
 		return StemFileInfo{}, false
 	}
 	info := StemFileInfo{LibraryRoot: opts.LibraryRoot, LibraryUUID: l.dbUUID, OriginTrackID: oid, OriginDatabaseUUID: uuid}
-	resolveStemTrack(&info, l, opts)
+	info.Seconds = resolveStemTrack(&info, l, opts)
 	return info, info.Renderable
 }
 

@@ -40,7 +40,7 @@ def extract_fn(src, name):
     raise AssertionError(f"unterminated {name}")
 
 
-def i18n_lines(src, pattern=r"^stems(Mgr|Block)\w*:\["):
+def i18n_lines(src, pattern=r"^stems(Mgr|Block|Helper)\w*:\["):
     return [l for l in src.splitlines() if re.match(pattern, l)]
 
 
@@ -60,7 +60,8 @@ FUNCS = ["fmtBytes", "stemKey", "stemItem", "stemRowOk", "filteredStems", "selec
 OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsWhy", "stemsRequestRow", "renderStemsProblems", "stemsProblemRows", "stemsEngineText",
                   "stemsDeckIdleMin", "renderStemsWarn", "stemsSearchInput", "stemsRetry", "stemsAckedSeen", "loadStemsFiles",
                   "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsFilter",
-                  "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "renderStemsRun", "renderStemsAway"]
+                  "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "renderStemsRun", "renderStemsAway",
+                  "renderStemsHelpers", "stemsAll"]
 
 PRELUDE = r"""
 const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
@@ -85,6 +86,7 @@ def run_node(body, timeout=60, extra_funcs=(), analyze_i18n=False):
     code += "let stemsEpoch='',stemsLive=0,stemsLost=0,stemsIdleMin=0,stemsSearchTimer=null;\n"
     code += "let stemsAcked=new Map(),stemsRefreshFails=0,stemsRefreshIn=0;\n"
     code += "let stemsReqSent=0,stemsReqApplied=0,stemsFilesSent=0,stemsFilesApplied=0,stemsNone=null,stemsNoneSent=0,stemsNoneApplied=0;\n"
+    code += "let lastUI=null;\n"
     code += "let stemsLooks=0,stemsLookAt=null,stemsLookErr='',stemsLookTimer=0;\n"
     if "srvText" not in extra_funcs:
         code += "const srvText=x=>x;\n"
@@ -179,6 +181,35 @@ const out={};
 for(const [act,row] of [['delete',desk],['delete',deck],['recalculate',desk],['recalculate',deck]]){
   msgs=[];await stemsRequest(act,[row]);out[act+'/'+row.engine]=msgs[0].includes(W)}
 console.log(JSON.stringify(out));process.exit(0)"""
+
+    # #548: all computers of the network share a list.
+    def test_the_computers_that_share_a_list_are_named_with_what_they_do_in_every_language(self):
+        r = run_node("""
+const v={requests:[{status:'running',action:'render',trackId:1,title:'One',computer:'Mac'}],progress:{done:3,left:27,secondsLeft:600},computers:[
+ {name:'Mac',made:12,state:'works',songs:[{title:'One',state:'made',percent:43},{title:'Two',state:'waits'}]},
+ {name:'PC',made:0,state:'works',songs:[{title:'<b>Three</b>',state:'sends'}]},{name:'Old',made:3,state:'away'}]};
+api=async p=>v;const out={};
+for(lang of LANGS){await showStemsRequests();clearTimeout(stemsPoll);out[lang]=$('stemsHelpers').children.map(r=>all(r).map(e=>e.textContent).filter(Boolean))}
+out.shown=!$('stemsHelpers').hidden;delete v.computers;await showStemsRequests();clearTimeout(stemsPoll);out.gone=$('stemsHelpers').hidden&&!$('stemsHelpers').children.length;
+console.log(JSON.stringify(out));process.exit(0)""")
+        self.assertEqual(r["en"], [["Mac", "One: 43 % \u00b7 next: Two \u00b7 12 made"], ["PC", "gets <b>Three</b>"], ["Old", "is not there right now \u00b7 3 made"]])
+        self.assertTrue(r["shown"] and r["gone"], r)
+        for lang in ("zh-Hans", "zh-Hant", "es"):
+            self.assertEqual([c[0] for c in r[lang]], ["Mac", "PC", "Old"])
+            self.assertTrue(all("stems" not in c[1] and "{" not in c[1] and c[1] != e[1] for c, e in zip(r[lang], r["en"])), r[lang])
+
+    def test_with_all_computers_the_question_says_where_the_stems_play(self):
+        r = run_node("""
+let msgs=[];globalThis.confirm=m=>{msgs.push(m);return false};api=async()=>({requests:[]});
+const row={libraryUuid:'u',trackId:1,renderable:true,engine:'deck'},out={};
+for(const [name,ui] of [['one',{stemsComputers:'one',stemsTarget:'auto'}],['all',{stemsComputers:'all',stemsTarget:'auto'}],['local',{stemsComputers:'all',stemsTarget:'local'}]]){
+ lastUI=ui;out[name]={};for(const act of ['render','recalculate','delete']){msgs=[];await stemsRequest(act,[row]);out[name][act]=msgs[0]}}
+console.log(JSON.stringify(out));process.exit(0)""")
+        for act in ("render", "recalculate"):
+            self.assertIn("only on decks with this EngineX version", r["all"][act])
+            self.assertNotIn("only on decks with this EngineX version", r["one"][act])
+        self.assertEqual(r["all"]["delete"], r["one"]["delete"])
+        self.assertEqual(r["local"], r["one"])
 
     def test_post_is_chunked_at_200(self):
         r = run_node("""

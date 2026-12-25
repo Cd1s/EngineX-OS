@@ -24,6 +24,7 @@ type batchActivity struct {
 	at, bridgeAt    time.Time
 	uiBusyUntil     time.Time
 	active, loading bool
+	known           bool // the screen has told it a moment ago
 }
 
 func (s *Server) observeBatchDecks(r *http.Request) {
@@ -43,11 +44,20 @@ func (s *Server) observeBatchDecks(r *http.Request) {
 	a.Unlock()
 }
 
+// decksKnown reports whether the unit's screen has told lately what its decks do. It does only while something wants to know (deckClockWanted). Call
+// deckBusy first.
+func (s *Server) decksKnown() bool {
+	a := &s.libraryAnalysis.activity
+	a.Lock()
+	defer a.Unlock()
+	return a.known || time.Since(a.at) < 3*time.Second
+}
+
 func (s *Server) deckBusy(path string) (playing, loading bool) {
 	a := &s.libraryAnalysis.activity
 	a.Lock()
 	if time.Since(a.bridgeAt) > 250*time.Millisecond {
-		a.active, a.loading, _ = bridge.DeckActivityState()
+		a.active, a.loading, a.known = bridge.DeckActivityState()
 		a.bridgeAt = time.Now()
 	}
 	playing, loading = path == "" && a.active, a.loading || s.analyzerDeckLoads.Load() > 0

@@ -281,6 +281,7 @@ var (
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
 	uiStemsEqPasts        = []string{"louder", "only"}     // #541
 	uiStemsHomes          = []string{"library", "enginex"} // #545
+	uiStemsComputers      = []string{stemsComputersOne, stemsComputersAll}
 	uiJogNudgeMaxes       = []string{"100", "150", "200"}
 	uiSrcModes            = []string{"sinc", "cubic", "direct"}
 	uiTrackSounds         = []string{"clean", "stock"} // #464
@@ -674,9 +675,10 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
-	StemsEqPast          string   `json:"stemsEqPast"`  // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
-	StemsHome            string   `json:"stemsHome"`    // #545: where the deck puts the Stems it makes for a drive's track: library (Engine's way, the default) or enginex (stems_home.h)
-	EqModeBadges         bool     `json:"eqModeBadges"` // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
+	StemsEqPast          string   `json:"stemsEqPast"`    // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
+	StemsHome            string   `json:"stemsHome"`      // #545: where the deck puts the Stems it makes for a drive's track: library (Engine's way, the default) or enginex (stems_home.h)
+	StemsComputers       string   `json:"stemsComputers"` // #548: who makes a list of the Stems Manager: one (Engine, one song at a time, the default) or all (every computer of the network at once, stems_computers.go)
+	EqModeBadges         bool     `json:"eqModeBadges"`   // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
 	ProfileLoadMode      string   `json:"profileLoadMode"`
@@ -884,7 +886,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder", StemsHome: "library",
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1189,6 +1191,10 @@ func (s *Server) loadUI() uiSettings {
 		case "stems_eq_past":
 			if slices.Contains(uiStemsEqPasts, val) {
 				v.StemsEqPast = val
+			}
+		case "stems_computers":
+			if slices.Contains(uiStemsComputers, val) {
+				v.StemsComputers = val
 			}
 		case "stems_home":
 			if slices.Contains(uiStemsHomes, val) {
@@ -1654,6 +1660,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.StemsEqPast != "louder" && slices.Contains(uiStemsEqPasts, v.StemsEqPast) {
 		text += "stems_eq_past=" + v.StemsEqPast + "\n"
 	}
+	if v.StemsComputers == stemsComputersAll {
+		text += "stems_computers=" + v.StemsComputers + "\n"
+	}
 	if v.StemsHome != "library" && slices.Contains(uiStemsHomes, v.StemsHome) {
 		text += "stems_home=" + v.StemsHome + "\n"
 	}
@@ -1876,7 +1885,7 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 	if preparing, _ := s.usbPreparingState(now); preparing {
 		return true
 	}
-	if s.liveStemsReadyAndEnabled() {
+	if s.liveStemsReadyAndEnabled() || s.stemsMgr.computers.tells.Load() { // the drive is read with care while a deck plays (stems_disk.go)
 		return true
 	}
 	m := s.modsManager()
@@ -2730,6 +2739,14 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.StemsEqPast = q.Get("stemsEqPast")
 	}
+	if q.Has("stemsComputers") {
+		if !slices.Contains(uiStemsComputers, q.Get("stemsComputers")) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StemsComputers = q.Get("stemsComputers")
+	}
 	if q.Has("stemsHome") {
 		if !slices.Contains(uiStemsHomes, q.Get("stemsHome")) {
 			s.uiMu.Unlock()
@@ -3547,6 +3564,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("webdav") || q.Has("nas") {
 		s.notifySharePeers()
+	}
+	if q.Has("stemsComputers") || q.Has("stemsTarget") {
+		s.wakeStemsComputers()
 	}
 	if v.SdHighSpeed != prevSdHighSpeed && boardCapabilities(imagePrefix(deviceCompatible())).SDHighSpeed {
 		if _, serr := s.applySDHighSpeed(v.SdHighSpeed); serr != nil {

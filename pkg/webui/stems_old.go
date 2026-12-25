@@ -190,6 +190,11 @@ func (s *Server) settleWaiting(left int, now time.Time) {
 		if lib.ReadOnly {
 			continue
 		}
+		sweepStemsParts(lib.LibRoot, func(p string) bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			return st.computers.parts[p]
+		})
 		files, _ := os.ReadDir(filepath.Join(lib.LibRoot, filepath.FromSlash(stemsOldDir)))
 		for _, f := range files {
 			settleOldStems(lib.LibRoot, strings.TrimSuffix(f.Name(), stemsOldOurs))

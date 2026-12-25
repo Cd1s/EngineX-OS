@@ -338,14 +338,14 @@ func TestConsoleSongsWithoutStems_549(t *testing.T) {
 	}
 	var code strings.Builder
 	for _, name := range []string{"stemKey", "stemItem", "stemRowOk", "stemLeftover", "stemRowPick", "stemsNoneOn", "stemsNoneAll", "stemsNoneFits", "loadStemsNone", "stemsWaits", "stemsLook", "stemsLookPoll", "stemsLookSay", "stemsFilter", "filteredStems",
-		"selectedStemRows", "syncStemsButtons", "fillStemsFilter", "renderStemsFiles", "loadStemsFiles", "stemsRequest"} {
+		"selectedStemRows", "syncStemsButtons", "fillStemsFilter", "renderStemsFiles", "loadStemsFiles", "stemsAll", "stemsRequest"} {
 		line := regexp.MustCompile(`(?ms)^(?:async )?function ` + name + `\(.*?^(?:async function|function|//|let |\$\()`).Find(page)
 		if line == nil {
 			t.Fatalf("the page has no %s", name)
 		}
 		code.Write(line[:strings.LastIndex(string(line), "\n")+1])
 	}
-	script := `const T={stemsMgrNone_audio_missing:1,stemsMgrBlock_audio_missing:1},t=(k,...a)=>k+(a.length?'('+a.join(',')+')':''),fmtBytes=n=>n+'B',stemsEngineText=f=>f.engine,lang='en';let stemsFilesSent=0,stemsFilesApplied=0,lastStemsData=null,stemsHadLive=false,stemsLost=0;
+	script := `const T={stemsMgrNone_audio_missing:1,stemsMgrBlock_audio_missing:1},t=(k,...a)=>k+(a.length?'('+a.join(',')+')':''),fmtBytes=n=>n+'B',stemsEngineText=f=>f.engine,lang='en';let stemsFilesSent=0,stemsFilesApplied=0,lastStemsData=null,lastUI=null,stemsHadLive=false,stemsLost=0;
 let stemsLooks=0,stemsLookAt=null,stemsLookErr='',stemsLookTimer=0;const srvText=x=>x;const stemsAcked=new Map(),stemsWhy=x=>x,stemsSelected=new Set();let stemsNone=null,stemsNoneSent=0,stemsNoneApplied=0;let said='';const notice=m=>{said=m},showStemsRequests=async()=>{};
 class El{constructor(){this.children=[];this.value='';this.textContent=''}append(...c){this.children.push(...c)}replaceChildren(...c){this.children=c}get options(){return this.children}}
 const els={},$=id=>els[id]||(els[id]=new El()),document={createElement:()=>new El()};const asked=[];let confirm=async(m,b)=>{asked.push(m+' ['+b+']');return true};let busy=null;const action=f=>busy=f();
