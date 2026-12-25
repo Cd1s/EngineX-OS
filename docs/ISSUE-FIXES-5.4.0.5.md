@@ -1571,3 +1571,76 @@ No real unit has run r4 before its release. Regression checklist walk: every row
 ### 9.6 Issues
 
 `#517`, `#550`, `#551` answered and closed with this release. Before it, on the maintainer's word: `#470`, `#537`, `#538`, `#540`, `#541`, `#542`, `#545`, `#546`, `#549` (done in r2 and r3), and `#552`: every model has a thread in the new Discussions.
+
+## 10. Re-release `v5.4.0.5-r5`
+
+- **Published**: 2026-12-25 07:11:58 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r5>, titled "EngineX OS 5.4.0.5 r5", Latest; tag `v5.4.0.5-r5` = commit `a80e9f97cc2793b5d82a9755ad4a6699eb342a55`. All 23 assets have the digests of the build, the signature verifies against the built-in key and is refused for another tag, all 20 download links of the README answer 200. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` to `v5.4.0.5-r4` keep their own files.
+- **Why**: what users reported after r4. The largest: a folder with 632 songs that took 110 seconds on a real PRIME 4+ (`#508`, the cause is in the official software and in the unit's kernel), a CDJ or a server that does not open without internet (`#570`, official 5.4.0), Stems of short songs made by a computer that were silent after three seconds and still counted as done (found while looking for the broken sessions of `#576`, ours), and three of the four points of a DJ with turntables (`#333`).
+- **Release tag**: `v5.4.0.5-r5` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `-r2` to `-r4` sees `v5.4.0.5-r5` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `a80e9f97cc2793b5d82a9755ad4a6699eb342a55`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r5` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r4`, tag commit `ae29f0faa` and its images as published on 2026-12-24.
+- **Not in r5**: Key Lock on a deck that a record drives (`#333`, `#506`: it holds the key, but the deck stands still after PLAY was pressed on and off while the record turns), `#548` several computers that make Stems at once, Stems straight from a drive that is plugged into the computer (`#576`), `#571` a unit that starts in Computer Mode, `#573` buttons for jobs, `#534` tiles for Mods.
+
+### 10.1 Scope
+
+Rows marked "r5:" in section 1 and checklist rows 1171 to 1195.
+
+Not a function: SYSTEM ONE's package is 77.03 MiB unpacked, and the build stopped at 77. 8 MiB have to stay free after an installation over USB; the limit had been reckoned with 85 MiB for an image that holds 85.97 (22,007 blocks). It goes by the real number now, a test holds it to the installer's own image, and the finished packages were installed with the installer's code: 8.90 MiB stay free on SYSTEM ONE, 10 to 12 on the other seven (row 708).
+
+### 10.2 Verification
+
+- **Every repair in this version was read by a second reader** who had not written it. What readers and the race detector found was repaired before the release: a list of songs that would have gone on waiting after the service that made it had crashed, and a last block of Stems that could still be on its way when its session ended. Left as it is, a double fault: when a library is found damaged right after waiting edits were written into it, and the drive refuses the queue at that same moment, the older copy is restored without them (the damaged file is kept aside).
+- **Folders on a large card** (`#508`): the real Engine software on a 476 GiB exFAT card that gives one piece at a time, internal memory with a unit's speed, the first opening of 632 songs, r4 / r5: PRIME 4+ 43.1 / 2.8 s, SC5000 49.1 / 3.5 s, PRIME 4 G2 50.3 / 3.2 s. The unit's kernel version (6.18.57) in a virtual machine with a card at the reporter's speed, songs opened beside Engine's own look through 1,300 folders: 124.0 / 4.4 s; the reporter had measured 110 s.
+- **Without internet** (`#570`): the real software of SC6000, SC LIVE 4, PRIME 4, PRIME 4 G2 and SYSTEM ONE beside a computed CDJ-3000 and a WebDAV server, with nothing but the cable and with Wi-Fi that leads nowhere: lists and songs open, and WAV, AIFF, ALAC, AAC and Ogg play. With the software of r4 the CDJ never opened. TIDAL and Deezer say "No connection".
+- **LOAD from a stick** (`#475`), the real SC LIVE 4 software, official 5.4.0 / 5.4.0.4 r4 / 5.4.0.5 / r4 / r5, from the press to a song that can be played: WAV 202 / 175 / 260 / 197 / 194 ms, MP3 of 10 MB 1017 / 1043 / 1081 / 1044 / 1024 ms, FLAC 161 / 178 / 238 / 248 / 158 ms: no version of ours slows it down.
+- **Turntables** (`#333`), computed records through a modelled pickup and sound input, the real software of PRIME 4, PRIME 4+ and PRIME 4 G2: backspins over 2 to 10 turns at 2 to 15 times the speed end within 0.04 s of the record's place, up to 14 s off before; the BPM needs at most three corrections of under 0.1 after the slider stops, 23 of up to 0.7 before; the width of the waveform changes by 0.03 % at the most after that, 1.08 % in eight to ten jerks before.
+- **Stems made by a computer** (`#576`), the real SC LIVE 4 software with a computer in the network: three songs of 60 s have 4.8 MB each, 0.33 MB with r4; a computer that stands still for 200 s in the middle of a song, and one that appears after 100 s: every song complete in High quality.
+- GitHub's machines (x86): the complete Go, Python, C and page tests, all six parts green on this commit. An ARM machine: 325 units with 2,494 tests, among them 195 C programs built for the decks' processors and run with the three official Engine programs, and every Python test with the official screens; one timing test stumbled beside the others and passed by itself. That run was on `b13a38cca`; after it only the size check of the packages, the Stems Manager's mark for incomplete Stems and two tests changed.
+
+### 10.3 Upgrade gates (`v5.4.0.5-r4` images -> `v5.4.0.5-r5`)
+
+Old images: `v5.4.0.5-r4`; `GATE_RELEASE_TAG=v5.4.0.5-r5`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 350 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 350 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 400 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 418 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 417 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 429 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 386 s |
+
+### 10.4 Artifacts SHA-256 (`v5.4.0.5-r5`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `39a71c03a0d4278d9275254eca0872542be747a008da953c5d296aa4a5bc1033` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `e42959fb29acebda50c2b4488c5495e140a79aecc1cab1377306e19590880771` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `174b54bac42e049db5ac61e10ad385bafeb2d4e97a1e26e9ccca1630c5f32c95` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `39a71c03a0d4278d9275254eca0872542be747a008da953c5d296aa4a5bc1033` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `39a71c03a0d4278d9275254eca0872542be747a008da953c5d296aa4a5bc1033` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `0e7287b3748fa62504f335006419af8fef1131db2c334867ec54f2a5147040ab` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `f7bc3eb6d8f2a4cf7d4e1f61dcf321a30dd38d1eda8ae82b4e2ab4da423e3b8e` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `0c3e8f3c7914bce310b70cf829641af791a579a3604d3f7c7894333580b87188` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `6e7489ea50f945175391836366c537373cd77e0367b19cedebd57625da04c1e8` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `0c3e8f3c7914bce310b70cf829641af791a579a3604d3f7c7894333580b87188` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `0c3e8f3c7914bce310b70cf829641af791a579a3604d3f7c7894333580b87188` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `a8bc9b55bbe2ab354e5bad21e4ed68f1cedb154833ecca0c5f56c53e736bab4f` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `a8bc9b55bbe2ab354e5bad21e4ed68f1cedb154833ecca0c5f56c53e736bab4f` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `0c98e39cc4eb928435b1615a8a25a76d3635ad5458acc59b5aea09dd25794dd9` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `f057c2416c922aba87917fc848892eaab6894b810be9b77f327dfc9885e6dc57` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `97d22bed8c085d9be43634083cfaa12132bfe51235a623ee70f18cb9408bbaf3` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `13404c24b76ea06a0b31c3eb4a8e3b0b56a66f3bc537105cfd6d62b49079f917` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `ea5fc49ccdf63386b2f322b16959efbb18518101056cb5e359823f3b96ccd430` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `bfd475d1833bacf499c6d9ee07293d118db24c2e85e35ac6884f72f70c9689e2` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `3fde635a396ec75f0a8b6426e933fa66746b97a121a3ffcc55044ad799083b21` |
+| `RELEASE-TAG.txt` | `9ef1d863139f89892e70b3daf6c0cdefbd5dfe36e25c8473ab7961df3b9f8c00` |
+
+### 10.5 Real-deck impact and regression checklist walk
+
+No real unit has run r5 before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: a large exFAT card with many folders right after a start (`#508`), a CDJ with only the cable (`#570`), a fast backspin on a real turntable (`#333`), a list of songs with a computer (`#576`).
+
+### 10.6 Issues
+
+Closed with the release, each with an answer to its reporter: `#508`, `#505`, `#570`, `#553`. Answered, closed before: `#549`, `#475`. Answered and open: `#576` (Stems straight from a drive that is plugged into the computer), `#333` and `#506` (Key Lock and Slip on a deck that a record drives). Untouched: `#571`, `#573`, `#548`, `#534`.
