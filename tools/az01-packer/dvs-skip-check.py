@@ -80,7 +80,8 @@ def run(ask):
     moves, place = [(100.0, steady(1, 1.5)), (UP, 0.6)], 1.5
     for grooves, seconds in ((0, 6), (-1, 3), (2, 3), (-3, 5), (1, 3)):  # at 2.1, 8.1, 11.1, 14.1, 19.1
         place += grooves * GROOVE; moves.append((place, steady(1, seconds + MORE))); place += seconds + MORE
-    rows = play(ask, moves + [(UP, 1), (40.0, steady(1, 2 + MORE)), (42.0 + MORE - GROOVE, steady(1, 4 + MORE))], 28.5 + 7 * MORE,  # 23.1, 25.1
+    down = place + 20.3  # 40.0 without SBX_LATE, 10 s behind it is the track; nearer it would be a needle that skipped
+    rows = play(ask, moves + [(UP, 1), (down, steady(1, 2 + MORE)), (down + 2 + MORE - GROOVE, steady(1, 4 + MORE))], 28.5 + 7 * MORE,  # 23.1, 25.1
                 act=(16.5 + 4 * MORE, lambda: ask.seek(d, 100)))
     got = takes(rows)
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
@@ -105,9 +106,9 @@ def run(ask):
               "up for 15 s and put down 0.6 s further on: seen, the track is where the record is (%.2f, before %.2f)" % (got[-1][1], got[-2][1] if len(got) > 1 else 0))
 
     # A hand stops the record, the needle jumps a groove under it, and the hand lets go; then the needle is lifted, put down at 40 s and hops a groove back at once.
-    stops = 1.5 + 4 + 0.03
-    held = [(1.5, np.concatenate([steady(1, 4), ramp(1, 0, 0.06), steady(0, 0.5)])), (stops - GROOVE, np.concatenate([steady(0, 0.2), ramp(0, 1, 0.1), steady(1, 3 + 2 * MORE)]))]
-    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6)] + held + [(UP, 0.8), (40.0, steady(1, 0.15)), (40.15 - GROOVE, steady(1, 4 + MORE))], 14.6 + 3 * MORE))
+    stops = 1.5 + 4 + MORE + 0.03
+    held = [(1.5, np.concatenate([steady(1, 4 + MORE), ramp(1, 0, 0.06), steady(0, 0.5)])), (stops - GROOVE, np.concatenate([steady(0, 0.2), ramp(0, 1, 0.1), steady(1, 3 + 2 * MORE)]))]
+    got = takes(play(ask, [(100.0, steady(1, 1.5)), (UP, 0.6)] + held + [(UP, 0.8), (40.0, steady(1, 0.15)), (40.15 - GROOVE, steady(1, 4 + MORE))], 14.6 + 4 * MORE))
     ask.say("needle drops, track - record, spread:", "; ".join("%d %.2f %.2f" % g for g in got))
     first = [g[1] for g in got if g[1] > -5]
     ask.check(len(first) >= 2 and max(first) - min(first) < NEAR, "a groove skipped under a hand that holds the record: the track stays as far from its record (%s)" % ", ".join("%.2f" % v for v in first))

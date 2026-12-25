@@ -10452,6 +10452,8 @@ static int hook_keylock_first(void *self) {
  * 9e-10 after eleven. And upwards: the reader keeps the part of its first frame with the count of all it has given out, and one just below a whole
  * number is rounded up when that count is large, which was a sample less after 44 seconds. The sound stays at its place: the part is reckoned with. */
 static void hook_keylock_begin(void *reader) {
+    struct dvs_read *const read = dvs_read_of(reader);
+    if (read) read->shift = 0; // another song, another place: what was made good before belongs to the last one
     void *stretcher = SONG_FIELD(reader, READER_STRETCHER, void *), *source = SONG_FIELD(reader, READER_SOURCE, void *);
     const int efficient = SONG_FIELD(keylock_core(stretcher), 0, uintptr_t) == keylock_cores[KEYLOCK_EFFICIENT];
     double *const from = (double *)((char *)reader + READER_START);
@@ -10501,7 +10503,7 @@ static void hook_keylock_begin(void *reader) {
     else if (on) *from = begun; // the stretcher counts its place from there
 }
 
-static double keylock_whole(double x) { return (double)(int32_t)x; }
+static double keylock_whole(double x) { return (double)(int32_t)x; } // beyond 13 hours of sound both processors stop at the last number, and Engine's own answer stays (dvs_read_sound)
 
 /* At another speed the reader counts its places anew and goes on at a whole sample: a deck that a record drives makes that good. */
 static void keylock_tell(double speed, void *reader) {
@@ -10528,6 +10530,7 @@ static void hook_keylock_read(double at, void *reader, int channels, float *out)
     const struct song_tables *t = __atomic_load_n(&song_on, __ATOMIC_RELAXED) ? __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) : NULL;
     const unsigned guard = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
     if (!t || guard >= SONG_GUARD_LAST) return;
+    if (!__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED); // song_guard.h watches this one as well
     const struct dvs_sound now = keylock_sound(reader, READER_NOW), other = keylock_sound(reader, READER_OTHER);
     dvs_read_sound(r, guard ? t->less : channels > 2 ? t->parts : t->song, &now, &other, SONG_FIELD(reader, READER_LAST, double), (uint32_t)channels, out);
 }

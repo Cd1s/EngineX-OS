@@ -196,9 +196,9 @@ static void rt_ts_start(void *ts, const void *event) { (void)event; ((unsigned c
 static void rt_ts_stop(void *ts, const void *event) { (void)event; ((unsigned char *)ts)[DVS_TS_HELD] = 0; rt_keys_held++; }
 static void rt_ts_nudge(void *ts, const void *event) { (void)ts; rt_keys_told += ((const double *)event)[DVS_EV_RATIO] > 0.9; }
 /* And the reader of its sound (dvs_read.h): two blocks for eight channels, a place that is counted anew at every new speed, as in Engine. */
-static struct rt_dvs_reader { _Alignas(16) char is[512], sound[2][256]; double at; } rt_dvs_readers[2];
+static struct rt_dvs_reader { _Alignas(16) char is[512], sound[2][256]; double at; } rt_dvs_readers[4];
 static float rt_dvs_sound[1024];
-static const void *rt_dvs_chain[2][2][8];
+static const void *rt_dvs_chain[4][2][8];
 static unsigned rt_dvs_read, rt_dvs_not;
 #define RT_DVS(r, off, type) (*(type *)(void *)((char *)(r) + (off)))
 static double rt_whole(double x) { return (double)(int64_t)x; }
@@ -212,7 +212,7 @@ static void rt_dvs_one(double at, void *reader, int channels, float *out) {
     for (int c = 0; c < channels; c++) out[c] = 9.0f;
 }
 static int rt_dvs_tempo(double speed, void *reader) {
-    if (reader != (void *)&rt_dvs_readers[0] && reader != (void *)&rt_dvs_readers[1]) return 0;
+    if ((struct rt_dvs_reader *)reader < rt_dvs_readers || (struct rt_dvs_reader *)reader >= rt_dvs_readers + 4) return 0;
     const double last = RT_DVS(reader, READER_LAST, double), to = last / speed / RT_DVS(reader, READER_STRETCH, double);
     RT_DVS(reader, READER_STRETCH, double) = RT_DVS(reader, READER_STRETCH + 8, double) = 1 / speed;
     RT_DVS(reader, READER_LAST, double) = to;
@@ -226,7 +226,7 @@ static void rt_dvs_init(void) {
     keylock_read = rt_dvs_one;
     dvs_reader_class = (uintptr_t)rt_dvs_chain;
     for (unsigned i = 0; i < 1024; i++) rt_dvs_sound[i] = 0.25f;
-    for (unsigned d = 0; d < 2; d++) {
+    for (unsigned d = 0; d < 4; d++) {
         struct rt_dvs_reader *r = &rt_dvs_readers[d];
         RT_DVS(r, 0, uintptr_t) = dvs_reader_class;
         RT_DVS(r, READER_NOW, char *) = r->sound[0];
@@ -243,16 +243,16 @@ static void rt_dvs_init(void) {
         RT_DVS(rt_player[d] + DVS_IN_TS, DVS_TS_STRETCHER, const void *) = rt_dvs_chain[d][0];
     }
 }
-static void rt_dvs_deck(unsigned d, int frames) { /* its Stems, and a record that swings: Engine is told another speed for every block */
+static void rt_dvs_deck(unsigned d, int frames, int channels) { /* its Stems, and a record that swings: Engine is told another speed for every block */
     struct rt_dvs_reader *r = &rt_dvs_readers[d];
     const double speed = 1.0 + 0.0004 * (rt_dvs_read / 256 % 16);
     float out[8];
     for (int i = 0; i < frames; i++, rt_dvs_read++) {
         r->at += speed;
         hook_keylock_tempo(speed, r);
-        hook_keylock_read(r->at, r, 8, out);
+        hook_keylock_read(r->at, r, channels, out);
         if (out[0] == 9.0f) rt_dvs_not++;
-        else if (!(fabsf(out[0] - 0.25f) < 1e-3f && fabsf(out[7] - 0.25f) < 1e-3f)) rt_dvs_not += 1000000;
+        else if (!(fabsf(out[0] - 0.25f) < 1e-3f && fabsf(out[channels - 1] - 0.25f) < 1e-3f)) rt_dvs_not += 1000000;
     }
 }
 static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
@@ -269,11 +269,11 @@ static void rt_scratch_decks(int frames) {
         *(unsigned char **)(void *)(rt_plays[d][1] + DVS_DE_PLAYER) = rt_player[d];
         *(double *)(void *)(ts + DVS_TS_TEMPO) = *(double *)(void *)(ts + DVS_TS_TRIM) = 1.0;
         if (!dvs_ts_stop || !(dvs_keys & (1u << d))) ts[DVS_TS_HELD] = 1;
-        ts[DVS_TS_LOCK] = d < 2u; /* two with Key Lock, two without */
+        ts[DVS_TS_LOCK] = 1;
         dvs_ts_start = rt_ts_start; dvs_ts_nudge = rt_ts_nudge; dvs_ts_stop = rt_ts_stop;
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
-        if (dvs_keys >> d & 1u) rt_dvs_deck(d, frames);
+        if (dvs_keys >> d & 1u) rt_dvs_deck(d, frames, 8);
     }
 }
 
@@ -725,7 +725,7 @@ static void audio_block(int channels, int frames) {
      * The alternating masks model decks switching independently without any
      * allocation, lock, syscall, or wait on this callback. */
     dvs_ring.tail = dvs_ring.head;
-    dvs_ring.active_mask = (rt_dvs_blocks++ & 1u) ? UINT32_C(0xf) : UINT32_C(0x3);
+    dvs_ring.active_mask = four_deck_pad_on || (rt_dvs_blocks++ & 1u) ? UINT32_C(0xf) : UINT32_C(0x3);
     dvs_ring.packed_aux_mic = 0;
     for (int i = 0; i < frames * 8; i++) rt_dvs_pcm[i] = rt_dvs_tone[(rt_dvs_at + (unsigned)i / 8u) % 48u][i & 1];
     rt_dvs_at += (unsigned)frames;
@@ -738,8 +738,8 @@ static void audio_block(int channels, int frames) {
             }
         }
     }
-    /* This is a second input: tapped as well, it would come in between the record's tone. In the four-deck layout the decks hear their record alone, and two of them
-     * keep the key. */
+    /* This is a second input: tapped as well, it would come in between the record's tone. In the four-deck layout the decks hear their record alone, and all four
+     * keep the key, with their Stems. */
     const uint32_t records = dvs_ring.active_mask;
     if (four_deck_pad_on) dvs_ring.active_mask = 0u;
     rt_mixer_inputs(frames);
@@ -1161,8 +1161,31 @@ int main(int argc, char **argv) {
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
-    if (!trip) assert(rt_keys_held >= 2u * SIZES && rt_keys_held <= 2u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
+    if (!trip) assert(rt_keys_held >= 4u * SIZES && rt_keys_held <= 4u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
     if (!trip) assert(rt_dvs_read > 100000 && rt_dvs_not < rt_dvs_read / 50); /* the clean reading is what they get */
+    if (!trip) { /* what that reading costs by itself: four decks on records with Key Lock, a block of 225 frames, the best of a few hundred */
+        enum { FRAMES = 225 };
+        dvs_keys = 15u;
+        for (unsigned d = 0; d < 4; d++) dvs_readers[d] = &rt_dvs_readers[d];
+        for (int channels = 2; channels <= 8; channels += 6) {
+            unsigned long long best_ns = ~0ull, engine_ns = ~0ull;
+            for (int i = 0; i < 400; i++) {
+                const unsigned long long t0 = now_ns();
+                for (unsigned d = 0; d < 4; d++) rt_dvs_deck(d, FRAMES, channels);
+                const unsigned long long t1 = now_ns();
+                song_on = 0;
+                for (unsigned d = 0; d < 4; d++) rt_dvs_deck(d, FRAMES, channels);
+                song_on = 1;
+                const unsigned long long t2 = now_ns();
+                if (t1 - t0 < best_ns) best_ns = t1 - t0;
+                if (t2 - t1 < engine_ns) engine_ns = t2 - t1;
+            }
+            printf("rt-callback key lock on four records, %d channels each: %llu ns of a block of %llu ns (%.2f %%), without the filter %llu ns\n", channels, best_ns, FRAMES * 1000000000ull / 44100ull,
+                   100.0 * (double)best_ns / (FRAMES * 1e9 / 44100.0), engine_ns);
+            assert(best_ns * 12 < FRAMES * 1000000000ull / 44100ull); /* a unit's core is 3.2 times slower: a quarter of a block there at the most */
+        }
+        dvs_keys = 0;
+    }
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
     return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;

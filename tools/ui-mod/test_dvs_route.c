@@ -313,6 +313,7 @@ static void engine_tempo(double speed, void *reader) {
         *label = (double)(int)(*label + to - last) + to - (double)(int)to;
     }
 }
+static void engine_begin(void *reader) { (void)reader; }
 static void test_key_reader(void) {
     static struct sr_tables *t;
     static struct song_tables tables;
@@ -354,6 +355,15 @@ static void test_key_reader(void) {
         hook_keylock_read((AT(&readers[0], READER_LAST, double) + 1) * speed, &readers[0], 2, out);
         assert(__builtin_fabsf(out[0] - (100.25f + (float)i)) < 0.02f && before < 1024);
     }
+    /* A new song comes onto the reader that is there: what was made good for the last one is forgotten, and the deck keeps its reader. */
+    static const void *core[2], *inner[3] = {NULL, NULL, core}, *stretcher[2] = {NULL, inner};
+    AT(&readers[0], READER_STRETCHER, const void *) = AT(&readers[1], READER_STRETCHER, const void *) = stretcher;
+    keylock_begin = engine_begin; dvs_reads[3].shift = 0.4;
+    hook_keylock_begin(&readers[0]);
+    assert(dvs_reads[3].shift == 0.0 && dvs_read_of(&readers[0]) == &dvs_reads[3]);
+    dvs_reads[3].shift = 0.4; hook_keylock_begin(&readers[1]); assert(dvs_reads[3].shift == 0.4); dvs_reads[3].shift = 0.0; /* another deck's */
+    /* Places beyond 13 hours of sound: Engine's own answer, and nothing is read beside a block. */
+    hook_keylock_read(3e9, &readers[0], 2, out); assert(out[0] == -7.0f);
     song_step = SONG_GUARD_LAST; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_step = 0; /* the unit has too much to do */
     song_on = 0; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_on = 1; /* the official sound is chosen */
 
@@ -370,7 +380,7 @@ static void test_key_reader(void) {
     dvs_key_rest(8u, player, 1);
     assert(!dvs_read_of(&readers[0]));
     AT(TS, DVS_TS_STRETCHER, const void *) = NULL;
-    dvs_reader_class = 0; song_plays = NULL; song_on = 0; keylock_read = NULL; keylock_tempo = NULL;
+    dvs_reader_class = 0; song_plays = NULL; song_on = 0; keylock_read = NULL; keylock_tempo = NULL; keylock_begin = NULL;
     free(t);
 }
 

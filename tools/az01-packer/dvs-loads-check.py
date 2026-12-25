@@ -56,8 +56,11 @@ def run(ask):
     ask.js('tr("%s/Play").state = false' % p)  # Instant Double of a deck that plays leaves PLAY on
     put(d, "one"); ask.until(ready % (d, d) + ' && String(opt("%s/Track/FileName").string).indexOf("one") >= 0' % p, 30)
     ask.seek(d, 20); time.sleep(3.0)
-    deck = buttons.Deck(ask, d); was, a = deck.place()[0], ask.state(d)["pos"]; time.sleep(3.0); now, b = deck.place()[0], ask.state(d)["pos"]  # by the record: the heap guard makes Engine slower than the clock
-    ask.check(b - a > 500 and abs(now - was) < 0.3, "at the end it follows its record: %.2f s on, %.2f s from it, then %.2f" % ((b - a) / 1000, was, now))
+    deck = buttons.Deck(ask, d); rows = []
+    for _ in range(9):
+        rows.append(deck.place()); time.sleep(0.35)
+    ask.check(rows[-1][1] - rows[0][1] > 0.5 and max(r[0] for r in rows) - min(r[0] for r in rows) < 0.3,  # by the record: the heap guard makes Engine slower than the clock
+              "at the end it follows its record: so far from it %s; the track goes %.2f s in %.2f" % (" ".join("%.2f" % r[0] for r in rows), rows[-1][1] - rows[0][1], rows[-1][2] - rows[0][2]))
     ask.check(ask.engine()[0] == pid and pid, "the Engine that was started is still there")
     new = words() - before
     if os.environ.get("SBX_PRELOAD"):
