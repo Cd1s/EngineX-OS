@@ -188,6 +188,9 @@ if [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; then # the panel's MIDI: 
     preload=$preload:/mnt/ex/ctlseq.so
     panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
 fi
+mixer=() # the PRIME 4s' mixer hardware, on a MIDI port of its own
+case $b in JC11|JC11S) mixer=(CTLSEQ_MIXER_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$b" Mixer)" CTLSEQ_CLIENT_NAME="PRIME 4 Control Surface" CTLSEQ_PORT_NAME="PRIME 4 Control Surface MIDI 1") ;; esac
+[ -z "${SFX_TRACE:-}" ] || mixer+=(CTLSEQ_TRACE=/tmp/ctlseq-trace.log)
 if [ -n "${SFX_SLOW:-}" ]; then cp "$B/slow.so" "$R/mnt/ex/slow.so"; preload=$preload:/mnt/ex/slow.so; fi
 if [ -n "${SFX_PRELOAD:-}" ]; then cp "$SFX_PRELOAD" "$R/mnt/ex/extra.so"; preload=$preload:/mnt/ex/extra.so; fi
 if [ "$kind" != gen1 ]; then
@@ -213,6 +216,10 @@ ip addr add 192.168.77.1/32 dev lo # a loopback address is none in the LAN
 "$R/mnt/ex/stem-fx-parts" renderer 192.168.77.1:9130 > "$O/renderer.log" 2>&1 &
 printf '{"endpoint":"http://192.168.77.1:9130","backend":"htdemucs","realtime":true,"realtime_protocol":1,"online":true,"checked":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$R/data/enginex/state/stems-lan.json"
+if [ "${SFX_STOCK:-0}" = 0 ]; then # #506: as `pre` of the guard does it before each start of Engine on a unit
+    cp "$REPO/rootfs-overlay/etc/enginex/engine-ui-guard" "$REPO/rootfs-overlay/usr/libexec/enginex-migration" "$R/mnt/ex/"
+    chroot "$R" /bin/sh /mnt/ex/engine-ui-guard mixer-cue > "$O/mixer-cue.log" 2>&1 || true
+fi
 . "$REPO/tools/az01-packer/deck-root.sh"
 deck_root_readonly "$R" # as every deck mounts it (#451)
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$O/dbus.log" 2>&1 || true
@@ -222,7 +229,7 @@ for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex
 ln -s enginex-suite "$R/mnt/ex/rb-bridge"
 [ -z "${SFX_BEFORE:-}" ] || chroot "$R" /bin/sh -c "$SFX_BEFORE" > "$O/before.log" 2>&1 || { echo "FAIL $b SFX_BEFORE" >> "$O/results.txt"; exit 1; }
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_MIC=/tmp/mic.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" "${mixer[@]}" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_MIC=/tmp/mic.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK > "$O/engine.log" 2>&1 &
 engine=$!

@@ -1394,6 +1394,21 @@ for kind in ('Gui', 'Client'):
 PY
 )
 ok 'short writes preserve Planck state, and both state edits retry cleanly'
+# #506: on a PRIME 4 every start gets the two mixer files with CUE in step (test_cue_light.py looks into them), and safe mode gets the official ones.
+cue_code=$TMP/jc11-code cue_dir=$TMP/assign-cue; printf 'JC11\0' > "$cue_code"; mkdir -p "$cue_dir/JC11"
+printf '    function sysExToIntList(x) {\n    }\n                Planck.getProperty("/Engine/Deck%%1/PFL".arg(j + 1)).translator.state = state\n' > "$cue_dir/JC11/JC11_Mixer_Device.qml"
+printf '                    Planck.getProperty("/Engine/Deck%%1/PFL".arg(index + 1)).translator.state = Boolean(value)\n    Component.onCompleted: {\n    }\n' > "$cue_dir/JC11/JC11_Mixer_Assignments.qml"
+cue_pre() { ENGINEX_PRODUCT_CODE_FILE=$cue_code ENGINEX_ASSIGNMENT_DIR=$cue_dir ENGINEX_ASSIGNMENT_PATCHED=$TMP/cue-patched ENGINEX_UI_DIR=$1 PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre; }
+mkdir -p "$TMP/ui-cue" "$TMP/ui-cue-safe"; : > "$TMP/ui-cue-safe/safe-mode"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue"
+[[ $(grep -c '^mount --bind .*/JC11_Mixer_' "$GUARD_LOG") == 2 ]] || fail '#506: a PRIME 4 needs both mixer files bound at the start'
+has 'scCueAnswer(cueInfo)' "$TMP/cue-patched/JC11_Mixer_Device.qml"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue-safe"
+lacks 'JC11_Mixer_' "$GUARD_LOG"
+ok '#506: the CUE lights of a PRIME 4: both mixer files are bound at a start, none in safe mode'
+
 unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK_STATE
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd/system/engine.service.d/override.conf"
