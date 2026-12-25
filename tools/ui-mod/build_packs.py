@@ -13665,6 +13665,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Deck 2 takes its turntable from MIC 1 (left) and MIC 2 (right). Both microphones are silent while DVS Deck 2 is on."
 		},
 		Text {
+			objectName: "EngineX_DvsVolts"
+			visible: root.scDvsDecks >= 2 && root.scDvsMics
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: "The manual names no phantom power on these sockets. If you have a multimeter, check for 0 V before you connect a cartridge."
+		},
+		Text {
 			objectName: "EngineX_DvsMissing"
 			visible: root.scDvsMissing !== ""
 			Layout.fillWidth: true

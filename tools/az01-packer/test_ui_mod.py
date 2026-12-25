@@ -31176,6 +31176,11 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         line = next(l for l in tsv.splitlines() if l.startswith(said[2] + "\t")).split("\t")
         self.assertEqual(len({*line}), 4)
         self.assertIn("Both microphones are silent", said[2])
+        # And, before a cartridge goes there: nobody has measured these sockets, and the manual only says nothing about a voltage on them.
+        volts = re.search(r'objectName: "EngineX_DvsVolts"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
+        self.assertEqual(volts[1], said[1])
+        line = next(l for l in tsv.splitlines() if l.startswith(volts[2] + "\t")).split("\t")
+        self.assertEqual((len({*line}), ["0 V" in l for l in line]), (4, [True] * 4))
         # A dvs_deck2 in the file of such a unit is left from an older version, which offered it everywhere: it silences nobody.
         self.assertIn('else if (key === (root.scDvsMics ? "dvs_mics" : "dvs_deck2")) root.scDvsDeck2 = root.scDvsNormalize(val)', src)
         for deck in range(1, 5):
