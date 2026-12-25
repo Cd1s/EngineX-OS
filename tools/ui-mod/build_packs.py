@@ -1979,7 +1979,7 @@ SERVICES_MAIN = """
 				en: root.scTr(p + "/ExternalScratchWheelScratchEnable"),
 				tc: root.scTr(p + "/ExternalScratchWheelTouch"),
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
-				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0,
+				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: NaN, late: [0, 0],
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -1998,6 +1998,7 @@ SERVICES_MAIN = """
 		if (st.tc && st.tc.state) st.tc.state = false
 		if (st.en && !!st.en.state !== st.prevEnable) st.en.state = st.prevEnable
 		st.engaged = false
+		st.trip = null
 		root.scDvsTellHold(d, false)
 		st.rem = 0
 		st.targetMs = -1
@@ -2091,6 +2092,42 @@ SERVICES_MAIN = """
 		const pitch = ds && typeof ds.pitch === "number" && isFinite(ds.pitch) ? ds.pitch : 0
 		return !!(ds && ds.active && ds.signal && (ds.locked || (ds.carrierHz !== 0 && Math.abs(pitch) >= 0.015)))
 	}
+	// #506: how long Engine takes for a jump is the unit's affair: at once, or more than a second when a slow stick is still being read. Until it is there the
+	// track goes on with its record from where it was, and afterwards it is that much behind. So the page watches its own jump arrive: it aims ahead when
+	// the last two were late, and puts a track right once that came down far from its place. A jump to anywhere else is the DJ's.
+	function scDvsGo(st, now, goal, pitch, late) { // goal: where the track should be at this moment, ms
+		const rate = st.sr.value / 1000, lenMs = st.len.unnormalized / rate
+		const to = Math.max(0, Math.min(goal + (late > 100 ? Math.max(-2, Math.min(2, pitch)) * late : 0), Math.max(0, lenMs - 100)))
+		st.trip = st.pos ? {to: to, ahead: to - goal, moved: 0, was: st.pos.unnormalized / rate, at: now, seen: now, before: st.trip ? st.trip.before.concat([st.trip.to]) : [], tries: 0} : null
+		st.seek.value = to / lenMs
+		st.seekAt = now
+		st.targetMs = to
+	}
+	function scDvsArrive(st, now, posMs, pitch) {
+		const t = st.trip, dt = now - t.seen, step = Math.abs(posMs - t.was)
+		const cameTo = place => step > 60 + 2.5 * dt && Math.abs(posMs - place) < Math.min(step, 150 + 3 * dt) // not one that the track just passes
+		if (cameTo(t.to)) {
+			// How far the record had gone on by then. This page stands still itself for a moment after a jump, and what the track did since its last look is known
+			// from the place alone: as far beyond the goal as it is now, it has played on from there.
+			const since = pitch * (now - t.at) - (posMs - t.to), gone = Math.abs(since - t.moved) < Math.abs(pitch) * dt + 30 ? since : t.moved
+			const off = t.ahead - gone // so far from its place it came down
+			st.trip = null
+			st.needleIs = st.needleApart + off
+			st.late = [st.late[1], Math.max(0, Math.min(2000, Math.abs(pitch) > 0.2 ? gone / pitch : t.seen - t.at))]
+			if (Math.abs(off) <= 250 || t.tries >= 3) return
+			root.scDvsGo(st, now, posMs - off, pitch, st.late[1])
+			if (st.trip) st.trip.tries = t.tries + 1
+			return
+		}
+		if (t.before.some(cameTo)) t.was = posMs // the jump before this one
+		if (Math.abs(posMs - t.was) > 300 + 3 * dt || now - t.at > 4000) {
+			st.trip = null
+			return
+		}
+		t.moved += posMs - t.was
+		t.was = posMs
+		t.seen = now
+	}
 	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
@@ -2134,6 +2171,7 @@ SERVICES_MAIN = """
 			if (st.en && !st.en.state) st.en.state = true
 			if (st.tc && !st.tc.state) st.tc.state = true
 		}
+		if (st.trip && posMs >= 0) root.scDvsArrive(st, now, posMs, ds.stopped ? 0 : ds.pitch || 0)
 		// DVS off and on, or a decoder that started anew, counts from 0 again: without this its first needle drop was taken for the old one with that
 		// number, after one drop before (#506).
 		if ((ds.needleSeq || 0) < st.lastNeedleSeq) st.lastNeedleSeq = ds.needleSeq || 0
@@ -2152,16 +2190,18 @@ SERVICES_MAIN = """
 				// That is a needle which was put down: a new place. One that skipped some grooves (1.8 s each) never left the record, and the track
 				// skips along by as much, wherever it is against the record: after a start in the lead-in, a hot cue, a loop. Where the track is
 				// still as far from the record as the last drop left it, nothing skipped: a wild spin was misread. A CD is searched with buttons.
-				// Nor is posMs known while Engine is still on its way after the last one.
-				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos)
-					goal = now - st.seekAt < 500 || Math.abs(rec + st.needleApart - posMs) < 250 ? rec + st.needleApart : posMs + skip
+				// As long as the track is where the last drop took it, or on its way there, it belongs as far from the record as was meant then: what a
+				// jump came down beside that must not add up from groove to groove.
+				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos) {
+					const ours = !!st.trip || Math.abs(rec + st.needleIs - posMs) < 250 || Math.abs(rec - skip + st.needleIs - posMs) < 250
+					goal = ours ? rec + st.needleApart : posMs + skip
+				}
 				const target = Math.max(0, Math.min(goal, Math.max(0, lenMs - 100)))
 				st.needleApart = target - rec
-				st.seek.value = target / lenMs
-				st.seekAt = now
+				st.needleIs = NaN
+				root.scDvsGo(st, now, target, ds.stopped ? 0 : ds.pitch || 0, Math.min(st.late[0], st.late[1]))
 				st.frameAt = now
 				st.rem = 0
-				st.targetMs = target
 				st.calTicks = 0
 				st.calStartPos = -1
 				return
