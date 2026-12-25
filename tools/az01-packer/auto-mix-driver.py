@@ -538,7 +538,7 @@ def case_touch(names, ends):
             plays, want = plays[:1], (True,)
         check(plays == want, "%s: nothing else is stopped" % what, plays)
         steep = [float(np.abs(np.diff(heard(f, RATE)[0])).max()) for f in (f0 - RATE - RATE // 4, f0 - RATE // 10)]
-        loud = kind in ("", "mixer") and "jump" not in what and "cue" not in what and "loop" not in what  # there Engine itself cuts nothing in the sound
+        loud = kind in ("", "mixer") and not re.search("jump|cue|loop|filter|EQ", what)  # there Engine itself cuts or bends nothing in the sound
         (check if loud else lambda ok, t, d: say("INFO", t, d))(steep[1] < 2.2 * steep[0] + 0.01, "%s: no click" % what, "steepest step %.3f in the second before, %.3f in the one with the touch" % tuple(steep))
         tr("/Engine/Deck%d/ExternalScratchWheelTouch" % v["into"], False)
         time.sleep(1)
