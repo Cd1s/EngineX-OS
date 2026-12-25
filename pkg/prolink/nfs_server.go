@@ -116,7 +116,9 @@ func (s *NFSServer) Listen(pmAddr string) error {
 	s.rootInfo = rootInfo
 	s.files, s.waiting = nil, map[string]bool{}
 	if s.Streams != nil {
-		s.files = &streamFiles{Streams: s.Streams}
+		if s.files, _ = s.Streams.(*streamFiles); s.files == nil {
+			s.files = &streamFiles{Streams: s.Streams}
+		}
 	}
 	s.streams = nil
 	for _, d := range s.StreamDirs {
