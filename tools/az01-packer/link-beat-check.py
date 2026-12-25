@@ -6,7 +6,7 @@ software sits behind a network cable of its own (a veth pair and a network names
 
     SBX_CLICKS=/tmp/clicks SBX_ASK=tools/az01-packer/link-beat-check.py enginex-run exclusive -- bash tools/az01-packer/dvs-sandbox.sh <work dir> serato_cd
 
-LINK_SONGS=128,90,150: the tempos. LINK_LONG=<seconds>: how long the first one plays on by itself.
+LINK_SONGS=128,90,150: the tempos. LINK_ONLY=first: only the first beats after a hot cue, a seek, PLAY and a CDJ that comes. LINK_LONG=<seconds>: how long the first one plays on by itself.
 LINK_SETTINGS=four_deck_waveform=1,four_deck_role=13: more lines for settings.conf, here a player with the four-deck layout (SBX_BOARD=JP13).
 With --cdj it is that player (it is started by the check).
 """
@@ -41,7 +41,7 @@ def packet(kind, size, name_at, number):
 
 def cdj():
     """Orders on stdin, one JSON a line: {"play": bpm} (beats and status of a playing deck; 0: stopped), {"master": bool} (it says so itself),
-    {"ask": player} (it asks that player for MASTER). Everything it hears goes to stdout, one JSON a line."""
+    {"off": bool} (it is off the network), {"ask": player} (it asks that player for MASTER). Everything it hears goes to stdout, one JSON a line."""
     mac = json.loads(subprocess.run(["ip", "-j", "link", "show", "c0"], capture_output=True, check=True).stdout)[0]["address"]
     mac, socks = bytes.fromhex(mac.replace(":", "")), {}
     for port in (50000, 50001, 50002):
@@ -49,7 +49,7 @@ def cdj():
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         s.bind(("", port)); socks[port] = s
-    st = {"play": 0.0, "master": False, "to": 0xff, "sync": 0, "n": 0, "beat": 0, "asked": 0}
+    st = {"play": 0.0, "master": False, "to": 0xff, "sync": 0, "n": 0, "beat": 0, "asked": 0, "off": False}
     out, lock = sys.stdout, threading.Lock()
 
     def say(**kv):
@@ -59,7 +59,9 @@ def cdj():
     def alive():
         while True:
             b = packet(6, 54, 12, NUMBER); b[0x25] = 1; b[0x26:0x2c] = mac; b[0x2c:0x30] = socket.inet_aton(THEIRS); b[0x30] = 2; b[0x34] = 1; b[0x35] = 0x64
-            socks[50000].sendto(bytes(b), ("10.77.0.255", 50000)); time.sleep(1.5)
+            if not st["off"]:
+                socks[50000].sendto(bytes(b), ("10.77.0.255", 50000))
+            time.sleep(0.3 if st["off"] else 1.5)
 
     def status():
         while True:
@@ -73,7 +75,9 @@ def cdj():
             struct.pack_into(">H", b, 0x90, 0x8000); struct.pack_into(">H", b, 0x92, int(st["play"] * 100))
             struct.pack_into(">I", b, 0x84, st["sync"]); b[0x9e] = 1 if st["master"] else 0; b[0x9f] = st["to"]
             struct.pack_into(">I", b, 0xa0, st["beat"]); b[0xa6] = st["beat"] % 4 + 1; struct.pack_into(">I", b, 0xc8, st["n"]); b[0xb6] = 1
-            socks[50002].sendto(bytes(b), (OURS, 50002)); time.sleep(0.2)
+            if not st["off"]:
+                socks[50002].sendto(bytes(b), (OURS, 50002))
+            time.sleep(0.2)
 
     def beats():
         next_at = 0
@@ -130,7 +134,7 @@ def cdj():
         q = json.loads(line)
         if "ask" in q:
             socks[50001].sendto(hand(0x26, 0x28), (OURS, 50001))
-        for k in ("play", "master"):
+        for k in ("play", "master", "off"):
             if k in q:
                 st[k] = q[k]
         if q.get("master"):
@@ -218,12 +222,23 @@ def run(ask):
     def span(what, seconds, settle=0.5):
         time.sleep(settle); a = time.time_ns(); time.sleep(seconds); moves.append((what, a, time.time_ns()))
 
+    def begin(what, do, seconds=3.2):  # from the very moment: a beat may be missing, none may be wrong
+        a = time.time_ns(); do(); time.sleep(seconds); moves.append((what, a, time.time_ns(), "first beats"))
+
     def fader(d, percent):  # the range of the fader is 8 % (or what the unit has); asked for in Engine's own numbers
         ask.js('(function () { const t = tr("/Engine/Deck%d/Speed"); t.value = 0.5 + %f / 100 / 2 / 0.08 })()' % (d, percent)); time.sleep(0.3)
         ask.say("      deck %d: %s" % (d, ask.state(d)["bpm"]))
 
     first = 1
-    play(first); wait("the CDJ sees that our deck plays", 12, lambda: (last("status", 0.5) or {}).get("play"))
+    play(first); time.sleep(4); ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first); time.sleep(2)
+    cue = lambda: ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first)
+    begin("a hot cue", cue); begin("a hot cue again", cue)
+    begin("a seek", lambda: ask.seek(first, 61.7)); begin("a seek back", lambda: ask.seek(first, 20.3))
+    play(first, False); time.sleep(1.2); begin("PLAY", lambda: play(first)); play(first, False); time.sleep(1.2); begin("PLAY again", lambda: play(first))
+    tell(off=True); time.sleep(12.5); begin("the CDJ comes while it plays", lambda: tell(off=False), 5)
+    if os.environ.get("LINK_ONLY") == "first":
+        songs = songs[:1]; time.sleep(0.5); return finish(ask, player, moves, heard, told)
+    wait("the CDJ sees that our deck plays", 12, lambda: (last("status", 0.5) or {}).get("play"))
     span("%g BPM" % songs[0], 12, 2)
     fader(first, 8); span("%g BPM, fader up" % songs[0], 7)
     fader(first, -8); span("%g BPM, fader down" % songs[0], 7)
@@ -240,22 +255,34 @@ def run(ask):
         ask.js('tr("/Engine/Deck%d/Speed").value = %f' % (first, 0.5 + 0.4 * i / 80)); time.sleep(0.05)
     moves.append(("while the fader moves", a, time.time_ns())); ask.js('tr("/Engine/Deck%d/Speed").value = 0.5' % first)
     span("a long time by itself", float(os.environ.get("LINK_LONG", "10")))
-    # MASTER to the CDJ and back.
-    n = last("status")["number"]
-    ask.check(last("status")["master"], "our playing deck is MASTER on the link")
+    # MASTER to the CDJ and back. In the four-deck layout each of our decks is a player of its own.
+    def claims():  # our players that say they are MASTER, by the last status of each
+        now, said = time.time_ns(), {}
+        for h in reversed(heard):
+            if "at" in h and now - h["at"] > 0.45e9:
+                break
+            if h.get("kind") == "status":
+                said.setdefault(h["number"], h["master"])
+        return [n for n, m in said.items() if m] if said else None
+    n = (claims() or [0])[0]
+    ask.check(claims() and len(claims()) == 1, "our playing deck is MASTER on the link, and it alone: %s" % claims())
     tell(play=100.0); time.sleep(1.0)
-    tell(ask=n); wait("the CDJ asks for MASTER, gets it and we no longer say we have it", 3, lambda: (last("status", 0.4) or {}).get("master") is False)
+    tell(ask=n); wait("the CDJ asks for MASTER, gets it and we no longer say we have it", 3, lambda: claims() == [])
     time.sleep(1.5)
-    ask.check(last("status")["master"] is False, "and it stays so while our deck plays on")
+    ask.check(claims() == [], "and it stays so while our deck plays on")
     t = time.time(); ask.js('press("/Engine/Deck%d/RequestMaster")' % first)
-    wait("MASTER pressed on our deck takes it back from the CDJ", 4, lambda: (last("status", 0.4) or {}).get("master") is True)
+    wait("MASTER pressed on our deck takes it back from the CDJ", 4, lambda: len(claims() or []) == 1)
     ask.say("      after %.2f s; the CDJ was asked: %s" % (time.time() - t, bool(last("asked", 5))))
     tell(play=0.0)
     play(first, False); time.sleep(0.5)
     for d, bpm in list(enumerate(songs, 1))[1:]:
         play(d); span("%g BPM" % bpm, 8, 2); play(d, False); time.sleep(0.5)
     time.sleep(0.5)
+    finish(ask, player, moves, heard, told)
 
+
+def finish(ask, player, moves, heard, told):
+    import numpy as np
     clicks = np.array([[float(v) for v in l.split()] for l in open(ask.root + "/tmp/clicks")]); json.dump({"moves": moves, "clicks": clicks.tolist(), "heard": heard, "told": told}, open(ask.work + "/link.json", "w"))
     report(ask, moves, clicks, heard)
     player.kill()
@@ -263,10 +290,15 @@ def run(ask):
 
 def report(ask, moves, clicks, heard):
     import numpy as np
-    for what, a, b in moves:
+    for what, a, b, *first in moves:
         c = clicks[(clicks[:, 0] > a - 1e9) & (clicks[:, 0] < b + 2e9)]
         own = c[(c[:, 0] > a) & (c[:, 0] < b)]
         beats = [h for h in heard if h.get("kind") == "beat" and a + 3e7 < h["at"] < b - 3e7]
+        if first:
+            got = [h["at"] for h in heard if h.get("kind") == "beat" and a + 2e8 < h["at"] < b]  # the screen tells of the move up to 0.2 s after it: until then the old beats go on
+            off, when = np.array([(t - c[int(np.argmin(abs(c[:, 0] - t))), 0]) / 1e6 for t in got]), [(t - a) / 1e9 for t in got]
+            ask.check(len(off) >= len(own) - 4 and len(off) and abs(off).max() < 20, "%-28s first beats: %d for %d clicks, the first after %.2f s; %s ms beside the sound" % (what, len(off), len(own), when[0] if when else -1, " ".join("%+.0f" % v for v in off)))
+            continue
         if len(own) < 3 or not beats:
             ask.check(False, "%-28s %d clicks, %d beat packets" % (what, len(own), len(beats))); continue
         long = own[:, 1] > (own[:, 1].min() + own[:, 1].max()) / 2

@@ -4899,6 +4899,9 @@ SERVICES_MAIN = """
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
+			// The beat counter is as old as the position read beside it, up to a whole picture behind the line that is sent: a CDJ on the link
+			// got single beats 130 ms late from it. It goes with the line.
+			if (s.ps && !s.scratch && o.beat >= 0 && s.bpm > 0 && o.sampleRate > 0) o.beat = (((o.beat + (s.lineMs - o.frame / o.sampleRate * 1000) * s.bpm / 60000) % 4) + 4) % 4
 			// Engine puts a song on its first beat when its analysis is done, or on its cue when it is loaded, and draws it there; the
 			// property goes on saying the start of the file until the deck is moved. The line on the cue point is the truth then.
 			if (!s.ps && !s.scratch && s.net && s.posMs <= 0 && o.sampleRate > 0) {

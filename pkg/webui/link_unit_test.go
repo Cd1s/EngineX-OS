@@ -157,7 +157,7 @@ func TestTheUnitsPlaceInTheSongIsNotTheScreensLastPicture(t *testing.T) {
 		real := 5000 + float64(i)*100*1.08
 		said := max(real-d*1.08, before) // an old picture, never one from before the last report's
 		before = said
-		if got := said + l.put("a", true, 1.08, now, said); i > 2 && math.Abs(got-real) > 7 {
+		if got := said + l.put("a", true, 1.08, now, said, 0); i > 2 && math.Abs(got-real) > 7 {
 			t.Fatalf("report %d is %.0f ms old, and the deck is taken to be %.1f ms from where it is", i, d, got-real)
 		}
 	}
@@ -167,7 +167,7 @@ func TestTheUnitsPlaceInTheSongIsNotTheScreensLastPicture(t *testing.T) {
 		ms   float64
 	}{{"a jump ahead", 90000}, {"a loop goes back", 88125}, {"a hot cue", 1000}} {
 		for i := range 4 {
-			if got := c.ms + float64(i)*100 + l.put("a", true, 1, at, c.ms+float64(i)*100); math.Abs(got-c.ms-float64(i)*100) > 7 {
+			if got := c.ms + float64(i)*100 + l.put("a", true, 1, at, c.ms+float64(i)*100, 0); math.Abs(got-c.ms-float64(i)*100) > 7 {
 				t.Fatalf("%s: the deck is taken to be at %.0f, it is at %.0f", c.what, got, c.ms+float64(i)*100)
 			}
 			at += 100
@@ -177,13 +177,71 @@ func TestTheUnitsPlaceInTheSongIsNotTheScreensLastPicture(t *testing.T) {
 	ms := 1400.0
 	for range 12 {
 		ms += 90
-		l.put("a", true, 1, at, ms)
+		l.put("a", true, 1, at, ms, 0)
 		at += 100
 	}
 	if off := l.now() - ms; off > 55 {
 		t.Fatalf("a slowed deck is taken to be %.0f ms ahead of where it is", off)
 	}
-	if late := l.put("a", false, 1, at, 500); late != 0 {
+	if late := l.put("a", false, 1, at, 500, 0); late != 0 {
 		t.Fatal("a deck that stands is where it says:", late)
+	}
+}
+
+// The place of a deck counts once several reports agree. After a hot cue up to four in a row are from the screen's last picture, each as
+// late as the other: a CDJ got the first beats 100 ms late.
+func TestTheFirstReportsAfterAJumpAreNotBelieved(t *testing.T) {
+	at := int64(1_700_000_000_000)
+	for _, c := range []struct {
+		what string
+		late []float64
+		from int // the first report after which the place may count
+	}{
+		{"four old pictures", []float64{98, 96, 94, 96, 6, 3, 4, 2}, 5},
+		{"old and new in turn", []float64{95, 5, 100, 94, 3, 1, 0, 3}, 4},
+		{"none", []float64{4, 3, 0, 4, 2, 5, 1, 0}, 4},
+	} {
+		var l linkLine
+		at += 5000
+		first := -1
+		for i, d := range c.late {
+			real := 40000 + float64(i)*100
+			late := l.put("a", true, 1, at+int64(i)*100, real-d, 0)
+			if !l.sure() {
+				continue
+			}
+			if first < 0 {
+				first = i
+			}
+			if off := real - d + late - real; math.Abs(off) > 12 {
+				t.Fatalf("%s: after report %d the place counts and is %.0f ms wrong", c.what, i, off)
+			}
+		}
+		if first < c.from || first > c.from+1 {
+			t.Fatalf("%s: the place counts from report %d, wanted %d", c.what, first, c.from)
+		}
+	}
+}
+
+// A loop goes back by whole beats: the beats go on, and none is held back while it goes round.
+func TestTheBeatsGoOnInALoop(t *testing.T) {
+	const beat = 60000 / 128.0
+	var l linkLine
+	at, ms := int64(1_700_000_000_000), 30000.0
+	for i := range 80 {
+		if ms >= 30000+4*beat {
+			ms -= 4 * beat
+		}
+		l.put("a", true, 1, at, ms-float64(i%3)*2, beat)
+		if i >= linkSure && !l.sure() {
+			t.Fatalf("report %d: the loop went round and the place is not believed", i)
+		}
+		if off := l.now() - ms; i >= linkSure && math.Abs(off) > 7 {
+			t.Fatalf("report %d: %.0f ms beside the deck", i, off)
+		}
+		at, ms = at+100, ms+100
+	}
+	if l.put("a", true, 1, at, ms-1000.5, beat); l.sure() {
+		t.Fatal("a jump to another place in the beat is believed at once")
 	}
 }

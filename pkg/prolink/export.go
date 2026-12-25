@@ -101,6 +101,8 @@ type ExportDeck struct {
 	// PositionMS is where the deck was in it at At, on Engine's timeline of the file.
 	File       string
 	PositionMS float64
+	// Unsure: the deck plays, and Beat and PositionMS are not known well enough yet. The players get neither beats nor its place.
+	Unsure bool
 }
 
 // beatAt is where the master deck is in its bar at now: the beat (0..3) and

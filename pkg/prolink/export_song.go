@@ -114,7 +114,7 @@ func (r *exportRun) refreshSongsLocked() { r.songs = nil }
 
 // positionAt is where a deck is in its song at now, in ms on rekordbox's timeline; ok false when it did not say.
 func (d ExportDeck) positionAt(now time.Time, s *exportSong) (ms float64, ok bool) {
-	if s == nil || d.At.IsZero() || d.PositionMS < 0 || now.Sub(d.At) > 2*time.Second && d.Playing {
+	if s == nil || d.Unsure || d.At.IsZero() || d.PositionMS < 0 || now.Sub(d.At) > 2*time.Second && d.Playing {
 		return 0, false
 	}
 	ms = d.PositionMS
@@ -141,7 +141,7 @@ func (s *exportSong) gridAt(ms float64) (i int, since float64, ok bool) {
 // packet names (next, second, next bar, fourth, second bar, eighth), in ms of the song at normal speed: a player multiplies them
 // with the pitch in the same packet (dysentery, "Beat Packets"). number counts the song's beats from 1, 0 without its grid.
 func (r *exportRun) beatOf(d ExportDeck, now time.Time) (inBar int, frac float64, next [6]float64, number uint32, ok bool) {
-	if !d.Playing || d.BPM <= 0 {
+	if !d.Playing || d.Unsure || d.BPM <= 0 {
 		return 0, 0, next, 0, false
 	}
 	if s := r.songs[d.File]; d.File != "" {
