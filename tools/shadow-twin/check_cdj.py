@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rb_stick
 import twin
-from check_link_ondemand import browse_rows, start_side_custom, wait_for, wait_ui_pack_ready
+from check_link_ondemand import start_side_custom, wait_for, wait_ui_pack_ready
 from check_rb_no_reanalysis import SIDE, Bench, console_ready
 
 UNIT, CDJ, BROADCAST = "169.254.10.1", "169.254.77.30", "169.254.255.255"
@@ -56,7 +56,9 @@ class Cdj(Bench):
 
     def player(self, *args: str, timeout: float = 240) -> bool:
         """The CDJ, in the network of the other end of the cable."""
-        cmd = ["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], sys.executable, str(Path(__file__).with_name("cdj3000.py")), "--ip", CDJ, "--broadcast", BROADCAST, *args]
+        script = Path(__file__).with_name("cdj3000.py")
+        assert script.is_file(), script
+        cmd = ["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], sys.executable, str(script), "--ip", CDJ, "--broadcast", BROADCAST, *args]
         return subprocess.run(cmd, timeout=timeout).returncode == 0
 
     def engine_drive(self) -> tuple[Path, list[tuple[str, str]]]:
@@ -85,9 +87,10 @@ class Cdj(Bench):
 
     def play(self, title: str, rows: int) -> None:
         self.select(VOLUME, rows)
-        shown = browse_rows(SIDE)
-        at = next(r["i"] for r in shown["rows"] if any(title == v.partition(":")[2] for v in r["vals"]))
-        twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{shown["who"]}/CurrentIndex").unnormalized = {at}; "row"')
+        find = "(() => { const c = Planck.librarianController.currentCollectionController, m = c.collectionModel; " \
+               f"for (let i = 0; i < m.rowCount(); i++) if (String(m.data(m.index(i, 0), 257)) === {json.dumps(title)}) return JSON.stringify([c.who(), i]); return 'null'; }})()"
+        who, at = wait_for(lambda: twin.evj(SIDE, find), timeout=20, label=f"{title} in the list")
+        twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{who}/CurrentIndex").unnormalized = {at}; "row"')
         time.sleep(0.3)
         twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
         wait_for(lambda: twin.evj(SIDE, "JSON.stringify([root.rtTr('/Engine/Deck1/Track/SongLoaded').state, root.rtTr('/Engine/Deck1/Track/SongAnalyzed').state])") == [True, True], timeout=40, label=f"{title} on deck 1")
