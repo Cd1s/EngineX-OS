@@ -1616,12 +1616,37 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 		"overviewUrl": "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png" + q + "&overview=1", "artworkUrl": art})
 }
 
+// lanePictureWait is how long a lane's picture may wait for its deck: a player that says nothing for two seconds is taken
+// off the lane, and most of them speak again within the third.
+const lanePictureWait = 2500 * time.Millisecond
+
+// lanePicture is currentShadowDisplay for a picture the lane has just been told of. The screen asks once: a picture refused in
+// the moment its player was silent stayed away until the next song, an empty strip under a deck that plays. One that is not
+// wanted any more ends with its request.
+func (s *Server) lanePicture(r *http.Request) *shadowDisplayEntry {
+	ctx, cancel := context.WithTimeout(r.Context(), lanePictureWait)
+	defer cancel()
+	for {
+		e, _ := s.currentShadowDisplay(r)
+		if e != nil {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.closed:
+			return nil
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
 func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 	var e *shadowDisplayEntry
 	if id := r.URL.Query().Get("wave"); id != "" {
 		e = s.shadow.display.entryWithWave(id)
 	} else {
-		e, _ = s.currentShadowDisplay(r)
+		e = s.lanePicture(r)
 	}
 	if e == nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
@@ -1718,7 +1743,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) shadowArtworkGet(w http.ResponseWriter, r *http.Request) {
-	e, _ := s.currentShadowDisplay(r)
+	e := s.lanePicture(r)
 	if e == nil || len(e.asset.Artwork) == 0 {
 		http.NotFound(w, r)
 		return
