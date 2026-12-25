@@ -34,6 +34,8 @@ type modItemResponse struct {
 	Quarantined bool `json:"quarantined,omitempty"`
 	// HiddenBy: the running Mods that change the same screen and are the ones to be seen there.
 	HiddenBy []string `json:"hiddenBy,omitempty"`
+	// Carried: its screens were made of an older version and are fitted to this one (pkg/mods, carry.go).
+	Carried *mods.Carried `json:"carried,omitempty"`
 }
 
 type modsListResponse struct {
@@ -113,6 +115,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 				QMLCount:    m.QMLCount,
 				Quarantined: m.Quarantined,
 				HiddenBy:    m.HiddenBy,
+				Carried:     m.Carried,
 			})
 		}
 		respond(w, res)

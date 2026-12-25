@@ -541,6 +541,9 @@ def write_instance_configs(side: str, mode: str, src_dir: Path, ver_info: dict) 
     shutil.rmtree(dst_pack, ignore_errors=True)
     dst_pack.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(WORK / "packs/en", dst_pack)
+    (ui_dir / "packs/pages.json.gz").unlink(missing_ok=True)
+    if (WORK / "packs/pages.json.gz").is_file():  # the screens of the released versions
+        shutil.copy2(WORK / "packs/pages.json.gz", ui_dir / "packs/pages.json.gz")
     if (WORK / "packs/icons").is_dir():
         dst_icons = ui_dir / "icons"
         shutil.rmtree(dst_icons, ignore_errors=True)

@@ -128,8 +128,10 @@ class Screens(check_eject.Eject):
         self.sizes, self.songs = {}, []
         self.up()
         self.songs = self.songs_of_card()
+        past = twin.WORK / SIDE / "data/enginex/ui/packs/pages.json.gz"
+        assert past.is_file(), f"the pack does not have the screens of the released versions: {twin.LAB / 'page-history.tar.xz'}"
         if self.args.as_written:
-            (twin.WORK / SIDE / "data/enginex/ui/packs/pages.json.gz").unlink()
+            past.unlink()
         self.tour("without")
         plain = self.complaints()
         print(f"     without a Mod Engine says {len(plain)} different things about pages", flush=True)
