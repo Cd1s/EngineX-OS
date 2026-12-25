@@ -455,7 +455,9 @@ console.log(JSON.stringify({{ ok: true }}));
             "onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }",
             pd,
         )
-        self.assertIn("property bool shouldFlash: pad.visible && model.flash &&", pd)
+        # A pad out of sight never flashes; which of the two Stems tiles does is decided at the press (#511).
+        self.assertIn("readonly property bool scFlash: pad.visible && model.flash &&", pd)
+        self.assertIn("property bool shouldFlash: false\n                onScFlashChanged: shouldFlash = scFlash && ", pd)
         self.assertEqual(pd.count("Behavior on color {\n                    enabled: pad.visible\n"), 2)
         self.assertIn("visible: pad.visible && model.activeSymbol", pd)
 

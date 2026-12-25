@@ -63,7 +63,9 @@ class WifiSuppressionTest(unittest.TestCase):
         self.assertIn("readonly property bool isStreamingProviderWithSort: Boolean(collectionController && collectionController.isCurrentCollectionStreaming)", sort_content)
         self.assertIn("if (isStreamingProviderWithSort) return showPlayOrderRole ? [\"song\", \"bpm\", \"artist\", \"key\", \"rating\", \"length\", \"playOrder\"] : [\"song\", \"bpm\", \"artist\", \"key\", \"rating\", \"length\"]", sort_content)
         self.assertIn("scPostSortSettings()", sort_content)
-        self.assertIn("onSortOrderChanged:", sort_content)
+        # #579: a sort is saved (an entry, the arrow, Engine saying that it sorted), never the value of a property: another list on show changes that.
+        self.assertNotIn("onSortOrderChanged:", sort_content)
+        self.assertIn("sortRow.sortRole = role\n                sortRow.sortOrder = sortOrder\n                if (collectionController.isCurrentCollectionStreaming) sortRow.scPostSortSettings()\n", sort_content)
         self.assertIn("dialog.sortRow = sortRow", sort_content)
 
         sort_dialog_qml = out / "en" / "Skins" / "Embedded" / "Views" / "BrowseView" / "Components" / "SortMenu" / "SortMenuDialog.qml"
