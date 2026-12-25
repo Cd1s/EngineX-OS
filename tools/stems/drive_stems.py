@@ -208,6 +208,40 @@ def read_made(path):
     return out
 
 
+def our_folder(lib):
+    """Where our files go. A link that leads to another place is not followed: only this drive is written to."""
+    ours = os.path.join(lib, OURS)
+    if os.path.islink(ours) or os.path.islink(os.path.dirname(ours)):
+        raise Stop('The folder .enginex on this drive is a link to another place. Remove the link and start this again.')
+    return ours
+
+
+@contextlib.contextmanager
+def alone(lib):
+    """One of us at a time for a drive: two would write the same song into one file. The lock lies on the computer and ends with the program."""
+    at = os.stat(lib)
+    key = '%d-%d' % (at.st_dev, at.st_ino) if at.st_ino else os.path.normcase(os.path.realpath(lib))
+    name = os.path.join(os.path.dirname(high_file()), 'drive-%s.lock' % hashlib.sha256(key.encode('utf-8', 'replace')).hexdigest()[:16])
+    try:
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        f = open(name, 'a+b')
+    except OSError:  # no folder of our own on this computer
+        yield
+        return
+    with f:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop('The Stems of this drive are being made already, by another window of this program.')
+        yield
+
+
 def is_high(lib, name, there, made):
     """Did a computer make this one in High? Of a unit's own files the drive does not say it."""
     if there.get(name) != 'ours' or made.get(name, (0, ''))[1] != 'htdemucs_ft':
@@ -501,12 +535,17 @@ def run(drive, high, better=False, part=(1, 1), maker=None):
     lib = library_of(drive)
     if not lib:
         raise Stop(no_library(drive))
+    with alone(lib):
+        return make_all(lib, high, better, part, maker)
+
+
+def make_all(lib, high, better, part, maker):
     songs, uuid = songs_of(lib)
     if better and not high:
         raise Stop('Better Stems need the High quality on this computer: start the helper once with --high-quality (-HighQuality on Windows).')
     none, other, _ = wanted(songs, lib, better, part)
     todo = none + other
-    ours = os.path.join(lib, OURS)
+    ours = our_folder(lib)
     if not todo:
         return 0, {}
     try:
@@ -621,18 +660,26 @@ def no_library(drive):
 
 def join(drive, other):
     """Copies the Stems that a second drive with the same library has and this one lacks: two computers have shared the songs (--part)."""
-    import shutil
     lib, src = library_of(drive), library_of(other)
     if not lib or not src:
         raise Stop(no_library(other if lib else drive))
+    with alone(lib):
+        return join_all(lib, src)
+
+
+def join_all(lib, src):
+    import shutil
     uuid = songs_of(lib)[1]
     if songs_of(src)[1] != uuid:
         raise Stop('These drives have two different libraries: the Stems of one do not fit the other.')
     there, _ = stems_there(lib)
     theirs, made = stems_there(src)
-    ours, n = os.path.join(lib, OURS), 0
+    ours, n = our_folder(lib), 0
     os.makedirs(ours, exist_ok=True)
-    for name in sorted(k for k, v in theirs.items() if v == 'ours' and k not in there):
+    for name in sorted(os.listdir(os.path.join(src, OURS)) if os.path.isdir(os.path.join(src, OURS)) else ()):  # as they are written there: a drive may tell a from A
+        low = name.lower()
+        if theirs.get(low) != 'ours' or low in there or not low.endswith('.stems') or name[:1] == '.':
+            continue
         tmp, size = os.path.join(ours, name + '.part'), os.path.getsize(os.path.join(src, OURS, name))
         room(ours, size, n)
         try:
@@ -643,9 +690,9 @@ def join(drive, other):
             if os.path.exists(tmp):
                 os.remove(tmp)
             raise
-        model = made[name][1] if made.get(name, (0,))[0] == size else 'htdemucs'
+        model = made[low][1] if made.get(low, (0,))[0] == size else 'htdemucs'
         place(lib, name, tmp, '%d\t%d\thtdemucs\t%s\t%s\n' % (time.time(), size, model, name))
-        n += 1
+        there[low], n = 'ours', n + 1
     return n
 
 

@@ -81,6 +81,9 @@ class Drive(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        home = mock.patch.dict(os.environ, ENGINEX_STEMS_HOME=str(Path(t.name) / 'home'))
+        home.start()
+        self.addCleanup(home.stop)
         self.root = Path(t.name) / 'STICK'
         self.lib = self.root / 'Engine Library'
         (self.lib / 'Database2').mkdir(parents=True)
@@ -200,6 +203,10 @@ class LibraryTests(Drive):
         self.assertEqual({n for n in self.ours() if n.endswith('.stems')}, halves[0] | halves[1])
         self.assertEqual(self.run_it(), (0, {}))
         self.assertEqual(len(d.stems_there(str(self.lib))[1]), 20, 'every one has its line')
+        self.stems('.enginex/stems', 'x', b'')  # a name with capitals stays as it is: some drives tell a from A
+        os.rename(copy / 'Engine Library/.enginex/stems' / sorted(halves[1])[0], copy / 'Engine Library/.enginex/stems' / ('77 %s.stems' % DESK.upper()))
+        self.assertEqual(d.join(str(self.root), str(copy)), 1)
+        self.assertIn('77 %s.stems' % DESK.upper(), self.ours())
         db = sqlite3.connect(copy / 'Engine Library/Database2/m.db')
         db.execute("UPDATE Information SET uuid = ?", (DESK,))
         db.commit()
@@ -251,6 +258,37 @@ class TroubleTests(Drive):
         def stop(path, out):
             raise KeyboardInterrupt
         self.after(stop, r'Stopped\. 1 song made, 2 left')
+
+    def test_two_programs_on_one_drive(self):
+        """Started twice, the second took the first one's half file away and wrote its own under the same name, and the first gave that one its final name."""
+        for i in (1, 2):
+            self.song(i)
+        seen = []
+
+        def again(path, out):
+            for call in (lambda: d.run(str(self.root), True, maker=PlainMaker()), lambda: d.join(str(self.root), str(self.root))):
+                try:
+                    seen.append(call())
+                except d.Stop as e:
+                    seen.append('being made already' in str(e))
+            seen.append(any(n.endswith('.stems.part') for n in self.ours()))
+        self.assertEqual(self.run_it(PlainMaker(again)), (2, {}))
+        self.assertEqual(seen, [True] * 6, 'the second stops before it touches anything')
+        self.assertEqual(self.run_it(), (0, {}), 'and the lock ends with the program')
+
+    def test_a_link_out_of_the_drive_is_not_followed(self):
+        self.song(1)
+        away = self.root.parent / 'away'
+        away.mkdir()
+        try:
+            os.symlink(away, self.lib / '.enginex')
+        except OSError:
+            self.skipTest('no links here')
+        with self.assertRaisesRegex(d.Stop, 'is a link to another place'):
+            self.run_it()
+        with self.assertRaisesRegex(d.Stop, 'is a link to another place'):
+            d.join(str(self.root), str(self.root))
+        self.assertEqual(os.listdir(away), [])
 
     def test_the_drive_is_full(self):
         def full(path, out):
