@@ -1657,3 +1657,80 @@ No real unit has run r5 before its release. Regression checklist walk: every row
 ### 10.6 Issues
 
 Closed with the release, each with an answer to its reporter: `#508`, `#505`, `#570`, `#553`. Answered, closed before: `#549`, `#475`. Answered and open: `#576` (Stems straight from a drive that is plugged into the computer), `#333` and `#506` (Key Lock and Slip on a deck that a record drives). Untouched: `#571`, `#573`, `#548`, `#534`.
+
+## 11. Re-release `v5.4.0.5-r6`
+
+- **Published**: 2026-12-25 11:33:12 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r6>, titled "EngineX OS 5.4.0.5 r6", Latest; tag `v5.4.0.5-r6` = commit `e51b2c3400d2efc67011c9fe045764dc553c4355`. All 23 assets have the digests of the build, the signature verifies against the built-in key and is refused for another tag, all 20 download links of the README answer 200. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` to `v5.4.0.5-r5` keep their own files.
+- **Why**: the wishes that were left open after r5. Key Lock on a deck that a record drives (`#333`, `#506`), Stems for a drive that is plugged into the computer (`#576`, `#548`), all computers of the network at once (`#548`), a pad mode of one's own (`#573`), a start straight into the official Computer Mode (`#571`), Pro DJ Link through a network adapter on a USB socket (`#577`). And a repair of r5 that was not complete: a CDJ, rekordbox, a NAS or WebDAV without internet opened only once the unit had been online since its start (`#570`). Found on the way: the Stems helper could not be installed on Windows with the newest Python (3.15), in every version of ours.
+- **Release tag**: `v5.4.0.5-r6` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `-r2` to `-r5` sees `v5.4.0.5-r6` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `e51b2c3400d2efc67011c9fe045764dc553c4355`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r6` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r5`, tag commit `a80e9f97cc2793b5d82a9755ad4a6699eb342a55` and its images as published on 2026-12-25.
+- **Not in r6**: Slip and loop rolls that go on under a record (`#506`), the sound of a Mod in the headphones or on a mixer channel (`#534`), an echo on the microphone of PRIME 4 G2 and SYSTEM ONE that follows the tempo (`#547`), auto mix (`#578`). Reported while r6 was being tested (discussion 554, SC LIVE 4): Windows offers to repair a card after every use, because the unit lets go of its drives later than the official software when it is turned off, and Eject sometimes fails after a long set; both are named under "Known open" and go into the next version.
+
+### 11.1 Scope
+
+Rows marked "r6:" in section 1 and checklist rows 1196 to 1226.
+
+Not a function, but noticed at every update: the screen files stand on the unit once, the other languages are one difference file each. SYSTEM ONE's package goes from 77.03 to 60.12 MiB of the 77.97 that fit, the first generation writes 12.0 instead of 29.3 MB and 611 instead of 2,210 files.
+
+### 11.2 Verification
+
+- **Every change in this version was read by a second reader** who had not written it. Key Lock: the correction of the reading outlived a new song on the same reader, and only two decks kept the key in the audio-thread test (both taken, four decks now). The helper's installation: the basics came before the choice of another Python, two windows at once, the old folder thrown away before the new one stood, a damaged setting read as a wish (all taken). All computers at once: the finished file did not say which song it was made from (now its SHA-256), finished files did not count against the memory limit, and the list that was to hold back while decks play had never been told that they play (taken, and measured with a slow stick). Custom pads: SHIFT on a Stem pad of a deck with four pads, a timer that ran without the mode (taken). Without internet: no fault in the repair, two weak places in its bench (taken); a service that is opened without internet while OmniSource is on shows the drives, as decided in r5.
+- **Key Lock on a record** (`#333`, `#506`), computed records, the output of the real Engine of PRIME 4, PRIME 4+, SC LIVE 4 (32 bit), PRIME 4 G2 and SYSTEM ONE (64 bit): a 440 Hz tone stays at 439.9 Hz at +3 and +8 % (without Key Lock 453 and 475 Hz), while the slider is thrown at 441.4 Hz at the most; a hand that stops the record in 50 ms brings the tone to half after 26 to 38 ms; after ten hands the song is within 0.02 to 0.38 ms of its place. Beside a tone of 5 kHz: -44.7 dB (Key Lock off -45.5; the first version -33.7, on a record off its centre -18). Every button from PLAY to Instant Double on a turning record, Key Lock off against on, gives the same. 50 loads each on three models under the heap guard: nothing reported. Four decks on records with Key Lock and Stems: 4.0 % of a block on 32 bit, 2.8 % on 64 bit. `v5.4.0.5-r5` fails seven of these checks.
+- **Stems for a drive in the computer** (`#576`): the real software of SC LIVE 4, SC5000, PRIME 4 G2 and SYSTEM ONE plays them, all four pads; seven kinds of files lie on the same sample as Engine's own (null test), of 62 kinds 56 are decoded to the same samples and 4 M4A differ by AAC's own noise only; power cuts in the middle on FAT32 and exFAT images leave finished files whole and the library untouched. **From nothing to finished Stems on real computers** (GitHub's): a Windows PC with Windows PowerShell 5.1 and Python 3.15 (9 s for a song of 15 s without a graphics card), a Mac with Apple's chip (2 s), Linux; with the newest Python and with 3.13.
+- **Without internet** (`#570`): the reporter's film, tap for tap, in the real SC6000 software (never online since the start, a finger on the row): r5 does nothing, r6 opens and loads; also a CDJ, a drive and the CDJ again. Engine asks a second time whether there is internet (`the current source?`), which r5's repair did not cover; r5's bench had an account that was refused and so went another way.
+- **All computers at once** (`#548`): 30 one-minute songs from a slow stick (20 MB/s reading, 6 writing), three computers of simulated speed: 288 s with one as before, 149 s with three; two decks playing and a third loading every 12 s: 309 against 228 s, no gap. A computer without its cable, one that comes late and one that answers rubbish: 30 of 30 songs made by the computers. An older helper with the new unit, r5 with the new helper, both kinds together. On GitHub's Windows, Mac and Linux: two songs at once over the network, from an empty computer.
+- **A pad mode of one's own** (`#573`): with `Custom` not chosen 976 presses on four models give the same commands and lights at rest as before; with it every job equals its own pad mode on five models (light, SHIFT, number of messages); the page's sixteen values are written only while a slot has `Custom`.
+- **Step buttons** (`#493`): real touches in the real Engine of SC LIVE 4, PRIME 4 and PRIME GO: three taps, one back, a finger that stays, a swipe that begins on a button; the same buttons in the console, in a real browser.
+- **Start in Computer Mode** (`#571`): the image's own systemd, the official scripts and the real Engine of SC5000, SC LIVE 4 and Mixstream Pro Go, with a stand-in for the official Computer Mode program, which runs on units only: `Off`, `Always`, `Next start only`, a power cut, a program that crashes: 66 checks, 66 passed.
+- **Network adapter** (`#577`): Wi-Fi first in the kernel's list and a cable in an adapter behind it, in network namespaces: `v5.4.0.5-r5` is heard on Wi-Fi and by nobody on the cable, r6 on the cable.
+- **Screen files once**: what the real Engine of SYSTEM ONE, PRIME 4+ and SC5000 is handed, old packs against new: 48 of 48 cases the same each (four languages, three performance modes, with and without a Mod, loose and indexed), also with the new files written over an old pack; four hooks that were made wrong on purpose are caught.
+- GitHub's machines, all green on this commit: the complete Go, Python, C and page tests (x86, six parts) and the programs built for the decks' processors (ARM, three parts). An ARM machine of our own with the official programs: 201 units with 2,440 tests; one stumbled beside the others and passed by itself, and one that has to download Python packages within ten seconds was too slow there (it passes at GitHub). That run was on `7f9fa12df`; after it came the last part of the repair for a CDJ without internet, which was then tested by itself on the final code, and changes to tests.
+
+### 11.3 Upgrade gates (`v5.4.0.5-r5` images -> `v5.4.0.5-r6`)
+
+Old images: `v5.4.0.5-r5`; `GATE_RELEASE_TAG=v5.4.0.5-r6`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 347 s |
+| SC6000 JP13 | 0 | 223 | 0 | 0 | 24 / 21 | 5 / 5 | 346 s |
+| PRIME 4 JC11 | 0 | 223 | 0 | 0 | 34 / 21 | 5 / 5 | 393 s |
+| SC LIVE 4 JP21 | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 420 s |
+| PRIME 4+ JC11S | 0 | 219 | 0 | 0 | 36 / 21 | 5 / 5 | 416 s |
+| PRIME 4 G2 JP24 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 428 s |
+| SYSTEM ONE RMZ2 | 0 | 216 | 0 | 0 | 28 / 21 | 5 / 5 | 378 s |
+
+### 11.4 Artifacts SHA-256 (`v5.4.0.5-r6`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `1b90364e839fe89a3e870e2b0315baa2c516f69882b0ff33a8abdd2dd0139ada` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `7b6ba9cfbc3715eacb1a047d844af53e69acb9492b763376c2bbf257cbdb29e8` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `f027f1652eb3089d510cca462decd4411f1cbe8d1f2d7f54ee1bb0bf09e5b063` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `1b90364e839fe89a3e870e2b0315baa2c516f69882b0ff33a8abdd2dd0139ada` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `1b90364e839fe89a3e870e2b0315baa2c516f69882b0ff33a8abdd2dd0139ada` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `12d3bbb3f80b0389f0271eafe75dc6452c8d5e68bf8dc37191356ac75cbfa185` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `fc13b888a7732770157052bf7d2e5af6c4937794e7d4d4eb22e575dd4ac401ed` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `1e611af516aef47b3d9b42305522fc0d5bf3f606d4b335d01e2f1d1176ff0516` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `c0be7f93655532274bf492d738c9f8b25daeadc0b47f887d65c669a9ac5aa5bb` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `1e611af516aef47b3d9b42305522fc0d5bf3f606d4b335d01e2f1d1176ff0516` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `1e611af516aef47b3d9b42305522fc0d5bf3f606d4b335d01e2f1d1176ff0516` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `7b6f7f0d0d12eb755cac708c71189868029fce325afcf40dabffc63f7ee57c8c` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `7b6f7f0d0d12eb755cac708c71189868029fce325afcf40dabffc63f7ee57c8c` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `5685dd1bf3263f92772bfbb4211caccd5c10e0a038294e05563b3512193b3369` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `8b7ea47d6baf591348c96cf6a7d317de1289892871841b376c5d5fcb1dc0a351` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `2b84546e2799bcacbe7416ff57d9a8d6642d79f3cb8da107bf77cf05feafa465` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `c5476e81d07c5efb322c19ea52a030ce2089f6c28f5e719197b1ac1cf8cbec7c` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `fb209471f1d76a2f1a97d5d8a0178ab020e7c0734f4ef451bd26ecd1f15b5bf9` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `39a5cd586de6e6ab2f4209e847bba3e3575b3cc65ee3e6c091ff7068e3f182c3` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `8bf1f683d4f0cd06c1fc4c69d9c2ad1d36b252603447eaacfcf0d36172172661` |
+| `RELEASE-TAG.txt` | `c9ec96ade37c76e942aaef0e01028b6aefe96479a857eacf9f4883507ac5dcde` |
+
+### 11.5 Real-deck impact and regression checklist walk
+
+No real unit has run r6 before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: Computer Mode at the start with a computer on the cable (`#571`), Key Lock on a real turntable (`#333`), a stick whose Stems a computer made (`#576`), an adapter on an SC LIVE 2 (`#577`).
+
+### 11.6 Issues
+
+Closed with the release, each with an answer to its reporter: `#576`, `#548`, `#573`, `#333`. Answered and open until their reporters have tried it on a real unit: `#570`, `#577`, `#571`. Answered and open: `#506` (Slip, and loop rolls that go on under a record), `#547` (the microphone echo of PRIME 4 G2 and SYSTEM ONE in time with the song), `#578` (auto mix), `#534` (the sound of a Mod in the headphones or on a mixer channel). Answered, closed before: `#493`, `#553`.
