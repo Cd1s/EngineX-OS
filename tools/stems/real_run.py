@@ -63,17 +63,17 @@ def measure(path, seed):
     """A finished file against the song it was made from: our packets, eight channels, and all parts together are the song."""
     import av
     import numpy as np
-    c = av.open(str(path), format='mp4')
-    s = c.streams.audio[0]
-    dec = av.CodecContext.create('aac', 'r')
-    dec.extradata = s.codec_context.extradata
     out = []
-    for pkt in c.demux(s):
-        b = bytes(pkt)
-        if not b:
-            continue
-        assert b[:16] == b'EngineX plain 1\0', b[:16]
-        out += [f.to_ndarray() for f in dec.decode(av.Packet(b[16:]))]
+    with av.open(str(path), format='mp4') as c:  # closed again: Windows does not delete an open file
+        s = c.streams.audio[0]
+        dec = av.CodecContext.create('aac', 'r')
+        dec.extradata = s.codec_context.extradata
+        for pkt in c.demux(s):
+            b = bytes(pkt)
+            if not b:
+                continue
+            assert b[:16] == b'EngineX plain 1\0', b[:16]
+            out += [f.to_ndarray() for f in dec.decode(av.Packet(b[16:]))]
     got = np.concatenate(out, 1)
     song = music(int(seed))
     got = got[:, 1024:1024 + song.shape[1]]
