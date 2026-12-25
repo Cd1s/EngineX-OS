@@ -223,6 +223,26 @@ func TestTheFirstReportsAfterAJumpAreNotBelieved(t *testing.T) {
 	}
 }
 
+// A busy unit tells of its decks two or three times a second instead of ten. These are the reports of the SC6000's own software after a hot
+// cue on such a one: two that agree are enough there, and the CDJ does not wait two seconds for the next beat.
+func TestABusyUnitDoesNotHoldItsBeatsBackForLong(t *testing.T) {
+	var l linkLine
+	from := int64(1_700_000_000_000)
+	for i, r := range []struct {
+		at   int64
+		late float64
+	}{{734, 3}, {916, 185}, {1265, 0}, {1684, 221}, {2054, 3}} {
+		real := 4800 + float64(r.at-734)
+		late := l.put("a", true, 1, from+r.at, real-r.late, 60000/128.0)
+		if l.known != (i >= 2) {
+			t.Fatalf("%d ms after the first report the place counts: %v", r.at-734, l.known)
+		}
+		if off := late - r.late; l.known && math.Abs(off) > 5 {
+			t.Fatalf("report %d: %.0f ms beside the deck", i, off)
+		}
+	}
+}
+
 // A loop goes back by whole beats: the beats go on, and none is held back while it goes round.
 func TestTheBeatsGoOnInALoop(t *testing.T) {
 	const beat = 60000 / 128.0

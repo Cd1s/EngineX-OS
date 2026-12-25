@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
+	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
 // ExportConfig selects one mounted Rekordbox USB. Empty Root selects the first
@@ -181,26 +183,16 @@ func (r *exportRun) beatLoop() {
 		playPoll  = 5 * time.Millisecond
 		beatAgain = 60.0 // ms
 	)
-	var tick *time.Ticker
-	var tickC <-chan time.Time
-	defer func() {
-		if tick != nil {
-			tick.Stop()
-		}
-	}()
-	stopTick := func() {
-		if tick != nil {
-			tick.Stop()
-			tick = nil
-			tickC = nil
-		}
-	}
+	// A thread of its own, which ends with this loop. The others of the service have the lowest priority, and the kernel lets one that wakes up
+	// for a beat wait until those that compute had their turn: 15 to 50 ms while a song is analysed.
+	runtime.LockOSThread()
+	resourceguard.Punctual()
 	type beatSeen struct {
 		inBar  int
 		number uint32
 	}
 	last := map[byte]beatSeen{}
-	step := func(now time.Time) {
+	step := func(now time.Time) bool {
 		r.mu.Lock()
 		playing := false
 		if peers := r.peerIPsLocked(); len(peers) > 0 {
@@ -236,21 +228,24 @@ func (r *exportRun) beatLoop() {
 		r.mu.Unlock()
 		if !playing {
 			clear(last)
-			stopTick()
-		} else if tick == nil {
-			tick = time.NewTicker(playPoll)
-			tickC = tick.C
 		}
+		return playing
 	}
-	step(time.Now())
-	for {
+	for playing := step(time.Now()); ; playing = step(time.Now()) {
+		if playing {
+			select {
+			case <-r.done:
+				return
+			case <-r.beatWake: // it is looked at in a moment anyway
+			default:
+			}
+			resourceguard.Sleep(playPoll)
+			continue
+		}
 		select {
 		case <-r.done:
 			return
 		case <-r.beatWake:
-			step(time.Now())
-		case <-tickC:
-			step(time.Now()) // not the tick's own time: one that waited behind a slow loop would be answered with the past
 		}
 	}
 }
@@ -572,6 +567,8 @@ type exportRun struct {
 	positionWake      chan struct{}
 	heardAt           *atomic.Int64
 	streams           Streams // our SD slot, nil: there is none
+	room              sync.Mutex
+	roomy             bool // under room: the process has more processors from us
 	nfs               *NFSServer
 	db                *DBServer
 	discovery, status *net.UDPConn
@@ -1167,6 +1164,7 @@ func (r *exportRun) number() byte         { r.mu.Lock(); defer r.mu.Unlock(); re
 func (r *exportRun) mediaAvailable() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.mounted }
 func (r *exportRun) close() {
 	close(r.done)
+	defer r.makeRoom(false)
 	if r.cancel != nil {
 		r.cancel()
 	}
@@ -1727,6 +1725,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			continue
 		case <-ticker.C:
 			now := time.Now()
+			r.makeRoom(r.heardAt != nil && now.Sub(time.UnixMilli(r.heardAt.Load())) < 10*time.Second)
 			r.mu.Lock()
 			old := r.player
 			r.mounted = r.mountedNowLocked()
@@ -1757,6 +1756,22 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			r.sendLocked(r.status, r.streamMediaPacket(lib), r.media)
 		}
 		r.mu.Unlock()
+	}
+}
+
+// makeRoom gives a process with one Go processor two more while somebody follows our beats, on the same core of the unit: one for the beats
+// and one for the rest beside whatever computes. With one the runtime takes it from a song that is analysed, a long list or the garbage only
+// after 10 to 20 ms, and a beat that is due goes out that much late. close and announceLoop call it.
+func (r *exportRun) makeRoom(on bool) {
+	r.room.Lock()
+	defer r.room.Unlock()
+	switch {
+	case on && !r.roomy && runtime.GOMAXPROCS(0) == 1:
+		r.roomy = true
+		runtime.GOMAXPROCS(3)
+	case !on && r.roomy:
+		r.roomy = false
+		runtime.GOMAXPROCS(1)
 	}
 }
 

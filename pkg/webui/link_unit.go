@@ -35,7 +35,7 @@ type linkUnit struct {
 // reports are carried on to now with the deck's speed and the second best counts: late ones do not, nor does a single one that is ahead.
 //
 // Until the first reports agree the place is not known, and a CDJ gets no beat: after PLAY, a load, a jump and when the first CDJ comes,
-// for about half a second. A beat that is missing moves no player, a wrong one does. Once it is known it stays so while the deck runs:
+// for about half a second, on a busy unit a second. A beat that is missing moves no player, a wrong one does. Once it is known it stays so while the deck runs:
 // a screen that stands still, a list that scrolls, reports that are older than the line change nothing.
 type linkLine struct {
 	song  string
@@ -46,6 +46,7 @@ type linkLine struct {
 	pos   []float64 // the last reports, each carried on to that time
 	next  []float64 // reports from further ahead than the line, while they do not agree yet
 	need  int       // reports before the place counts
+	from  int64     // when it began anew
 	known bool
 }
 
@@ -55,6 +56,7 @@ const (
 	linkAgree   = 10.0  // ms: two fresh reports are never further apart
 	linkOnBeat  = 12.0  // ms: a jump that is so near to a number of whole beats is one, as a loop that starts again: the beats go on
 	linkSure    = 5     // reports before the place counts: up to four in a row can be from the last picture, all equally late
+	linkWaited  = 400   // ms: or so long, when two agree. A busy unit tells us only three times a second, and no picture is that old
 	linkOld     = 400.0 // ms: no picture is older. A report that is less than this ahead of the others shows that those were old
 	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
 	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
@@ -68,7 +70,7 @@ func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, b
 	since, raw := float64(at-l.at), l.raw
 	l.raw = ms
 	if !playing || song != l.song || since < 0 || since > float64(linkSilent.Milliseconds()) || speed <= 0 || len(l.pos) == 0 {
-		*l = linkLine{song: song, speed: speed, at: at, raw: ms, line: ms, need: linkSure}
+		*l = linkLine{song: song, speed: speed, at: at, raw: ms, line: ms, need: linkSure, from: at}
 		if playing {
 			l.pos = append(l.pos, ms)
 		}
@@ -92,7 +94,7 @@ func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, b
 		}
 		l.line, l.next = l.line+by, nil
 	case ms < raw-1 || ahead > linkOld: // it jumped
-		l.pos, l.next, l.need, l.known = nil, nil, linkSure, false
+		l.pos, l.next, l.need, l.known, l.from = nil, nil, linkSure, false, at
 	case ahead > linkMoved && !l.known: // a fresh one after old ones: the next one that agrees settles it
 		l.pos, l.need = nil, 2
 	case ahead > linkMoved: // it jumped a little, or the line was wrong: it goes on until two say the same
@@ -117,7 +119,11 @@ func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, b
 	if !l.known || where > l.line-linkMoved || len(l.pos) == linkReports && best-second <= linkAgree {
 		l.line = where
 	}
-	l.known = l.known || len(l.pos) >= max(2, l.need) && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
+	need := max(2, l.need)
+	if at-l.from >= linkWaited {
+		need = 2
+	}
+	l.known = l.known || len(l.pos) >= need && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
 	return l.line - ms
 }
 
