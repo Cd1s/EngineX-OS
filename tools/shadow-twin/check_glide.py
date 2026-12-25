@@ -145,7 +145,7 @@ class Glide(Screen):
             self.new_card()
         else:
             self.plug()
-        self.loaded = self.decks if twin.BOARD in ("JP07", "JP13", "JP20", "JP11", "NH08", "NH10") else (1, 2, 3, 4)
+        self.loaded = (1, 2, 3, 4) if twin.BOARD in ("JP21", "JP24", "JC11", "JC11S") else self.decks
         for i, d in enumerate(self.loaded):
             self.load(i, d)
         for d in self.decks:
