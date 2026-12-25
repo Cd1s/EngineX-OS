@@ -219,6 +219,7 @@ type DBServer struct {
 	held     []heldSong // the songs on our decks, whose answers stay here when their drive is gone
 	streamed *dbMedium  // the last Library of Streams, prepared
 	answers  answerCache
+	files    fileReading
 	wg       sync.WaitGroup
 }
 
@@ -391,6 +392,51 @@ func nameID(name string) uint32 {
 	return h.Sum32() | 1
 }
 
+// fileReading reads analysis files for the players: whoever asks for what is being read already waits for that one answer, and few are read
+// at once. A song of some hours has up to 32 MB in each of its three files, and every player has several connections.
+type fileReading struct {
+	mu    sync.Mutex
+	under map[readingKey]*reading
+	slots chan struct{}
+}
+
+type readingKey struct {
+	of        any // the medium, or the analysis that a song without files is made from
+	path, tag string
+}
+
+type reading struct {
+	done  chan struct{}
+	value any
+}
+
+const filesAtOnce = 2
+
+func (r *fileReading) share(k readingKey, read func() any) any {
+	r.mu.Lock()
+	if p := r.under[k]; p != nil {
+		r.mu.Unlock()
+		<-p.done
+		return p.value
+	}
+	if r.under == nil {
+		r.under, r.slots = map[readingKey]*reading{}, make(chan struct{}, filesAtOnce)
+	}
+	p := &reading{done: make(chan struct{})}
+	r.under[k] = p
+	r.mu.Unlock()
+	r.slots <- struct{}{}
+	defer func() {
+		<-r.slots
+		r.mu.Lock()
+		delete(r.under, k)
+		r.mu.Unlock()
+		close(p.done)
+	}()
+	p.value = read()
+	return p.value
+}
+
 // answerCache keeps the analyses asked for last: a player asks for one song's in half a dozen requests, and goes on asking after the
 // stick was pulled while the song plays from memory.
 type answerCache struct {
@@ -405,7 +451,10 @@ type answerKey struct {
 	path string
 }
 
-const answersKept = 8
+const (
+	answersKept  = 8
+	answersBytes = 24 << 20 // of files they were made from; the last one asked for stays whatever its size
+)
 
 func (c *answerCache) clear() {
 	c.mu.Lock()
@@ -431,7 +480,12 @@ func (c *answerCache) put(k answerKey, a *trackAnalysis) {
 	}
 	c.keys = append(slices.DeleteFunc(c.keys, func(o answerKey) bool { return o == k }), k)
 	c.of[k] = a
-	for len(c.keys) > answersKept {
+	size := 0
+	for _, a := range c.of {
+		size += a.size
+	}
+	for len(c.keys) > answersKept || size > answersBytes && len(c.keys) > 1 {
+		size -= c.of[c.keys[0]].size
 		delete(c.of, c.keys[0])
 		c.keys = c.keys[1:]
 	}
@@ -455,12 +509,17 @@ func (s *DBServer) analysis(m *dbMedium, t rekordbox.Track, wait time.Duration) 
 		if kept := s.answers.get(k); kept != nil {
 			return kept
 		}
-		kept := analysisOf(t.Path, a)
-		if kept != nil {
-			kept.of = a // keeps the address in the key this analysis' own
-			s.answers.put(k, kept)
-		}
-		return kept
+		return s.files.share(readingKey{of: a}, func() any {
+			if kept := s.answers.get(k); kept != nil {
+				return kept
+			}
+			kept := analysisOf(t.Path, a)
+			if kept != nil {
+				kept.of = a // keeps the address in the key this analysis' own
+				s.answers.put(k, kept)
+			}
+			return kept
+		}).(*trackAnalysis)
 	}
 	k := answerKey{m.slot, t.ID, t.AnalysisPath}
 	if kept := s.answers.get(k); kept != nil {
@@ -469,11 +528,16 @@ func (s *DBServer) analysis(m *dbMedium, t rekordbox.Track, wait time.Duration) 
 	if t.AnalysisPath == "" {
 		return nil
 	}
-	a := readTrackAnalysis(t.AnalysisPath, s.read)
-	if a != nil {
-		s.answers.put(k, a)
-	}
-	return a
+	return s.files.share(readingKey{of: m, path: t.AnalysisPath}, func() any {
+		if kept := s.answers.get(k); kept != nil { // it was read just before
+			return kept
+		}
+		a := readTrackAnalysis(t.AnalysisPath, s.read)
+		if a != nil && s.medium(m.slot) == m { // not when another drive came meanwhile
+			s.answers.put(k, a)
+		}
+		return a
+	}).(*trackAnalysis)
 }
 
 // read is a file of the exported drive.
@@ -561,7 +625,9 @@ func (s *DBServer) analysisReply(m dbMessage, wide bool) (dbMessage, bool) {
 	}
 	if found && (m.kind == 0x2c04 || m.kind == 0x2d04) && med.slot == slotUSB {
 		// One section alone: a CDJ-3000 asks for the small waveform of every row it shows.
-		if b := s.fileSection(t.AnalysisPath, letters(m.num(2)), letters(m.num(3))); b != nil {
+		tag, ext := letters(m.num(2)), letters(m.num(3))
+		b := s.files.share(readingKey{of: med, path: t.AnalysisPath + "." + ext, tag: tag}, func() any { return s.fileSection(t.AnalysisPath, tag, ext) }).([]byte)
+		if b != nil {
 			return reply(append(blob(b), dbNumber(1)))
 		}
 	}

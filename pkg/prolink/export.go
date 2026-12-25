@@ -1428,10 +1428,11 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 			noteForm(b[:n], 50002, r.network.Contains(addr.IP))
 			continue
 		}
-		r.mu.Lock()
-		if r.network.Contains(addr.IP) {
-			r.heardLocked(addr.IP, b[:n])
+		if !r.network.Contains(addr.IP) { // who is not on our link gets nothing, the media answer neither
+			continue
 		}
+		r.mu.Lock()
+		r.heardLocked(addr.IP, b[:n])
 		if b[10] == 5 && r.player != 0 && b[0x2b] == r.player {
 			switch {
 			case b[0x2f] == slotUSB && r.driveLocked():
