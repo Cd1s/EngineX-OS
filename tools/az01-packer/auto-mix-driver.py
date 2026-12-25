@@ -619,7 +619,7 @@ def case_rows(names, ends):
         check(seen_ == [1, 2, 0, 2], "%s: a finger on Continue, Auto Mix, Off, Auto Mix" % lang, seen_)
         cut = js("find(o=>String(o.objectName).startsWith('ControlCenter_Continue_')).map(b=>find(o=>typeof o.text==='string'&&'font' in o,b)[0])"
                  ".map(t=>[t.text,Math.round(t.paintedWidth),Math.round(t.width),t.fontInfo.pixelSize])")
-        check(cut and all(c[1] <= c[2] + 1 for c in cut), "%s: the words fit on the three buttons" % lang, cut)
+        check(cut and all(c[1] <= c[2] + 1 and c[3] >= 11 for c in cut), "%s: the words fit on the three buttons" % lang, cut)
         js("shot('tile-%s')" % lang)
         time.sleep(1.5)
         shut_center()
