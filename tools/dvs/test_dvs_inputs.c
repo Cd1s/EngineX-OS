@@ -4,7 +4,7 @@
  * Every kind of record is played through an input with one fault that grows until the deck is lost: the two channels differ in level or in time, bass or
  * treble is missing, noise, hum, the other channel or the other deck's record is heard, the signal is too quiet or far too loud. A deck follows its record when
  * the record is recognised within 1.2 s, its movement is right within 2 % at 0.1 to 4 times the speed, forwards and backwards, and its place is right
- * within 20 ms after each of them, without a needle drop that was none.
+ * within 20 ms after each of them, without a needle drop that was none. And it goes with it when the record runs backwards for four seconds.
  *
  *   gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/dvs -Itools/ui-mod -Ithird_party/xwax tools/dvs/test_dvs_inputs.c tools/dvs/dvs_decoder.c \
  *       third_party/xwax/[a-z]*.c -lm -o test-dvs-inputs && ./test-dvs-inputs
@@ -227,7 +227,43 @@ static const char *follows(const char *name, double tone, const struct input *in
         if (!said[0] && (!d.st.locked || fabs(d.st.position_ms - (d.at - late * d.v) * 1000.0) > 20.0 || d.st.needle_seq != drops))
             snprintf(said, sizeof said, "started again: %+.0f ms off, %u needle drops", d.st.position_ms - (d.at - late * d.v) * 1000.0, d.st.needle_seq - drops);
     }
+    if (!said[0]) { /* it stands again, and then runs backwards for long enough to doubt the cables */
+        turn(&d, in, 0.0, 0.3, 1.6);
+        turn(&d, in, -1.0, 0.1, 0.2);
+        const double at = d.at, moved = d.moved;
+        turn(&d, in, -1.0, 0, 4.0);
+        const double off = (d.moved - moved) / tone - (d.at - at);
+        turn(&d, in, 1.0, 0.1, 1.0);
+        for (int i = 0; i < 30 && !d.st.locked; i++) turn(&d, in, 1.0, 0, 0.01); /* a turned plug may be found out just now */
+        if (fabs(off) > 0.05) snprintf(said, sizeof said, "four seconds backwards: the deck is %+.2f s off", off);
+        else if (!d.st.locked || fabs(d.st.position_ms - (d.at - late * d.v) * 1000.0) > 20.0 || d.st.needle_seq != drops)
+            snprintf(said, sizeof said, "after four seconds backwards %+.0f ms off, %u needle drops", d.st.position_ms - (d.at - late * d.v) * 1000.0, d.st.needle_seq - drops);
+    }
     curve = d.st.curve;
+    dvs_decoder_destroy(d.dec);
+    return said[0] ? said : NULL;
+}
+
+/* A record that is known, and then either somebody changes a cable, and the new one has a plug with its wires exchanged: in the end the deck goes forwards again.
+ * Or it was far too loud all the time and runs backwards: the deck goes with it. */
+static const char *later(double tone, struct input in, int cable) {
+    static char said[100];
+    struct deck d;
+    memset(&d, 0, sizeof d);
+    d.dec = dvs_decoder_create(RATE, DVS_MODE_AUTO, NULL, 1, NULL);
+    d.at = 30.0; d.v = 1.0; d.rng = 9u; d.tone = tone;
+    d.hp = 1.0 / (1.0 + 2 * M_PI * in.bass / RATE); d.lpk = 1.0 - exp(-2 * M_PI * in.treble / RATE);
+    dvs_motion_coef_set(&d.k, RATE, 0);
+    turn(&d, &in, 1.0, 0, 5.0);
+    turn(&d, &in, 0.0, 0.1, 1.5);
+    in.invert = cable;
+    if (cable) turn(&d, &in, 1.0, 0.1, 10.0);
+    else turn(&d, &in, -1.0, 0.1, 0.2);
+    const double at = d.at, moved = d.moved;
+    turn(&d, &in, d.v, 0, 4.0);
+    const double went = (d.moved - moved) / tone / (d.at - at);
+    said[0] = 0;
+    if ((cable ? !d.st.locked : d.st.turned) || fabs(went - 1.0) > 0.02) snprintf(said, sizeof said, "locked %d, turned %d, the deck goes %.2f times as fast as its record", d.st.locked, d.st.turned, went);
     dvs_decoder_destroy(d.dec);
     return said[0] ? said : NULL;
 }
@@ -343,6 +379,16 @@ int main(int argc, char **argv) {
             const char *wrong = follows(name, tone, &cases[k].in);
             runs++;
             if (wrong) { printf("FAIL %s, %s: %s\n", name, cases[k].what, wrong); bad++; }
+        }
+        if (!strncmp(name, "traktor", 7) && !cd) { /* the others are not known at 300 mV, or bear it anyway */
+            const char *wrong = later(tone, microphones(300.0), 0);
+            runs++;
+            if (wrong) { printf("FAIL %s, a preamp of 300 mV, backwards: %s\n", name, wrong); bad++; }
+        }
+        if (!cd && strncmp(name, "traktor_mk2", 11)) { /* that one's place is not read backwards at all: DVS off and on again */
+            const char *wrong = later(tone, cases[1].in, 1);
+            runs++;
+            if (wrong) { printf("FAIL %s, a cable changed for a wrong one: %s\n", name, wrong); bad++; }
         }
     }
     if (!table) printf(bad ? "FAIL: %d of %d\n" : "PASS: test_dvs_inputs (%d inputs like SYSTEM ONE's microphones: %d followed)\n", bad ? bad : runs, runs);

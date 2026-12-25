@@ -101,6 +101,8 @@ struct dvs_decoder {
     double even_ms;         /* the platter turns evenly for this long, */
     unsigned int slips;     /* and so often its place could not be read meanwhile */
     bool placed;
+    bool right;             /* its place was read since the needle came down or the platter started: the cables are as they should be */
+    bool cut_off;           /* the last block was louder than the input takes */
     bool doubted;           /* the other way was tried for that */
     struct dvs_curve riaa;
     struct dvs_motion_coef even;     /* is that right? The record's tone turns evenly without it, or with it: */
@@ -773,7 +775,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->curve = dec->phono; /* first as a cartridge gives it; what has been through a preamp is mostly read this way as well */
     dec->curve_ms = dec->even_ms = 0.0;
     dec->slips = 0;
-    dec->doubted = false;
+    dec->doubted = dec->right = false;
     dec->turned = false;
     dec->riaa.rate = 0;
     look_again(dec);
@@ -949,6 +951,9 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
         dec->room_frames = nframes;
     }
     float peak = 0.0f;
+    dec->cut_off = false;
+    for (size_t i = 0; i < nframes * 2; i++)
+        dec->cut_off |= pcm[i] >= 32760 || pcm[i] <= -32760;
     const int32_t tone = dec->state.locked ? carrier_hz(dec) : 0;
     const bool look = tone && dec->looked < dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS && dec->state.pitch > 0.7 && dec->state.pitch < 1.4;
     if (dec->riaa.rate != dec->sample_rate)
@@ -991,7 +996,9 @@ static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
     const double speed = dec->tempo.block * 1000.0 / dt_ms;
     const bool placed = dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0;
     if (dec->silent_samples > dec->sample_rate)
-        dec->doubted = false;
+        dec->doubted = dec->right = false;
+    if (placed)
+        dec->right = true;
     dec->even_ms = dec->had_lock && fabs(speed - 1.0) < 0.03 ? dec->even_ms + dt_ms : 0.0;
     if (dec->even_ms > 10000.0) {
         dec->even_ms = 300.0;
@@ -1009,12 +1016,18 @@ static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
     }
     if (!dec->state.signal_present || (dec->had_lock && (fabs(speed) < 0.6 || fabs(speed) > 1.6)))
         return; /* the needle is up, or a hand is on the record */
-    dec->curve_ms += dec->had_lock && speed < 0.0 ? dt_ms / 4 : dt_ms; /* a record that is known and turns backwards needs a while until its place is read */
+    /* Nor does it say anything about the cables that a known record cannot be placed which is far too loud, or which runs backwards and was placed before. A
+     * second-generation Traktor record is only ever placed forwards. */
+    const bool backwards = dec->had_lock && speed < 0.0;
+    if ((dec->had_lock && dec->cut_off) || (backwards && (dec->right || (dec->active_def->flags & TIMECODER_TRAKTOR_MK2))))
+        return;
+    dec->curve_ms += backwards ? dt_ms / 16 : dt_ms; /* backwards from the start: by hand for a while, or for good because somebody has changed a cable */
     if (dec->curve_ms < DVS_CURVE_AFTER_MS)
         return;
     dec->curve_ms = dec->even_ms = 0.0;
     dec->slips = 0;
     dec->turned = !dec->turned;
+    dec->right = false;
     dec->cable = 0; /* learned from the other one */
     dec->steady_samples = 0.0;
     if (!dec->turned)
