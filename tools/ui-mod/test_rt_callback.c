@@ -742,7 +742,34 @@ static void rt_keylock_decks(int frames) {
     song_on = was;
 }
 
+/* #534: four Mods at full level in the headphone pair, with everything that can happen to one: it runs dry, is switched off and on, has to rest. */
+static struct ms_sound rt_sound;
+static unsigned rt_mods_played;
+static void rt_mods_init(void) {
+    const float loud = 1.0f, full = 1.603f;
+    ms_init(&rt_sound);
+    for (int i = 0; i < MS_MODS; i++) {
+        memcpy(&rt_sound.mod[i].level, &loud, sizeof loud);
+        for (unsigned k = 0; k < MS_RING; k++) rt_sound.mod[i].ring[0][k] = rt_sound.mod[i].ring[1][k] = wave[(k * (unsigned)(i + 2)) & (WAVE - 1)];
+        rt_sound.mod[i].order = 1;
+    }
+    memcpy(&mod_sound_full_bits, &full, sizeof full);
+    mod_sound_pair = 1;
+    mod_sound = &rt_sound;
+}
+static void rt_mods_reader(void) { /* what the reader's thread does in between */
+    static unsigned at;
+    at++;
+    for (unsigned i = 0; i < MS_MODS; i++) {
+        struct ms_mod *m = &rt_sound.mod[i];
+        if ((at + 40 * i) % 160 == 0) MS_SET(m->order, m->order + 1u);
+        if (m->order & 1) MS_SET(m->head, m->tail + ((at + 7 * i) % 48 ? 6000u : 100u));
+        rt_mods_played += m->playing;
+    }
+}
+
 static void audio_block(int channels, int frames) {
+    rt_mods_reader();
     rt_copy_bytes = 0;
     rt_copy_max = 0;
     in_audio = 1;
@@ -750,7 +777,11 @@ static void audio_block(int channels, int frames) {
 #if defined(__aarch64__)
     rt_mic_echo_block(frames);
 #endif
+    const int armed = mi.armed; /* this unit's CH3 is handed over all the time, and then a Mod rests: here only now and then */
+    static unsigned rests;
+    mi.armed = ++rests % 64 < 8;
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
+    mi.armed = armed;
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
     hook_wash(owner, pair, pair, (uint32_t)frames);
@@ -908,6 +939,7 @@ int main(int argc, char **argv) {
     gain_enabled = lim_enabled = 1;
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
     for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
+    rt_mods_init();
     hp_pair = 2; /* #540 Headphone Gain on the third pair, +10 dB */
     { const float loud = sc_oeq_db(10); memcpy(&hp_gain_bits, &loud, sizeof loud); }
     micfx_next = rt_mixer;
@@ -1093,6 +1125,7 @@ int main(int argc, char **argv) {
             }
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
     assert(rt_mic_wet); /* and so did the Mic FX */
+    assert(rt_mods_played > blocks && rt_sound.mod[0].starved > 10 && rt_sound.lim.rate == 48000); /* and the Mods */
 #if !defined(__aarch64__)
     assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks); /* and the Stems FX */
     stem_fx_settings(0);
