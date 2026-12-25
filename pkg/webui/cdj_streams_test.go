@@ -428,5 +428,21 @@ func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
 			}
 		}
 	}
-	_ = os.Remove(slow)
+	go b.c.Loading(id)
+	time.Sleep(150 * time.Millisecond) // the worker is at the card again, and the service ends all the same
+	ended := make(chan struct{})
+	go func() { b.s.Close(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the service does not end while the card does not answer")
+	}
+	for waits := true; waits; { // and lets go of what still waits there
+		go answer()
+		select {
+		case <-ended:
+			waits = false
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
 }
