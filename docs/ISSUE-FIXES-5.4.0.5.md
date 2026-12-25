@@ -209,6 +209,11 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #333, a second turntable on RANE SYSTEM ONE, on the two microphone inputs** | `tools/ui-mod/dvs_rt.h`, `engine_ui_hook.c`, `build_packs.py`, `pkg/webui/update.go` | 1295, 1298 | `3a8d5226a`, `eda0aca66`, `7d188f581` | two different records, both microphones on and up |
 | **r8: #333, a cartridge without a phono preamp at the microphone inputs** | `tools/dvs/dvs_curve.h`, `dvs_decoder.c`, `dvsd.c`, `tools/ui-mod/dvs_rt.h` | 1296, 1297 | `7d3105c78`, `16e2ec579` | a turntable on PHONO straight into MIC 1 / MIC 2 |
 | **r8: #333, the pages say that a record is too loud, and ask for a check for 0 V first** | `pkg/webui/index.html`, `tools/ui-mod/build_packs.py` | 1299, 1300 | `0287f11cd`, `d4b16a670` | - |
+| **r8: #506, the CUE lights of PRIME 4 and 4+, also on LINE** | `rootfs-overlay/etc/enginex/engine-ui-guard`, `docs/OFFICIAL-BUGS.md` | 1301, 1302 | `1921918a7`, `35d8189ea` | CH4 on LINE, CUE, Shift + CUE, a new start of Engine |
+| **r8: #506, #544, Track Sound's guard goes by the real length of a block and stays down for a while** | `tools/ui-mod/song_guard.h`, `engine_ui_hook.c` | 1303 | `6e2978fbe` | two decks, Track Sound on Clean, the log stays quiet |
+| **r8: #506, the rate of the sound on PRIME 4 and 4+** | `tools/ui-mod/engine_ui_hook.c` | 1304 | `ea694fd68` | the Soft Clipper by ear, `rate=44100` in the log |
+| **r8: #506, #333, a record with Key Lock on stays clean at every step of Track Sound's guard** | `tools/ui-mod/engine_ui_hook.c` | 1305 | `f4a5f3d3f` | a turntable, Key Lock on, by ear |
+| **r8: #534, the Mod sound test runs in an emulator too** | `tools/ui-mod/test_mod_sound_hook.c` | - | `a3593c8dd` | - |
 
 ## 1b. Deferred to the next update
 
