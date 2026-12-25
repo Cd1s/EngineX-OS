@@ -560,7 +560,7 @@ def browse(r: Report, unit: dict, number: int, slot: int, args) -> dict | None:
 
 def listen(r: Report, link: Link, number: int, unit: dict, args) -> None:
     """What the CDJ shows of a song that plays on the unit."""
-    until = time.monotonic() + args.listen
+    time.sleep(args.settle)
     link.beats.clear()
     link.exact.clear()
     for n in link.seen:
@@ -624,6 +624,7 @@ def main() -> int:
     ap.add_argument("--idle", type=float, default=0)
     ap.add_argument("--no-browse", action="store_true")
     ap.add_argument("--listen", type=float, default=0, help="so many seconds of what the unit says about its decks")
+    ap.add_argument("--settle", type=float, default=0, help="so many seconds on the link before it listens")
     ap.add_argument("--playing", default="", help="title of the song that plays on the unit")
     ap.add_argument("--tempo", type=float, default=0)
     ap.add_argument("--exact", action="store_true", help="the unit sends its position as CDJ-3000s do (type 0x0b)")

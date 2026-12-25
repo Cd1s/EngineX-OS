@@ -13,6 +13,8 @@ cp "$TMP/fw/PRIME4-5.3.0-Update.img" "$TMP/fw/MIXSTREAMPRO-5.3.0-Update.img"
 printf 'stock-sc6000\n' > "$TMP/fw/SC6000-5.3.0-Update.img"
 cp "$TMP/fw/SC6000-5.3.0-Update.img" "$TMP/fw/SC6000M-5.3.0-Update.img"
 printf 'fsck\n' > "$TMP/fsck.hfsplus"
+printf 'pages\n' > "$TMP/page-history.tar.xz"  # the screens of the released versions: a public build stops without them
+export PAGE_HISTORY="$TMP/page-history.tar.xz"
 chmod +x "$TMP/fsck.hfsplus"
 cat > "$TMP/bin/go" <<'MOCK'
 #!/usr/bin/env bash
@@ -118,3 +120,14 @@ bad_rc=$?
 set -e
 [[ $bad_rc -eq 2 ]] || { printf 'expected invalid ONLY_GROUP to exit 2, got %s\n' "$bad_rc" >&2; exit 1; }
 printf 'invalid ONLY_GROUP rejected with exit 2\n'
+
+set +e
+(
+    cd "$ROOT"
+    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC5000 PAGE_HISTORY="$TMP/none" \
+        /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$TMP/out-nopages"
+) >/dev/null 2>&1
+rc=$?
+set -e
+[[ $rc -ne 0 && ! -e "$TMP/out-nopages/SHA256SUMS.txt" ]] || { printf 'a public build without the screens of the released versions went through\n' >&2; exit 1; }
+printf 'a public build without the screens of the released versions stops\n'

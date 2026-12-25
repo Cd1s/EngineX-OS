@@ -158,11 +158,13 @@ class Cdj(Bench):
         print("== a song plays on the unit", flush=True)
         self.play(title, count)
         time.sleep(1.5)
-        failed += not self.player("--no-browse", "--listen", "8", "--playing", title, "--exact", *(["--tempo", str(tempo)] if tempo else []))
+        for what, settle in (("the CDJ comes while it plays", 0), ("the CDJ has been there for a while", 6)):
+            print(f"== {what}", flush=True)
+            failed += not self.player("--no-browse", "--settle", str(settle), "--listen", "8", "--playing", title, "--exact", *(["--tempo", str(tempo)] if tempo else []))
         print("== what the unit wrote down", flush=True)
         for line in dict.fromkeys(ln[20:] if ln[:4].isdigit() else ln for ln in (twin.WORK / SIDE / "logs/stream-sync.log").read_text(errors="replace").splitlines() if "prolink" in ln):
             print("    ", line[:220], flush=True)
-        print("RESULT", f"{failed} of {len(loads) + 1} parts FAILED" if failed else "all passed", flush=True)
+        print("RESULT", f"{failed} of {len(loads) + 2} parts FAILED" if failed else "all passed", flush=True)
         return 1 if failed else 0
 
 
