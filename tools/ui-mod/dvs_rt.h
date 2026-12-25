@@ -8,15 +8,21 @@
  *
  * Per-model stock ALSA capture layout:
  *  - Standalone players (JP07, JP08, JP13, JP14): no audio input -> DVS_BOARD_NONE.
- *  - JP21 (SC LIVE 4): hw:0 capture is 2ch S32_LE @ 48 kHz carrying packed
- *    upper-16b AUX L/R and lower-16b MIC1/MIC2. Extract upper 16 bits for DVS
- *    and mask (sample & 0x0000FFFFu) to mute AUX while preserving MIC1/MIC2.
+ *  - JP21 (SC LIVE 4): hw:0 capture is 2ch S32_LE @ 44.1 kHz carrying packed
+ *    upper-16b AUX L/R and lower-16b MIC1/MIC2. The upper halves are pair 1 and the lower ones pair 2; each is muted
+ *    without a bit of the other changing. The chip behind its front panel takes four converter channels from two wires and
+ *    puts them together so for every sample, whatever the switch MIC 2 / AUX on the back says: that is a message to Engine
+ *    (note 42), which then plays one of the two. AUX is Deck 1's turntable, MIC 1 (left) and MIC 2 (right) are Deck 2's.
  *  - PRIME 4 / PRIME 4+ (JC11 / JC11S): the internal "PRIME 4 Audio" PCM is
  *    eight-channel S32_LE. Which stereo pair a deck reads is decided off the audio
  *    thread (dvs_pairs_choose) and published in ring->pair.
  *  - PRIME 4 G2 / SYSTEM ONE (JP24 / RMZ2): six channels, the unit's own inputs one by one (device tree:
  *    inmusic,capture-channels = 6), the two microphones on pair 1. Every active pair is extracted and muted in place,
  *    so timecode never reaches Engine's mixer or any output.
+ *  - SYSTEM ONE has four sound inputs: MIC 1, MIC 2 and AUX left and right, the converters' own words. Channels 5 and 6 are no
+ *    sound but the positions of its two motor platters (the control chip writes a count and a time stamp there for every sample;
+ *    Engine's motorizedTimecodeInputChannels): whoever changed them would stop the platters. AUX is Deck 1's turntable, MIC 1
+ *    (left) and MIC 2 (right) together are Deck 2's.
  *  - The others have no turntable input the software could hear apart: DVS_BOARD_NONE. PRIME GO, PRIME GO+ and PRIME 2 mix
  *    AUX and the microphones in after Engine, and what they capture is the finished mix, for the recorder
  *    (Config.audio.canRecordInput, without hasInputProcessing). A record on AUX is in the speakers before Engine sees it,
@@ -55,6 +61,10 @@ enum {
     DVS_ALSA_FMT_S24_3LE = 32
 };
 
+#ifndef DVS_RT_STEP
+#define DVS_RT_STEP(n) ((void)0) /* a test changes the settings here, in the middle of a block (test_dvs_route.c) */
+#endif
+
 struct dvs_rt_slot {
     uint32_t at;           /* captured frames before this block, lost ones included: shows a gap */
     uint32_t frames;
@@ -74,6 +84,8 @@ struct dvs_rt_ring {
     uint32_t active_mask;  /* bit i = deck i+1 active (0..3); published by poller */
     uint32_t sample_rate;  /* most recent capture sample rate */
     int packed_aux_mic;    /* 1 on JP21 (upper 16b AUX | lower 16b MIC), else 0 */
+    uint32_t hush;         /* bit p = pair p+1 is silent for Engine although no deck reads it (now). Published off-RT. */
+    uint32_t sounds;       /* only the first so many channels carry sound; 0 = all */
     uint32_t pair[4];      /* deck i+1 reads this physical pair, counted from 1; 0 = pair i+1. Published off-RT. */
     int32_t carrier[4];    /* deck i+1's record: carrier Hz, negative when it turns backwards; 0 = not known. Off-RT. */
     uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
@@ -130,6 +142,24 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
     return deck >= 1u && deck <= 4u ? deck - 1u : 0u;
 }
 
+/* The pair that is MIC 1 (left) and MIC 2 (right) and takes a second turntable, Deck 2's. SYSTEM ONE and SC LIVE 4: both microphones have
+ * converters of their own, sampled in one frame with AUX, and nothing between those and Engine changes them. */
+static inline unsigned dvs_rt_mic_pair(const char *board_code) {
+    if (dvs_rt_ascii_eq_ci(board_code, "RMZ2")) return 0u;
+    return dvs_rt_ascii_eq_ci(board_code, "JP21") ? 1u : DVS_RT_PAIR_INVALID;
+}
+
+/* How many of the captured channels are sound (dvs_rt_ring.sounds). */
+static inline unsigned dvs_rt_sound_channels(const char *board_code) {
+    return board_code && dvs_rt_ascii_eq_ci(board_code, "RMZ2") ? 4u : 0u;
+}
+
+/* The pairs in a stream of so many channels; JP21 has two in every word. */
+static inline unsigned dvs_rt_pairs_in(int board_mode, unsigned channels) {
+    const unsigned pairs = board_mode == DVS_BOARD_PACKED_AUX_MIC ? channels : channels / 2u;
+    return pairs > 4u ? 4u : pairs;
+}
+
 /* The physical pair a deck starts on. JC11 / JC11S (PRIME 4 / 4+) capture eight channels that the mixer hardware fills;
  * Engine itself plays none of them (SBX_TONES=1 dvs-sandbox.sh: a tone on every channel, no output has one, whichever
  * strip is on LINE). A PRIME 4 owner's logs (#506) and a PRIME 4+ owner's (#333) show the unit's own mix on pair 1, silent
@@ -141,7 +171,8 @@ static inline unsigned dvs_rt_capture_pair_for_deck(unsigned deck) {
  * to Deck 3 and gave Deck 4 nothing.
  * PRIME 4 G2 and SYSTEM ONE play their inputs themselves (SBX_BOARD=JP24|RMZ2 SBX_TONES=1 dvs-sandbox.sh). Channel 1 is MIC 1
  * and channel 2 MIC 2 on both: pair 1, which the first releases took for Deck 1, was the microphones. On the G2 Line In of CH3 is
- * pair 2 (channels 3/4) and Line In of CH4 pair 3 (5/6), as on the PRIME 4s; on SYSTEM ONE pair 2 is AUX, for Deck 1.
+ * pair 2 (channels 3/4) and Line In of CH4 pair 3 (5/6), as on the PRIME 4s; on SYSTEM ONE pair 2 is AUX, for Deck 1, and the
+ * microphones are for Deck 2.
  * ALSACombinedDevice::start/allocateBuffers FUN_0178457c is the shared deinterleave path. */
 static inline unsigned dvs_rt_capture_pair_for_board(const char *board_code, unsigned deck) {
     if (!board_code || deck < 1u || deck > 4u) return DVS_RT_PAIR_INVALID;
@@ -149,6 +180,7 @@ static inline unsigned dvs_rt_capture_pair_for_board(const char *board_code, uns
         return deck == 4u ? 2u : deck == 3u ? 1u : DVS_RT_PAIR_INVALID; /* Deck 1 and 2 look for a turntable */
     if (dvs_rt_ascii_eq_ci(board_code, "JP24"))
         return deck >= 3u ? deck - 2u : DVS_RT_PAIR_INVALID; /* the same: CH3 is Deck 3's, CH4 Deck 4's */
+    if (deck == 2u && dvs_rt_mic_pair(board_code) != DVS_RT_PAIR_INVALID) return dvs_rt_mic_pair(board_code);
     if (dvs_rt_ascii_eq_ci(board_code, "RMZ2"))
         return deck == 1u ? 1u : DVS_RT_PAIR_INVALID;
     if (dvs_rt_board_mode(board_code) != DVS_BOARD_NONE && deck == 1u)
@@ -169,6 +201,17 @@ static inline void dvs_rt_pairs_for_board(const char *board_code, unsigned capac
     }
     if (board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u) { order[0] = 1u; order[1] = 2u; }
     for (unsigned d = 0u; d < 4u; d++) if (home[d] >= capacity) home[d] = DVS_RT_PAIR_INVALID;
+}
+
+/* On a unit that takes its second turntable on the microphones a deck stays on its own input, for the microphones must never go silent for
+ * somebody who has not asked for it: two of them in one room that hear one steady note look like a record. Only Deck 2 alone, which has them
+ * silenced anyway, takes AUX if the record is heard there first. */
+static inline int dvs_rt_deck2_looks(const char *board_code, uint32_t asked, unsigned capacity, uint8_t order[4]) {
+    const unsigned mics = dvs_rt_mic_pair(board_code), aux = dvs_rt_capture_pair_for_board(board_code, 1u);
+    if (asked != 2u || mics >= capacity || aux >= capacity) return 0;
+    order[0] = (uint8_t)mics;
+    order[1] = (uint8_t)aux;
+    return 1;
 }
 
 static inline int dvs_rt_is_prime4(const char *board_code) {
@@ -281,6 +324,15 @@ static inline int16_t dvs_rt_extract_sample(const uint8_t *p, int format, int pa
     return 0;
 }
 
+/* Channel c of the frame at fp. JP21 has four in two words: AUX L and R in the upper halves, MIC 1 and MIC 2 in the lower ones. */
+static inline int16_t dvs_rt_channel(const uint8_t *fp, unsigned c, unsigned bytes, int format, int halves) {
+    if (halves && c >= 2u) {
+        const uint8_t *p = fp + (size_t)(c - 2u) * bytes;
+        return (int16_t)(uint16_t)((unsigned)p[0] | (unsigned)p[1] << 8);
+    }
+    return dvs_rt_extract_sample(fp + (size_t)c * bytes, format, halves);
+}
+
 static inline unsigned dvs_rt_sample_bytes(int format) {
     switch (format) {
     case DVS_ALSA_FMT_S16_LE:   return 2u;
@@ -299,7 +351,8 @@ static inline uint16_t dvs_rt_abs_sample(int16_t v) {
 }
 
 /* Push every stereo pair into the SPSC ring, follow the active decks' records (dvs_motion.h) and mute their input in
- * place. Returns 1 if the input of every active deck that has one was muted, 0 if DVS is off or nothing was.
+ * place, and every pair in ring->hush. Returns 1 if the input of every active deck that has one was muted, 0 if DVS is off or
+ * nothing was.
  * STRICT RT: no allocations, locks, waits, I/O, or libc calls. */
 static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                                               void *buffer,
@@ -309,20 +362,33 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                                               unsigned frame_bytes,
                                               unsigned rate) {
     if (!ring || !buffer || !frames) return 0;
+    /* Read before and after the decks, and once more after their pairs: whoever changes them raises it first and lowers it last, so no block falls in between. */
+    uint32_t hush = __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE);
+    DVS_RT_STEP(1);
     uint32_t active = __atomic_load_n(&ring->active_mask, __ATOMIC_ACQUIRE);
-    if (!active) return 0;
+    DVS_RT_STEP(2);
+    hush |= __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE);
+    DVS_RT_STEP(3);
+    if (!(active | hush)) return 0;
 
     unsigned bps = dvs_rt_sample_bytes(format);
-    int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED);
+    const int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED) && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u;
+    uint32_t quiet = hush;
     unsigned ch_l[4], ch_r[4];
     uint32_t placed = 0u; /* decks that have an input: the others have nothing to mute */
     for (unsigned d = 0u; d < 4u; d++) {
         unsigned p = dvs_rt_deck_pair(ring, d);
         ch_l[d] = p * 2u;
         ch_r[d] = ch_l[d] + 1u;
-        if (p < 4u) placed |= active & (UINT32_C(1) << d);
+        if (p >= 4u || !(active & (UINT32_C(1) << d))) continue;
+        placed |= UINT32_C(1) << d;
+        quiet |= UINT32_C(1) << p;
+        DVS_RT_STEP(4);
     }
-    unsigned nch = channels < DVS_RT_MAX_CHANNELS ? channels : DVS_RT_MAX_CHANNELS;
+    quiet |= __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE); /* a deck that was just sent to another input left its old one silent */
+    unsigned nch = packed ? 4u : channels < DVS_RT_MAX_CHANNELS ? channels : DVS_RT_MAX_CHANNELS;
+    const unsigned sounds = __atomic_load_n(&ring->sounds, __ATOMIC_RELAXED);
+    if (sounds && sounds < nch) nch = sounds;
 
     if (bps > 0u && channels >= 2u && frame_bytes >= bps * channels) {
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
@@ -359,7 +425,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                 const uint8_t *fp = src + (size_t)(done + i) * frame_bytes;
                 int16_t v[DVS_RT_MAX_CHANNELS];
                 for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++) {
-                    v[c] = c < nch ? dvs_rt_extract_sample(fp + (size_t)c * bps, format, packed) : (int16_t)0;
+                    v[c] = c < nch ? dvs_rt_channel(fp, c, bps, format, packed) : (int16_t)0;
                     if (!slot) continue;
                     slot->pcm[c / 2u][i * 2u + (c & 1u)] = v[c];
                     uint16_t pk = dvs_rt_abs_sample(v[c]);
@@ -387,29 +453,31 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
 
     /* Mute timecode in place before Engine reads the buffer (explicit volatile
      * stores avoid plt-bound memset on the RT audio thread). */
-    uint32_t zeroed = 0u;
-    if (packed && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u &&
-        (((uintptr_t)buffer) & 3u) == 0u) {
-        volatile uint32_t *w = (volatile uint32_t *)buffer;
-        uint32_t total_words = frames * 2u;
-        for (uint32_t i = 0u; i < total_words; i++) {
-            w[i] = w[i] & 0x0000FFFFu; /* silence upper-16b AUX, preserve lower-16b MIC */
+    uint32_t silent = 0u; /* pairs */
+    if (packed) {
+        volatile uint8_t *b = (volatile uint8_t *)buffer; /* little-endian words: a microphone in the first two bytes, AUX in the other two */
+        silent = quiet & 3u;
+        for (uint32_t i = 0u; silent && i < frames * 2u; i++) {
+            if (silent & 2u) b[i * 4u] = b[i * 4u + 1u] = 0u;
+            if (silent & 1u) b[i * 4u + 2u] = b[i * 4u + 3u] = 0u;
         }
-        zeroed = placed & 1u;
     } else if (frame_bytes > 0u && bps > 0u && frame_bytes >= bps * channels) {
         volatile uint8_t *b = (volatile uint8_t *)buffer;
+        for (unsigned p = 0u; p < 4u; p++)
+            if ((quiet & (UINT32_C(1) << p)) && p * 2u + 2u <= nch) silent |= UINT32_C(1) << p;
         for (uint32_t i = 0u; i < frames; i++) {
             volatile uint8_t *fp = b + (size_t)i * frame_bytes;
-            for (unsigned d = 0u; d < 4u; d++) {
-                if ((active & (UINT32_C(1) << d)) == 0u) continue;
-                if (ch_l[d] >= channels || ch_r[d] >= channels) continue;
-                volatile uint8_t *ch = fp + (size_t)ch_l[d] * bps;
-                for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                ch = fp + (size_t)ch_r[d] * bps;
-                for (unsigned j = 0u; j < bps; j++) ch[j] = 0u;
-                zeroed |= UINT32_C(1) << d;
+            for (unsigned p = 0u; p < 4u; p++) {
+                if (!(silent & (UINT32_C(1) << p))) continue;
+                volatile uint8_t *ch = fp + (size_t)(p * 2u) * bps;
+                for (unsigned j = 0u; j < 2u * bps; j++) ch[j] = 0u;
             }
         }
+    }
+    uint32_t zeroed = 0u;
+    for (unsigned d = 0u; d < 4u; d++) {
+        const unsigned p = ch_l[d] / 2u;
+        if ((placed & (UINT32_C(1) << d)) && (silent & (UINT32_C(1) << p))) zeroed |= UINT32_C(1) << d;
     }
 
     return placed != 0u && zeroed == placed;
@@ -589,7 +657,7 @@ struct dvs_ipc_hdr {
     uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks */
     uint8_t  heard;           /* bit i: deck i+1's record turned within the last 0.15 s */
     uint8_t  ch3;             /* PRIME 4 / PRIME 4+: why the turntable on CH3 is not used although a deck needs it, DVS_CH3_* */
-    uint8_t  pad[1];
+    uint8_t  missing;         /* what the input of a deck with DVS lacks, DVS_MISSING_* (dvs_missing.h) */
     uint32_t at;              /* frames captured before this packet's; a jump means blocks were lost, not a needle drop */
     uint32_t dropped;         /* ring overruns since the hook loaded */
     uint32_t dup_frames;      /* mmap frames skipped as already tapped */

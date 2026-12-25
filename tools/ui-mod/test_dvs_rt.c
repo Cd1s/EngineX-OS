@@ -99,11 +99,17 @@ static void test_board_matrix(void) {
             assert(dvs_rt_capture_pair_for_board("JC11", o) != dvs_rt_capture_pair_for_board("JC11", d) ||
                    dvs_rt_capture_pair_for_board("JC11", d) == DVS_RT_PAIR_INVALID);
     }
-    const char *single_pair_boards[] = {"JP21", "RMZ2"};
-    for (size_t i = 0; i < sizeof single_pair_boards / sizeof *single_pair_boards; i++) {
-        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 1) == i); /* SYSTEM ONE's first pair is its microphones */
-        assert(dvs_rt_capture_pair_for_board(single_pair_boards[i], 2) == DVS_RT_PAIR_INVALID);
-    }
+    /* SC LIVE 4: AUX (upper halves) is Deck 1's, MIC 1 and MIC 2 (lower halves) are Deck 2's. */
+    assert(dvs_rt_capture_pair_for_board("JP21", 1) == 0u && dvs_rt_capture_pair_for_board("JP21", 2) == 1u);
+    assert(dvs_rt_capture_pair_for_board("JP21", 3) == DVS_RT_PAIR_INVALID && dvs_rt_capture_pair_for_board("JP21", 4) == DVS_RT_PAIR_INVALID);
+    /* SYSTEM ONE: AUX (channels 3/4) is Deck 1's, MIC 1 and MIC 2 (channels 1/2) are Deck 2's, and channels 5/6 nobody's: its platters. */
+    assert(dvs_rt_capture_pair_for_board("RMZ2", 1) == 1u && dvs_rt_capture_pair_for_board("RMZ2", 2) == 0u);
+    assert(dvs_rt_capture_pair_for_board("RMZ2", 3) == DVS_RT_PAIR_INVALID && dvs_rt_capture_pair_for_board("RMZ2", 4) == DVS_RT_PAIR_INVALID);
+    const char *no_mics[] = {"JC11", "JC11S", "JP24", "JP20", "JP07", "JC16", ""};
+    for (size_t i = 0; i < sizeof no_mics / sizeof *no_mics; i++) assert(dvs_rt_mic_pair(no_mics[i]) == DVS_RT_PAIR_INVALID && dvs_rt_sound_channels(no_mics[i]) == 0u);
+    assert(dvs_rt_mic_pair("RMZ2") == 0u && dvs_rt_sound_channels("RMZ2") == 4u);
+    assert(dvs_rt_mic_pair("JP21") == 1u && dvs_rt_sound_channels("JP21") == 0u && dvs_rt_mic_pair(NULL) == DVS_RT_PAIR_INVALID);
+    assert(dvs_rt_pairs_in(DVS_BOARD_PACKED_AUX_MIC, 2u) == 2u && dvs_rt_pairs_in(DVS_BOARD_STEREO, 6u) == 3u && dvs_rt_pairs_in(DVS_BOARD_STEREO, 8u) == 4u);
     /* PRIME 4 G2: CH3 is Deck 3's, CH4 Deck 4's, and Deck 1 and Deck 2 may use them; never the microphones on pair 1. */
     assert(dvs_rt_capture_pair_for_board("JP24", 3) == 1u && dvs_rt_capture_pair_for_board("JP24", 4) == 2u);
     uint8_t home[4], order[4];
@@ -276,6 +282,50 @@ static void test_zero_leakage_jc11_and_jp21(void) {
     assert(popped[0] == 12000 && popped[1] == -9000);
 }
 
+/* SYSTEM ONE's frame: MIC 1, MIC 2, AUX left, AUX right, left platter, right platter. The platters' words are no sound: whatever is muted, not a bit of
+ * them may change, or the motors lose their place; and nobody takes them for a level. A pair in `hush` is silent for Engine without a deck reading it. */
+static void test_system_one(void) {
+    enum { N = 256, C = 6 };
+    static uint32_t in[N * C], buf[N * C];
+    static int16_t s[4][DVS_RT_MAX_FRAMES * 2u];
+    uint32_t nf, rate, seed = 7u;
+    for (uint32_t active = 0u; active < 4u; active++) {
+        for (uint32_t hush = 0u; hush < 4u; hush++) {
+            fresh_ring(&g_ring);
+            g_ring.active_mask = active;
+            g_ring.hush = hush;
+            g_ring.sounds = dvs_rt_sound_channels("RMZ2");
+            g_ring.pair[0] = 2u; g_ring.pair[1] = 1u; g_ring.pair[2] = g_ring.pair[3] = DVS_RT_PAIR_INVALID;
+            for (unsigned i = 0; i < N * C; i++) in[i] = buf[i] = (seed = seed * 1664525u + 1013904223u) | 0x00010000u;
+            const uint32_t quiet = hush | (active & 1u) << 1 | active >> 1;
+            const int muted = dvs_rt_capture_tap_and_mute(&g_ring, buf, N, DVS_ALSA_FMT_S32_LE, C, C * 4u, 44100u);
+            assert(muted == (active != 0u));
+            uint16_t peaks[4], chans[DVS_RT_MAX_CHANNELS];
+            for (unsigned i = 0; i < N; i++)
+                for (unsigned c = 0; c < C; c++) assert(buf[i * C + c] == (c < 4u && (quiet >> (c / 2u) & 1u) ? 0u : in[i * C + c]));
+            assert(dvs_rt_pop_with_channels(&g_ring, s, &nf, &rate, peaks, chans) == (quiet != 0u));
+            if (!quiet) continue;
+            for (unsigned i = 0; i < N; i++) for (unsigned c = 0; c < 4u; c++) assert(s[c / 2u][i * 2u + (c & 1u)] == (int16_t)(in[i * C + c] >> 16)); /* what the converters gave, for both inputs at once */
+            assert(chans[0] && chans[3] && !chans[4] && !chans[5] && !peaks[2]);
+        }
+    }
+    /* SC LIVE 4: AUX in the upper halves is pair 1, the microphones in the lower ones pair 2, also when a buffer does not begin on a word. */
+    static uint8_t odd[N * 8u + 1u];
+    for (unsigned shift = 0; shift < 2u; shift++)
+        for (uint32_t hush = 0u; hush < 4u; hush++) {
+            fresh_ring(&g_ring);
+            g_ring.packed_aux_mic = 1;
+            g_ring.hush = hush;
+            for (unsigned i = 0; i < N * 2u; i++) in[i] = (seed = seed * 1664525u + 1013904223u);
+            memcpy(odd + shift, in, N * 8u);
+            (void)dvs_rt_capture_tap_and_mute(&g_ring, odd + shift, N, DVS_ALSA_FMT_S32_LE, 2, 8, 48000u);
+            memcpy(buf, odd + shift, N * 8u);
+            for (unsigned i = 0; i < N * 2u; i++) assert(buf[i] == (in[i] & ((hush & 1u ? 0u : 0xffff0000u) | (hush & 2u ? 0u : 0xffffu))));
+            assert(dvs_rt_pop_with_streams(&g_ring, s, &nf, &rate, NULL) == (hush != 0u));
+            if (hush) for (unsigned i = 0; i < N * 2u; i++) assert(s[0][i] == (int16_t)(in[i] >> 16) && s[1][i] == (int16_t)(uint16_t)in[i]);
+        }
+}
+
 /* Concurrent SPSC producer + off-RT dvs_decoder consumer (TSan-clean proof). */
 static int g_prod_done;
 static int g_cons_locked;
@@ -373,6 +423,7 @@ int main(void) {
     test_board_matrix();
     test_unavailable_pair_is_not_reported_muted();
     test_zero_leakage_jc11_and_jp21();
+    test_system_one();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");
     return 0;

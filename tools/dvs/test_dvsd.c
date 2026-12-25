@@ -226,6 +226,7 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.pair[3] = 3u; /* Deck 4 on capture channels 5,6; Deck 3 on none */
         hdr.drive = 1u;
         hdr.ch3 = DVS_CH3_ZONE;
+        hdr.missing = 4; /* DVS_MISSING_ONE */
         hdr.heard = 1u;
         hdr.dropped = 7u;
         hdr.dup_frames = 256u;
@@ -395,7 +396,7 @@ int main(int argc, char **argv) {
         !strstr(json, "\"capturePairs\":[111,222,333,1344]") ||
         !strstr(json, "\"captureChannels\":[10,11,12,13,14,15,1344,17]") ||
         !strstr(json, "\"ringDropped\":7,\"mmapDupFrames\":256") ||
-        !strstr(json, ",\"ch3\":\"zone\"") ||
+        !strstr(json, ",\"ch3\":\"zone\"") || !strstr(json, ",\"missing\":\"oneonly\"") ||
         !strstr(json, "\"deck\":1,") ||
         !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
         !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||

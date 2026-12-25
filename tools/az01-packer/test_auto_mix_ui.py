@@ -310,6 +310,30 @@ u = make({player: true, list}); u.begin(2, 0); u.until(s => s.starts.length === 
 assert.deepEqual(u.starts[0].slice(1), [1, 2, "mix"])
 """)
 
+    def test_dvs_that_comes_on_takes_the_deck_away_at_once(self):
+        """#333: a deck that a control record steers is nobody else's, whichever input it comes on: Deck 1 on AUX, Deck 2 on the microphone inputs. Also when DVS
+        is switched on after this has chosen the deck, in every phase, and while the tempo of a deck goes back."""
+        self.sim(self.LIST + """
+for (const steered of [1, 2]) for (const [from, to] of [[1, 2], [2, 1]]) for (const phase of ["load", "ready", "armed", "mix"]) {
+  const what = "Deck " + steered + ", a transition from " + from + " to " + to + ", " + phase
+  const u = make({decks: 2, list}); u.begin(from, 0); u.until(s => s.root.scAm.phase === phase && (phase !== "mix" || s.now - s.root.scAm.at > 1500)); if (phase === "ready") u.run(300)
+  const D = u.deck, n = {log: u.log.length, speeds: (u.speeds || []).length, fades: u.fades.length}
+  u.root.scDvsOn = [false, steered === 1, steered === 2, false, false]
+  u.cont = false; u.run(120000)
+  const did = u.log.slice(n.log).map(e => e[1]).filter(e => !e.startsWith("end") && e.endsWith(" " + steered)), rest = did.filter(e => e !== "press UnSync " + steered)
+  assert.deepEqual(rest, [], what); assert.ok(did.length < 2, what)
+  assert.deepEqual((u.speeds || []).slice(n.speeds).filter(w => w[1] === steered), [], what + ": its tempo")
+  assert.deepEqual(u.fades.slice(n.fades).filter(f => f[2] !== "free"), [], what + ": the sound")
+  assert.ok(D[1].gain === 1 && D[2].gain === 1, what + ": both at full level"); assert.equal(u.root.scAm.phase, "wait", what); assert.equal(u.root.scAmSyncWas, -1, what)
+}
+for (const steered of [1, 2]) { // the glide after a transition in time
+  const u = make({decks: 2, list}); u.begin(3 - steered, 0); u.until(s => s.root.scAm.glide && s.root.scAm.glide.from >= 0 && s.now - s.root.scAm.glide.at > 3000)
+  const at = u.deck[steered].speed; assert.notEqual(at, 0.5)
+  u.root.scDvsOn = [false, steered === 1, steered === 2, false, false]; u.run(300); const n = u.speeds.length; u.run(20000)
+  assert.equal(u.speeds.length, n, "Deck " + steered + ": its tempo is left alone"); assert.equal(u.root.scAm.glide, null)
+}
+""")
+
     def test_without_an_answer_of_the_hook_nothing_starts(self):
         self.sim(self.LIST + """
 let u = make({list, hook: false}); u.begin(1, 0); u.until(s => s.starts.length === 1)

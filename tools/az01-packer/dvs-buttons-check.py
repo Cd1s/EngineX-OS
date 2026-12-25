@@ -12,7 +12,7 @@ import os
 import time
 
 import numpy as np
-from dvs_ask import beats, steady
+from dvs_ask import MICS, beats, steady
 
 LOCK = "/Client/Preferences/Profile/Application/LockPlayingDeck"
 DEMO = """(function () { const b = Planck.librarianController.browserSourceControllerPtr(), m = b.availableSourceModel()
@@ -272,5 +272,5 @@ def run(ask):
             ask.js('tr("/Client/Librarian/Collection/CurrentIndex").unnormalized = 0; press("/Client/Librarian/LoadToDeck%d")' % k.d); time.sleep(2.0)
             ask.check(not ask.js(MAY % k.d) and k.name() == was and ask.state(k.d)["play"], "a deck that plays by itself keeps its song when LOAD is pressed")
             k.set("Play", False)
-    if only in ("", "two") and ask.board in ("JC11", "JC11S"):
+    if only in ("", "two") and ask.board in ("JC11", "JC11S", *MICS):
         two_decks(ask, k, o)

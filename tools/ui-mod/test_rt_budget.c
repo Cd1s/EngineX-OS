@@ -472,6 +472,43 @@ int main(void)
             failures += misses;
         }
     }
+    { /* SC LIVE 4 with two turntables: AUX in the upper halves of two words, MIC 1 and MIC 2 in the lower ones, all of it read and all of it silent for Engine */
+        static struct dvs_rt_ring both;
+        static struct dvs_rt_slot slots[DVS_RT_SLOTS];
+        static uint32_t words[512 * 2];
+        static double speeds[2][512];
+        uint64_t best = UINT64_MAX;
+        const uint64_t budget = 5333333ULL; /* 512 frames @ 96 kHz */
+        both.slots = slots;
+        both.packed_aux_mic = 1;
+        both.active_mask = both.hush = 3u;
+        both.carrier[0] = both.carrier[1] = 1000;
+        for (int pass = 0; pass < PASSES; pass++) {
+            uint64_t peak = 0;
+            for (int b = 0, at = 0; b < BLOCKS; b++) {
+                both.tail = both.head;
+                for (int f = 0; f < 512; f++, at++)
+                    for (int c = 0; c < 2; c++) {
+                        const double turn = 6.283185307179586 * at / 48.0, back = -turn; /* Deck 2's record goes backwards */
+                        words[f * 2 + c] = (uint32_t)(uint16_t)(int16_t)(8000.0 * (c ? cos(turn) : sin(turn))) << 16 | (uint16_t)(int16_t)(6000.0 * (c ? cos(back) : sin(back)));
+                    }
+                const uint64_t t0 = now_ns();
+                const int muted = dvs_rt_capture_tap_and_mute(&both, words, 512, DVS_ALSA_FMT_S32_LE, 2, 8, 48000);
+                for (unsigned d = 0u; d < 2u; d++) {
+                    both.queue[d].r = both.queue[d].w - 512u;
+                    (void)dvs_motion_take(&both.queue[d], speeds[d], 512, 0.2f, 48000, 48000);
+                }
+                const uint64_t dt = now_ns() - t0;
+                assert(muted == 1);
+                if (b > 24) assert(fabs(speeds[0][511] / (0.2 / 48.0) - 1.0) < 0.01 && fabs(speeds[1][511] / (0.2 / 48.0) + 1.0) < 0.01);
+                for (int i = 0; i < 512 * 2; i++) assert(words[i] == 0u);
+                if (dt > peak) peak = dt;
+            }
+            if (peak < best) best = peak;
+        }
+        report("dvs-rt-tap-aux-and-mics", 512, 5, budget, best, best > budget);
+        failures += best > budget;
+    }
     { /* PRIME 4 / PRIME 4+ with CH3 and CH4 for DVS: what the tap above gets on top, Engine's block limited and sorted, a captured one sorted back */
         static struct mixer_inputs m;
         static int32_t made[512 * MI_CH], sent[512 * MI_CH], heard[512 * MI_CH];

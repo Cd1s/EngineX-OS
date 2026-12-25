@@ -111,10 +111,11 @@ void derivative_init(struct differentiator *f)
 
 int derivative(struct differentiator *f, const int x)
 {
-    int y = x - f->x_old;
+    /* A signal near full scale moves by more than an int holds; it saturates. */
+    long long y = (long long)x - f->x_old;
     f->x_old = x;
 
-    return y;
+    return y > INT_MAX ? INT_MAX : y < -INT_MAX ? -INT_MAX : (int)y;
 }
 
 /*
@@ -414,7 +415,7 @@ int savgol(struct savitzky_golay *f, int x)
 
     y = clamp_to_int32(y);
 
-    return (int)lround(y);
+    return (int)lround(clamp_to_int32(y)); /* a tone near full scale swings past it here */
 }
 
 /*
@@ -457,5 +458,5 @@ int rhpf_process(struct rumble_filter *f, int x)
     f->x_old = x;
     f->y_old = y;
 
-    return (int)lround(y);
+    return (int)lround(clamp_to_int32(y)); /* a tone near full scale swings past it here */
 }

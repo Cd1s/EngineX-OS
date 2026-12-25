@@ -273,6 +273,7 @@
 		scAmNow = now
 		scAmFullAsk()
 		if (!scAutoMixOn) { scAmQuick = Object.keys(scAmOwed).length > 0; return } // switched off, and only that is still waited for
+		if (scDvsOn[scAm.out] || scDvsOn[scAm.into]) scAmSteered()
 		const looks = [null, null, null, null, null]
 		for (let d = 1; d <= 4; d++) if (scAmUsable(d) || d === scAm.out || d === scAm.into) looks[d] = scAmLook(d)
 		scAmKeepBook(looks, now)
@@ -322,6 +323,7 @@
 			scAm.phase = "load"; scAm.pressed = false; scAm.stopped = false; scAm.heldAt = now
 			scAmFade("d" + o + "=silent:1:12000", ok => {
 				if (!ok) { root.scAm.none = true; root.scAmBack("the hook does not answer"); return }
+				if (root.scDvsOn[o]) return // since then; the next look sees it
 				root.scAm.pressed = true; root.scAm.coming = {deck: o, before: root.scAm.before, at: root.scAm.at}
 				root.scPress("/Engine/Deck" + o + "/Track/NextTrack")
 			})
@@ -354,6 +356,12 @@
 			scPress("/Engine/Deck" + scAm.into + "/UnSync")
 		}
 		scAmOver(why)
+	}
+	// DVS was switched on for one of the two decks (#333): from now on a control record steers it, and nothing here touches it any more.
+	function scAmSteered() {
+		if (scAm.phase === "mix" || scAm.phase === "close") scAmLetGo("a control record")
+		else if (scAm.phase !== "wait") scAmBack("a control record")
+		if (scDvsOn[scAm.out]) { scAm.out = 0; scAm.song = "" }
 	}
 	// Plain Continue for this song. The next one that is on the free deck already is taken off again: Engine passes over a song that is on a deck,
 	// and Continue would leave it out.

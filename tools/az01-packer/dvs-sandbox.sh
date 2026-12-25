@@ -15,7 +15,7 @@
 #
 # Usage (on an ARM build host, "sandbox" class of the host's run queue; SBX_FEEL is a timing run: "exclusive"):
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
-#   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4), on JC11, JC11S and JP24
+#   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4), on JC11, JC11S and JP24; on AUX and on MIC 1 / MIC 2 (decks 1/2) on JP21
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
 #       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
 #   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
@@ -29,7 +29,11 @@
 #   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
-#   SBX_BOARD=JC11|JC11S|JP24|RMZ2|JP21 (JP24, RMZ2: the 64-bit Engine, the unit's own inputs on six channels; JP24: CH3 on pair 1, CH4 on pair 2; RMZ2: AUX on pair 1; JP21, with SBX_ASK: SC LIVE 4, AUX at 48 kHz; JP07, JP13, with SBX_ASK:
+#   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
+#   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
+#   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to): dvs-stems-check.py,
+#   SBX_CUT=1 (JP21: the check says what the switch on the unit's back cuts off, dvs-missing-check.py),
+#   SBX_BOARD=JC11|JC11S|JP24|RMZ2|JP21 (JP24, RMZ2: the 64-bit Engine, the unit's own inputs on six channels; JP24: CH3 on pair 1, CH4 on pair 2; RMZ2: AUX on pair 1; JP21: SC LIVE 4, AUX in the upper halves of two words and MIC 1 / MIC 2 in the lower ones, with SBX_DECK=2 the record is on these; JP07, JP13, with SBX_ASK:
 #   SC5000 and SC6000, which have no DVS, for link-beat-check.py), SBX_IMG=<firmware image>, SBX_HOOK=<libengine-ui-hook.so> (default: built from this tree,
 #   because the hook and enginex-dvsd speak one private protocol), SBX_BG=1 (stream-sync on CPU 3 at idle priority, as
 #   the deck runs it), SBX_REUSE=<earlier work dir> (take its unpacked firmware and builds), SBX_PREP=1 (build everything
@@ -48,7 +52,13 @@ BOARD="${SBX_BOARD:-JC11}"
 DECK="${SBX_DECK:-1}"
 KIND=armhf CC32=arm-linux-gnueabihf-gcc CROSS32=arm-linux-gnueabihf- GOARCH32=arm CARD="PRIME 4 Audio" INS=8 PAIR=2 OUTS=8
 CLOCK=44100
-case "$BOARD" in JP07 | JP13) CARD=JP07 INS=2 PAIR=0 OUTS=4 CLOCK=48000 ;; JP24 | RMZ2) KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=$BOARD INS=6 PAIR=1 ;; JP21) CARD=JP21 INS=2 PAIR=0 CLOCK=48000 ;; esac
+case "$BOARD" in JP07 | JP13) CARD=JP07 INS=2 PAIR=0 OUTS=4 CLOCK=48000 ;; JP24 | RMZ2) KIND=az04 CC32=gcc CROSS32= GOARCH32=arm64 CARD=$BOARD INS=6 PAIR=1 ;; JP21) CARD=JP21 INS=2 PAIR=0 ;; esac
+# The units that take a second turntable on their microphones, Deck 2's: the pairs of AUX and of MIC 1 / MIC 2, and what the settings call it.
+P1=1 P2=2 HALVES=0 DECKS="3 4" SECOND=dvs_deck2
+if [ "$BOARD" = JP21 ]; then
+    P1=0 P2=1 HALVES=1 DECKS="1 2" SECOND=dvs_mics
+    [ "$DECK" != 2 ] || { PAIR=1; [ -z "${SBX_ASK:-}" ] || P1=1 P2=0; }
+fi
 FEEL="${SBX_FEEL:-0}"
 ASK="${SBX_ASK:-}"
 [ -z "$ASK" ] || ASK=$(realpath "$ASK")
@@ -120,6 +130,7 @@ PY
         $CC32 -shared -fPIC -O2 -Wall -Wextra -Werror -o "$W/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
     }
     build_ask() { gcc -std=c11 -O2 -I"$REPO/third_party/xwax" "$REPO/tools/dvs/gen_record.c" "$REPO/third_party/xwax/"[a-z]*.c -lm -o "$W/gen_record"; }
+    build_parts() { . /etc/profile.d/buildtools.sh; GOOS=linux GOARCH=$GOARCH32 GOARM=7 CGO_ENABLED=0 go build -trimpath -o "$W/stem-fx-parts" "$HERE/stem-fx-parts.go"; }
     build_feel() {
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" "$REPO/tools/dvs/gen_feel.c" "$REPO/third_party/xwax/"[a-z]*.c -lm -o "$W/gen_feel" &&
         "$W/gen_feel" "$SCENARIO" "$W/dvs-scenario.wav" "$W/feel.pos"
@@ -136,6 +147,7 @@ PY
     part fixture build_fixture
     [ "$FEEL" = 1 ] && part feel build_feel
     [ -z "$ASK" ] || part ask build_ask
+    [ "${SBX_STEMS:-0}" = 0 ] || part parts build_parts
     wait
     for p in $PARTS; do
         [ "$(cat "$W/build-$p.rc")" = 0 ] || { echo "build $p failed:" >&2; tail -20 "$W/build-$p.log" >&2; exit 1; }
@@ -384,7 +396,7 @@ PY
     fi
 
     echo "=== Verifying DVS sandbox results ($SCENARIO) ==="
-python3 -I - "$W" "$SCENARIO" <<'PY'
+DECKS="$DECKS" P1=$P1 P2=$P2 python3 -I - "$W" "$SCENARIO" <<'PY'
 import re, sys
 
 W, scenario = sys.argv[1], sys.argv[2]
@@ -397,20 +409,21 @@ if __import__("os").environ.get("SBX_MULTI") == "1":
         status = open(status_path, "r", errors="replace").read()
     except FileNotFoundError:
         status = open(f"{W}/enginex-dvs.json", "r", errors="replace").read()
-    assert '"deck":3' in status and '"deck":4' in status, status
-    assert '"deck":3,"mode":"traktor","active":true' in status, status
-    assert '"deck":4,"mode":"serato","active":true' in status, status
+    env = __import__("os").environ
+    a, b = env["DECKS"].split()
+    assert f'"deck":{a},"mode":"traktor","active":true' in status, status
+    assert f'"deck":{b},"mode":"serato","active":true' in status, status
     assert '"profile":"traktor_a"' in status and '"profile":"serato_2a"' in status, status
     assert status.count('"locked":true') >= 2, status
-    env = __import__("os").environ
-    assert re.search(r'"deck":3,[^}]*"pair":2,', status) and re.search(r'"deck":4,[^}]*"pair":3,', status), status  # whatever way the mixer hardware works in
+    pairs = [int(env[k]) + 1 for k in ("P1", "P2")]  # whatever way the mixer hardware works in
+    assert re.search(r'"deck":%s,[^}]*"pair":%d,' % (a, pairs[0]), status) and re.search(r'"deck":%s,[^}]*"pair":%d,' % (b, pairs[1]), status), status
     kv = dict(re.findall(r"(\w+)=([-\d.]+)", leak_txt))
     assert int(float(kv.get("capture_peak_in", "0"))) > 5000, leak_txt
     for c in range(8):
         assert float(kv[f"ch{c}_1000_db"]) <= -50.0, leak_txt
         assert float(kv[f"ch{c}_2000_db"]) <= -50.0, leak_txt
-    assert "accepted pairs=3,4" in eng_log, eng_log
-    print(f"PASS: {env.get('SBX_BOARD') or 'JC11'} real-Engine two-pair DVS sandbox — deck 3 traktor_a + deck 4 serato_2a, both pairs muted, leakage clean")
+    assert f"accepted pairs={a},{b}" in eng_log, eng_log
+    print(f"PASS: {env.get('SBX_BOARD') or 'JC11'} real-Engine two-pair DVS sandbox — deck {a} traktor_a + deck {b} serato_2a, both pairs muted, leakage clean")
     sys.exit(0)
 
 frames = []
@@ -580,6 +593,20 @@ cp "$W/hook.so" "$R/tmp/libengine-ui-hook.so"
 cp "$W/dvs-sandbox-fixture.so" "$R/tmp/dvs-sandbox-fixture.so"
 cp "$W/suite" "$R/tmp/dvs-suite"; ln -sf dvs-suite "$R/tmp/stream-sync"
 cp "$W/enginex-dvsd" "$R/tmp/enginex-dvsd"
+EXTRA=()
+if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four known tones, as in stem-fx-sandbox.sh
+    cp "$W/stem-fx-parts" "$R/tmp/"
+    mkdir -p "$R/content" "$R/secure-media" "$R/usr/local/bin"
+    for d in content secure-media; do mount -t tmpfs tmpfs "$R/$d"; done
+    mkdir -p "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
+    for d in usr/local/bin secure-media/stems-child-process.sqsh; do
+        printf '#!/bin/sh\nexec /tmp/stem-fx-parts stems-processor "$@"\n' > "$R/$d/stems-processor"; chmod 755 "$R/$d/stems-processor"
+    done
+fi
+if [ "${SBX_DRIVE:-0}" = 1 ]; then # for Engine's recorder. With it Engine keeps no analysis of a song here: no Stems then
+    mkdir -p "$R/media"; mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/STICK"
+    EXTRA=(-extraDriveDir=/media/STICK)
+fi
 cp "$W/dvs-track.wav" "$R/data/music/dvs-track.wav"
 [ "$TONES" = 1 ] || [ -n "$ASK" ] || cp "$W/dvs-scenario.wav" "$R/tmp/dvs-scenario.wav"
 [ "${SBX_MULTI:-0}" = 1 ] && cp "$W/dvs-pair3.wav" "$R/tmp/dvs-pair3.wav"
@@ -599,11 +626,12 @@ if [ "$SWITCH" = 1 ] || [ "$ZONE" = 1 ]; then
 elif [ "$KEEP" = 1 ]; then
     printf 'lang=en\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
 elif [ "${SBX_MULTI:-0}" = 1 ]; then
-    printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n' > "$R/data/enginex/ui/settings.conf"
+    if [ "$DECKS" = "1 2" ]; then printf 'lang=en\ndvs_deck1=traktor\n%s=serato\n' "$SECOND"; else printf 'lang=en\ndvs_deck3=traktor\ndvs_deck4=serato\n'; fi > "$R/data/enginex/ui/settings.conf"
 elif [ "$TONES" = 1 ]; then
     printf 'lang=en\n' > "$R/data/enginex/ui/settings.conf"
 else
-    printf 'lang=en\ndvs_deck%s=%s\n' "$DECK" "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
+    KEY=dvs_deck$DECK; [ "$DECK" != 2 ] || KEY=$SECOND
+    printf 'lang=en\n%s=%s\n' "$KEY" "$DVS_MODE" > "$R/data/enginex/ui/settings.conf"
 fi
 
 chroot "$R" /usr/bin/dbus-daemon --system --fork --nopidfile > "$W/dbus.log" 2>&1 || true
@@ -673,13 +701,13 @@ timeout --kill-after=5s "${LIMIT}s" chroot "$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
     LD_PRELOAD=$PRELOAD \
-    SBX_CARD="${SBX_CARD:-$CARD}" SBX_OUT=$OUTS SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_CLOCK_HZ=$CLOCK SBX_HEADLESS_VSYNC=1 \
+    SBX_CARD="${SBX_CARD:-$CARD}" SBX_OUT=$OUTS SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_PAIR1=$P1 SBX_PAIR2=$P2 SBX_HALVES=$HALVES SBX_CLOCK_HZ=$CLOCK SBX_HEADLESS_VSYNC=1 \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="$([ -n "${SBX_MULTI:-}$ASK" ] && echo /tmp/dvs-pair3.wav)" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_RECORDS_LATE="${ASK:+1}" SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
-    SBX_TONES="$TONES" SBX_REC="${SBX_REC:-$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)}" SBX_REC_S="${SBX_REC_S:-60}" SBX_RECMIX="${SBX_RECMIX:-0}" SBX_CLICKS="${SBX_CLICKS:-}" \
+    SBX_TONES="$TONES" SBX_REC="${SBX_REC:-$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)}" SBX_REC_S="${SBX_REC_S:-60}" SBX_RECMIX="${SBX_RECMIX:-0}" SBX_CLICKS="${SBX_CLICKS:-}" SBX_LEVELS="${SBX_LEVELS:-}" SBX_CUT="${SBX_CUT:-0}" SBX_NO_DRAW="${SBX_NO_DRAW:-0}" \
     QT_QPA_PLATFORM="$PLATFORM" QT_QPA_EGLFS_INTEGRATION=eglfs_kms ENGINEX_BOOTVID=0 \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 "${PANEL[@]}" \
     QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 \
-    /usr/Engine/Engine -d0 > "$W/engine.log" 2>&1 || engine_rc=$?
+    /usr/Engine/Engine -d0 "${EXTRA[@]}" > "$W/engine.log" 2>&1 || engine_rc=$?
 
 # The 64-bit Engine wants its splash service back when it quits and aborts without it; the session is over by then.
 if [ "$KIND" = az04 ] && [ "$engine_rc" = 134 ] && grep -aq 'DVSSBX|DONE' "$W/engine.log"; then engine_rc=0; fi

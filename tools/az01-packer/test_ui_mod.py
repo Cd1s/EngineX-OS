@@ -21170,6 +21170,16 @@ scDvsOn[1] = true;
 assert.equal(scGlideTick(1, 100), false);
 assert.equal(scGlideActive(1), false);
 assert.equal(decks[1].speed, at); assert.equal(writes.length, n);
+// Deck 2 the same, whose turntable is on the microphone inputs of SC LIVE 4 and SYSTEM ONE; and Deck 1 beside it is as free as ever.
+scDvsOn[1] = false;
+deck(2, {speed: 0.6}); scDvsOn[2] = true;
+assert.equal(scGlideStart(2, 0), false);
+scDvsOn[2] = false;
+assert.equal(scGlideStart(2, 0), true); assert.equal(scGlideStart(1, 0), true); assert.equal(scGlideTick(2, 50), true);
+const at2 = decks[2].speed;
+scDvsOn[2] = true;
+assert.equal(scGlideTick(2, 100), false); assert.equal(scGlideActive(2), false); assert.equal(decks[2].speed, at2);
+assert.equal(scGlideTick(1, 100), true);
 """)
 
     def test_settings_rows_parse_sites_and_i18n(self):
@@ -31164,13 +31174,65 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         hook = (Path(__file__).resolve().parents[1] / "ui-mod" / "dvs_rt.h").read_text(encoding="utf-8")
         listed = re.search(r'stereo_boards\[\] = \{([^}]*)\}', hook)[1]
         self.assertEqual(sorted(json.loads(shown)), sorted(json.loads("[" + listed + "]") + ["JP21"]))
-        # A row only for a deck that has an input: all four on the PRIME 4s, Deck 1 alone where AUX is the only one.
-        one = re.search(r'property int scDvsDecks: !scHasDvs \? 0 : (\[[^\]]*\])\.indexOf\(scBoard\) >= 0 \? 1 : 4', src)[1]
-        self.assertEqual(json.loads(one), ["JP21", "RMZ2"])
+        # A row only for a deck that has an input: all four on the PRIME 4s; Deck 1 (AUX) and Deck 2 where the two microphone inputs take its turntable.
+        # The hook has the same list.
+        self.assertIn('readonly property int scDvsDecks: !scHasDvs ? 0 : scDvsMics ? 2 : 4\n', src)
+        mics = json.loads(re.search(r'property bool scDvsMics: (\[[^\]]*\])\.indexOf\(scBoard\) >= 0\n', src)[1])
+        body = re.search(r'dvs_rt_mic_pair\(const char \*board_code\) \{\n(.*?)\n\}', hook, re.S)[1]
+        self.assertEqual((mics, mics), (re.findall(r'"([A-Z0-9]+)"', body), ["RMZ2", "JP21"]))
+        # Whoever turns the row on is told what it costs, before and after, in every language.
+        said = re.search(r'objectName: "EngineX_DvsMics"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
+        self.assertEqual(said[1], "root.scDvsDecks >= 2 && root.scDvsMics")
+        line = next(l for l in tsv.splitlines() if l.startswith(said[2] + "\t")).split("\t")
+        self.assertEqual(len({*line}), 4)
+        self.assertIn("Both microphones are silent", said[2])
+        # A dvs_deck2 in the file of such a unit is left from an older version, which offered it everywhere: it silences nobody.
+        self.assertIn('else if (key === (root.scDvsMics ? "dvs_mics" : "dvs_deck2")) root.scDvsDeck2 = root.scDvsNormalize(val)', src)
         for deck in range(1, 5):
             self.assertRegex(src, r'text: "DVS Deck %d"\n\s*visible: root\.scDvsDecks >= %d\n' % (deck, deck))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
+
+    def test_a_silent_input_is_said_in_plain_words(self):
+        """#333, SC LIVE 4: a deck whose turntable cannot arrive (the switch on the back, one of two cables) says so on the screen: the decoder's words and
+        the page's are the same, each has its sentence in four languages, and it is the one the Web Console shows."""
+        repo = Path(__file__).resolve().parents[2]
+        src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        page = (repo / "pkg/webui/index.html").read_text(encoding="utf-8")
+        daemon = (repo / "tools/dvs/dvsd.c").read_text(encoding="utf-8")
+        words = re.findall(r'\[DVS_MISSING_[A-Z0-9_]+\] = "([a-z0-9]+)"', daemon)
+        kinds = re.search(r"DVS_MISSING_NOTHING = 0,(.*?)DVS_MISSING_KINDS", (repo / "tools/ui-mod/dvs_missing.h").read_text(encoding="utf-8"), re.S)[1]
+        self.assertEqual(len(words), len(re.findall(r"^\s*DVS_MISSING_", kinds, re.M)))
+        function = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingText")
+        said = dict(re.findall(r'case "([a-z0-9]+)": return scT\("(.*?)"\)', function))
+        self.assertEqual(sorted(said), sorted(words))
+        for word, text in said.items():
+            self.assertEqual(len(set(rows[text])), 4, word)
+            console = re.search(r"^dvsMissing_%s:\[(.*?)\],$" % word, page, re.M)[1]
+            self.assertEqual([t.strip("'") for t in console.split("','")], rows[text], word)
+        # In the settings for as long as it is so, and once over whatever is on the screen; it takes no touch away from what lies below.
+        self.assertRegex(src, r'objectName: "EngineX_DvsMissing"\n\s*visible: root\.scDvsMissing !== ""\n')
+        banner = re.search(r'objectName: "EngineX_DvsMissingBanner"\n(.*?)\n\t\t}\n', src, re.S)[1]
+        self.assertIn("enabled: false", banner)
+        self.assertIn('root.scDvsMissingTell(root.scDvsAnyActive ? String(obj.missing || "") : "")', src)
+        # Said when it begins, and again for every song that comes onto the deck it keeps from its record; not for the other deck's songs, not twice for one.
+        script = '''const assert = require("node:assert/strict");
+let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "auto", restarts = 0;
+const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b"};
+const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]})};
+%s
+%s
+function tell(word, again) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, again, word + JSON.stringify(song)); assert.equal(scDvsMissing, word) }
+tell("", false); assert.equal(restarts, 0);
+tell("auxcut", true); tell("auxcut", false); song[2] = "c"; tell("auxcut", false); song[1] = "d"; tell("auxcut", true); tell("auxcut", false);
+tell("mic2switch", true); song[1] = "e"; tell("mic2switch", false); song[2] = "f"; tell("mic2switch", true);
+tell("oneonly", true); song[1] = "g"; tell("oneonly", true); song[2] = "h"; tell("oneonly", true); tell("oneonly", false);
+scDvsDeck1 = "off"; tell("aux", true); song[1] = "i"; tell("aux", false); song[2] = "j"; tell("aux", true); // Deck 2 alone is on AUX
+tell("", false); tell("something new", false); tell("aux", true);
+''' % (function, PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingTell"))
+        run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         self.assertIn('ExternalScratchWheelTouch', src)
         self.assertIn('ExternalScratchWheelMove', src)
         self.assertIn('id: scDvsTimer', src)

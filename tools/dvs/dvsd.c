@@ -16,6 +16,7 @@
 
 #include "dvs_decoder.h"
 #include "../ui-mod/dvs_rt.h"
+#include "../ui-mod/dvs_missing.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -107,6 +108,7 @@ struct dvs_capture_tel {
     uint16_t chan_peaks[DVS_RT_MAX_CHANNELS];
     uint8_t pair[4];  /* the stereo pair each deck reads, 1..4; 0 = none */
     uint8_t ch3;      /* DVS_CH3_* */
+    uint8_t missing;  /* DVS_MISSING_* */
     uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
     uint32_t dropped;
     uint32_t dup_frames;
@@ -149,6 +151,10 @@ static void publish_status(const char *status_path,
     static const char *const ch3[] = {[DVS_CH3_ZONE] = "zone", [DVS_CH3_REFUSED] = "refused", [DVS_CH3_SETUP] = "setup", [DVS_CH3_FORMAT] = "format"};
     fputc(']', fp);
     if (tel && tel->ch3 && tel->ch3 < sizeof ch3 / sizeof *ch3) fprintf(fp, ",\"ch3\":\"%s\"", ch3[tel->ch3]);
+    static const char *const missing[DVS_MISSING_KINDS] = {[DVS_MISSING_AUX] = "aux", [DVS_MISSING_AUX_CUT] = "auxcut", [DVS_MISSING_SWITCH] = "mic2switch",
+                                                           [DVS_MISSING_ONE] = "oneonly", [DVS_MISSING_MIC1] = "mic1", [DVS_MISSING_MIC2] = "mic2"};
+    if (tel && tel->missing && tel->missing < DVS_MISSING_KINDS && (modes[0] | modes[1] | modes[2] | modes[3])) /* DVS off: the last word is an old one */
+        fprintf(fp, ",\"missing\":\"%s\"", missing[tel->missing]);
     fprintf(fp, ",\"ringDropped\":%u,\"mmapDupFrames\":%u,\"decks\":[",
             tel ? (unsigned)tel->dropped : 0u, tel ? (unsigned)tel->dup_frames : 0u);
     for (int d = 0; d < 4; d++) {
@@ -356,7 +362,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     memcpy(tel.chan_peaks, hdr->chan_peak, sizeof tel.chan_peaks);
     memcpy(tel.pair, hdr->pair, sizeof tel.pair);
     tel.ch3 = hdr->ch3;
-    urgent |= tel.ch3 != ctx->tel.ch3;
+    tel.missing = hdr->missing;
+    urgent |= tel.ch3 != ctx->tel.ch3 || tel.missing != ctx->tel.missing;
     tel.drive = hdr->drive;
     tel.heard = hdr->heard;
     tel.dropped = hdr->dropped;

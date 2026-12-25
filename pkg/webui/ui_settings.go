@@ -99,8 +99,10 @@ type uiCapabilities struct {
 	TrackGain  bool `json:"trackGain"`
 	APFSShadow bool `json:"apfsShadow"`
 	DVS        bool `json:"dvs"`
-	// DVSDecks: the decks that have an input for a turntable (Deck 1 only, or all four).
+	// DVSDecks: the decks that have an input for a turntable (Deck 1 only, Deck 1 and Deck 2, or all four).
 	DVSDecks int `json:"dvsDecks"`
+	// DVSMics: Deck 2's turntable is on the microphone inputs, which are silent while it uses DVS (dvsMicBoards).
+	DVSMics bool `json:"dvsMics"`
 	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. Not on the 64-bit models: their Engine shows its own
 	// (Settings > Mixer), and two in a row would move every band twice. OutputEQBooth: the models
 	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
@@ -168,6 +170,7 @@ func boardCapabilities(board string) uiCapabilities {
 		APFSShadow:       isAZ04,
 		DVS:              dvsBoards[board],
 		DVSDecks:         dvsDecks(board),
+		DVSMics:          dvsMicBoards[board],
 		OutputEQ:         !isPlayer && !isAZ04,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
 		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
@@ -945,7 +948,7 @@ func dvsStart(raw string) (int, bool) {
 }
 
 func (s *Server) loadUI() uiSettings {
-	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
+	known, saved, shadowModeSet, perfModeSet, dvsMics := uiServicesBeforeKnown, false, false, false, ""
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
@@ -1102,6 +1105,8 @@ func (s *Server) loadUI() uiSettings {
 			if slices.Contains(uiDVSModes, mode) {
 				v.DVSDeck2 = mode
 			}
+		case "dvs_mics":
+			dvsMics = strings.ToLower(strings.TrimSpace(val))
 		case "dvs_deck3":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiDVSModes, mode) {
@@ -1438,8 +1443,16 @@ func (s *Server) loadUI() uiSettings {
 			*n = uiDVSStartDefault // means nothing for a deck without an input for a turntable
 		}
 	}
-	if dvsAnyActive(v) {
+	if dvsAnyActive(v) || dvsMics != "" {
 		if board := imagePrefix(deviceCompatible()); board != "" {
+			// Where Deck 2's turntable silences the microphones the choice has a name of its own in the file: a dvs_deck2 is one that an
+			// older version left there, and nobody's microphones go silent for it.
+			if dvsMicBoards[board] {
+				v.DVSDeck2 = uiDVSDefault
+				if slices.Contains(uiDVSModes, dvsMics) {
+					v.DVSDeck2 = dvsMics
+				}
+			}
 			// Left from a version that offered DVS here, or on this deck (#333): off, and out of the file with the next change.
 			for i, mode := range []*string{&v.DVSDeck1, &v.DVSDeck2, &v.DVSDeck3, &v.DVSDeck4} {
 				if i >= dvsDecks(board) {
@@ -1637,7 +1650,11 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		text += "dvs_deck1=" + v.DVSDeck1 + "\n"
 	}
 	if v.DVSDeck2 != "" && v.DVSDeck2 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck2) {
-		text += "dvs_deck2=" + v.DVSDeck2 + "\n"
+		key := "dvs_deck2="
+		if dvsMicBoards[imagePrefix(deviceCompatible())] {
+			key = "dvs_mics="
+		}
+		text += key + v.DVSDeck2 + "\n"
 	}
 	if v.DVSDeck3 != "" && v.DVSDeck3 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck3) {
 		text += "dvs_deck3=" + v.DVSDeck3 + "\n"
@@ -3476,6 +3493,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			if mode != uiDVSDefault && board != "" && i >= dvsDecks(board) {
 				s.uiMu.Unlock()
+				if dvsMicBoards[board] {
+					s.failUI(w, 400, errors.New("this unit has two inputs for a turntable: AUX for Deck 1, the microphones for Deck 2"))
+					return
+				}
 				s.failUI(w, 400, errors.New("this unit has one input for a turntable, and Deck 1 has it"))
 				return
 			}
@@ -3971,7 +3992,8 @@ func readDVSStatus() ([]byte, string) {
 		return none, "none"
 	}
 	var st struct {
-		Decks []struct {
+		Missing string `json:"missing"` // what a turntable's input lacks, for the unit's screen
+		Decks   []struct {
 			Deck, CarrierHz, NeedleSeq    int
 			Active, Drive, Heard, Locked  bool
 			Speed, NeedleMs, NeedleSkipMs float64
@@ -3995,5 +4017,5 @@ func readDVSStatus() ([]byte, string) {
 	if sig.Len() == 0 {
 		return b, "none"
 	}
-	return b, sig.String()
+	return b, sig.String() + st.Missing
 }
