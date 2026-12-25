@@ -143,6 +143,7 @@ def lead(bpm):
     except RuntimeError as e:
         say("FAIL", "the song with %d BPM" % bpm, e)
         return False
+    tr("/Engine/Deck1/Speed", 0.5, "value")
     tr("/Engine/Deck1/Play", True)
     js("(function(){const t=tr('/Engine/Deck1/RequestMaster');if(t){t.state=true;later(80,\"tr('/Engine/Deck1/RequestMaster').state=false\")}return 1})()")
     v = until(lambda: tr("/Engine/Master/MasterTempo", field="unnormalized") or 0, lambda v: abs(v - bpm) < 0.1, 10)
