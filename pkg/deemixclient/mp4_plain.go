@@ -75,6 +75,15 @@ func NewPlainMP4(r io.ReaderAt, size int64) (*PlainMP4, error) {
 	if h == nil || len(h.packets) == 0 {
 		return nil, errNoAAC
 	}
+	i := 0
+	for _, p := range h.pieces { // whatever a piece says of its place, its sound is in an mdat, one behind the other
+		for i < len(boxes) && (boxes[i].kind != "mdat" || boxes[i].end < p.from+p.n) {
+			i++
+		}
+		if i == len(boxes) || p.from < boxes[i].data {
+			return nil, errMP4Layout
+		}
+	}
 	if h.total > math.MaxUint32 || h.sound > math.MaxUint32-32<<20 { // four GB
 		return nil, errMP4Layout
 	}
@@ -198,6 +207,7 @@ func (h *mp4Head) add(moof []byte, start, size int64) error {
 	if err != nil {
 		return err
 	}
+	first := true
 	for _, t := range trafs {
 		if t.kind != "traf" {
 			continue
@@ -207,7 +217,7 @@ func (h *mp4Head) add(moof []byte, start, size int64) error {
 		if err != nil {
 			return err
 		}
-		length, each, base, next, known := h.length, h.size, start, start, false
+		length, each, base, next, known := h.length, h.size, start, int64(-1), false
 		for _, v := range boxes {
 			f := mp4Fields{b: traf[v.data:v.end]}
 			switch v.kind {
@@ -215,9 +225,10 @@ func (h *mp4Head) add(moof []byte, start, size int64) error {
 				return errNoAAC
 			case "tfhd":
 				flags := f.next()
-				if known = f.next() == h.id; !known {
+				if known = f.next() == h.id; !known || flags&^0x2003b != 0 || !first && flags&0x20001 == 0 { // a version or a way that is not known here
 					return errMP4Layout
 				}
+				first = false
 				if flags&0x1 != 0 {
 					base = int64(f.next())<<32 | int64(f.next())
 				}
@@ -230,11 +241,15 @@ func (h *mp4Head) add(moof []byte, start, size int64) error {
 				if flags&0x10 != 0 {
 					each = f.next()
 				}
-				next = base
 			case "trun":
 				flags, n := f.next(), int64(f.next())
+				if flags&^0x1000f05 != 0 {
+					return errMP4Layout
+				}
 				if flags&0x1 != 0 {
 					next = base + int64(int32(f.next()))
+				} else if next < 0 { // the first row of a piece has to say where it begins
+					return errMP4Layout
 				}
 				if flags&0x4 != 0 {
 					f.next()

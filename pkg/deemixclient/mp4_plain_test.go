@@ -145,13 +145,44 @@ func TestAPlainFileOfASongInPieces(t *testing.T) {
 		}
 	}
 
+	// A piece that says its place in a way that is not known here, or a place where no sound is: nobody plays wrong bytes.
+	odd := func(old, new []byte, twice bool) []byte {
+		b := bytes.Replace(first, old, new, 1)
+		if bytes.Equal(b, first) {
+			t.Fatal("nothing changed")
+		}
+		if twice { // a second traf
+			moof, _, _ := bytes.Cut(b, []byte("traf"))
+			traf := b[len(moof)-4:]
+			b = append(append([]byte{}, b...), traf...)
+			binary.BigEndian.PutUint32(b, uint32(len(b)))
+		}
+		return append(append(append(append([]byte{}, ftyp...), piecesHead("mp4a", 1024, 0, 0)...), b...), mp4Make("mdat", []byte("AAAAABBBBBBCCCCCCC"))...)
+	}
+	tfhd := func(flags uint32) []byte { return append([]byte("tfhd"), be32(flags, 1)...) }
+	row := func(flags uint32) []byte { return append([]byte("trun"), be32(flags, 3)...) }
+	place := func(n int) []byte { return be32(3, uint32(len(first)+8+n)) }
+	if p, err := NewPlainMP4(bytes.NewReader(odd(tfhd(0x20000), tfhd(0), false)), 1<<20); p != nil || err == nil {
+		t.Error("longer than it is:", p, err)
+	}
+	plainOf(t, odd(tfhd(0x20000), tfhd(0), false)) // the one piece of a moof counts from that
+
 	for name, bad := range map[string][]byte{
-		"ends in the last piece": file[:len(file)-2],
-		"ends in a table":        file[:len(file)-30],
-		"nothing but the head":   append(append([]byte{}, ftyp...), piecesHead("mp4a", 1024, 0, 0)...),
-		"protected":              append(append(append([]byte{}, ftyp...), piecesHead("enca", 1024, 0, 0)...), first...),
-		"no sound":               []byte("ID3 this is another kind of file"),
-		"empty":                  nil,
+		"a way that is not known":    odd(tfhd(0x20000), tfhd(0x60000), false),
+		"another version":            odd(tfhd(0x20000), tfhd(0x1020000), false),
+		"a row in an unknown way":    odd(row(0x201), row(0x1201), false),
+		"a row of another version":   odd(row(0x201), row(0x2000201), false),
+		"nobody says where it is":    odd(row(0x201), row(0x204), false),
+		"a second one says nothing":  odd(tfhd(0x20000), tfhd(0), true),
+		"the place is before":        odd(place(0), place(-8), false),
+		"the place is behind":        odd(place(0), place(1), false),
+		"the place is the next moof": odd(place(0), place(-60), false),
+		"ends in the last piece":     file[:len(file)-2],
+		"ends in a table":            file[:len(file)-30],
+		"nothing but the head":       append(append([]byte{}, ftyp...), piecesHead("mp4a", 1024, 0, 0)...),
+		"protected":                  append(append(append([]byte{}, ftyp...), piecesHead("enca", 1024, 0, 0)...), first...),
+		"no sound":                   []byte("ID3 this is another kind of file"),
+		"empty":                      nil,
 	} {
 		if p, err := NewPlainMP4(bytes.NewReader(bad), int64(len(bad))); p != nil || err == nil {
 			t.Errorf("%s: %v %v", name, p, err)
