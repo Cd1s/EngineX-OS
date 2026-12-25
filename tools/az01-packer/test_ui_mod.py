@@ -33617,6 +33617,29 @@ assert.equal(show('genre', 'streaming://TIDAL/Track/42', false), 'own genre', 'a
 assert.equal(show('genre', 'streaming://TIDAL/Track/42', true, 'deezer'), 'own genre', 'another service');
 """)
 
+    def test_a_search_of_a_linked_library_is_asked_again_after_a_sort_choice(self):
+        """#580: Engine's search controller has no refresh, and the same words set again ask nothing."""
+        reload = self.function(bp.SERVICES_MAIN, "scReloadStreamList")
+        self.run_js("""
+const CollectionNameStreamingSearch = 'StreamingSearch', CollectionNameStreamingFiles = 'StreamingFiles';
+const set = [];
+let shown = 'StreamingSearch', words = 'cab';
+const string = {get string() { return words }, set string(v) { words = v; set.push(v) }};
+let refreshes = 0;
+const Planck = {getProperty: name => name === '/Client/Librarian/Collections' ? {translator: {string: shown}} : {translator: string},
+    librarianController: {currentCollectionController: {isCurrentCollectionStreaming: true},
+        streamingPlaylistsController: {canRefreshTracklist: false}, streamingInterfaceController: {refreshStreamingTracklist() { refreshes++ }}}};
+const root = {scScope: 'rekordbox'};
+const scSortAgain = {wait() {}};
+""" + reload + """
+scReloadStreamList();
+assert.deepEqual([set, refreshes], [['cab ', 'cab'], 0]);
+set.length = 0; words = ''; scReloadStreamList();
+assert.deepEqual(set, [], 'no words, nothing to ask');
+words = 'cab'; root.scScope = 'deezer'; scReloadStreamList();
+assert.deepEqual(set, [], "another service's search is left as it is");
+""")
+
     def test_the_rows_of_one_turn_are_asked_for_in_one_request(self):
         main = bp.SERVICES_MAIN
         fns = "\n".join(self.function(main, name) for name in ("scRbxAsk", "scRbxFetch", "scRbxReply"))

@@ -264,6 +264,9 @@ func (g *tidalGateway) rbxPlaylists(ctx context.Context, loc rbxLocation, add fu
 		notice("none")
 		return rbxLocation{}
 	}
+	if host != nil { // for a search, once the page is answered (#580)
+		defer g.rbxIndexStart(host.IP)
+	}
 	defer rbxClaim()()
 	rbxSession.Lock()
 	defer rbxSession.Unlock()
@@ -522,7 +525,7 @@ func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref pla
 	_, slot := rbxMedia(ip)
 	rows = sortRbxRows(ip, slot, rows, role, order)
 	trackItems, pageTargets := g.rbxRegisterRows(ip, slot, rows[rowStart:rowEnd])
-	g.rbxShown.note(ip, list, slot, role, rows[rowStart:rowEnd], pageTargets)
+	g.rbxShown.note(ip+"\x00"+list, list != "all", slot != 0, role, rbxShownRows(rows[rowStart:rowEnd], pageTargets))
 	pageItems = append(pageItems, trackItems...)
 	dropped := (rowEnd - rowStart) - len(pageTargets)
 	result := map[string]any{
@@ -628,7 +631,12 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 		return nil
 	}
 	defer rekordboxCovers.release()
-	for !rbxArtTake(cancel) {
+	for waits := false; !rbxArtTake(cancel); {
+		if !waits { // the search's read of the collection steps aside for a cover too
+			waits = true
+			rbxArtWaiters.Add(1)
+			defer rbxArtWaiters.Add(-1)
+		}
 		select {
 		case <-ctx.Done():
 			return nil

@@ -20,6 +20,8 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        sorted    #579: the CDJ's list follows every choice of the sort menu, and turns round
        menu      #579: every entry of the menu of a CDJ's playlist by touch, both ways, with the mark, the column beside the title,
                  a restart of Engine, and the unit's own stick sorted by Date Added in between (OFFLINE_STICK)
+       search    #580: the search on the CDJ's library, typed on the keyboard: title, artist, album and genre in any order and without
+                 accents, nothing found, the sort menu on what was found, and a load from it
        first     the first tap of a finger on the CDJ's row of the SOURCE page, on a unit that has not been online since it was switched on
                  (OFFLINE_LOGIN says what sign-in Engine finds, OFFLINE_STATE what ConnMan says)
        film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap; then a drive and the CDJ again
@@ -36,6 +38,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if "--stick" in sys.argv:
@@ -44,10 +47,10 @@ if "--stick" in sys.argv:
     from rb_stick import Spec, write_stick
     # Every entry of the sort menu gives an order of its own (#579, ORDERS below).
     write_stick(Path(sys.argv[sys.argv.index("--stick") + 1]), [
-        Spec("cdj-one", "mp3", 124.0, 43.0, title="Cable One", folder="Contents", added="2025-06-10", genre="house", comment="b-side opener", year=2001, artist="Dana", key="8A", rating=3),
-        Spec("cdj-two", "wav", 128.0, 41.0, title="Cable Two", folder="Contents", added="2026-02-02", genre="Ambient", comment="Zulu", year=1999, artist="Amir", key="5A", rating=4),
-        Spec("cdj-three", "aiff", 126.0, 40.0, title="Cable Three", folder="Contents", added="2024-01-05", genre="Techno", comment="Alpha take", year=2020, artist="Cleo", key="2A", rating=2),
-        Spec("cdj-four", "mp3", 100.0, 42.0, title="Zebra", folder="Contents", added="2024-03-01", genre="Disco", comment="mellow", year=1987, artist="Bert", key="11A", rating=1)])
+        Spec("cdj-one", "mp3", 124.0, 43.0, title="Cable One", folder="Contents", album="Night Drive", added="2025-06-10", genre="house", comment="b-side opener", year=2001, artist="Dana", key="8A", rating=3),
+        Spec("cdj-two", "wav", 128.0, 41.0, title="Cable Two", folder="Contents", album="Morning", added="2026-02-02", genre="Ambient", comment="Zulu", year=1999, artist="Am\u00efr", key="5A", rating=4),
+        Spec("cdj-three", "aiff", 126.0, 40.0, title="Cable Three", folder="Contents", album="Night Drive", added="2024-01-05", genre="Techno", comment="Alpha take", year=2020, artist="Cleo", key="2A", rating=2),
+        Spec("cdj-four", "mp3", 100.0, 42.0, title="Zebra", folder="Contents", album="Savanna", added="2024-03-01", genre="Disco", comment="mellow", year=1987, artist="Bert", key="11A", rating=1)])
     sys.exit(0)
 NET = os.environ.get("OFFLINE_NET", "cable")
 # The hands and eyes of tidal-stems-driver.py: everything above its first case.
@@ -583,7 +586,125 @@ def case_menu():
     check(saved == ["stream_sort_role=genre"], "what is saved is the CDJ's choice", saved)
 
 
-CASES = {"menu": case_menu, "sorted": case_sorted, "cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
+BOX = "String((find(o => 'cursorVisible' in o && 'selectByMouse' in o && shown(o))[0] || {text: ''}).text)"
+
+
+def box():
+    return js(BOX)
+
+
+def key(ch):
+    """One key of the on-screen keyboard. The space bar and backspace carry no text: by their place on a 1280x800 screen."""
+    if ch == " ":
+        return js("at(575, 750)")
+    if ch == "\b":
+        return js("at(1213, 501)")
+    return "tapped" if js("tapText(%s)" % quote(ch)) == "tapped" else js("tapText(%s)" % quote(ch.upper()))
+
+
+def plain(text):
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
+
+
+def typing(text):
+    """Types until the box holds one letter more for each. On a busy host a tap is held long enough to give an accented
+    letter: one the search folds stays, another one (a stroke through it) is typed again."""
+    for ch in text:
+        had = len(box())
+        for _ in range(4):
+            key(ch)
+            now = until(box, lambda v: len(v) != had, 5, 0.15)
+            if len(now) == had:
+                continue
+            if plain(now[had:]) == ch:
+                break
+            key("\b")
+            until(box, lambda v: len(v) == had, 5, 0.15)
+    return box()
+
+
+def open_search():
+    press("StatusBar_SearchButton")
+    until(lambda: js("!!find(o => o.text === 'q' || o.text === 'Q')[0]"), bool, 15)
+    time.sleep(1)
+
+
+def empty_box():
+    for _ in range(40):
+        if not box():
+            return
+        had = len(box())
+        key("\b")
+        until(box, lambda v: len(v) != had, 5, 0.15)
+
+
+def found(names, seconds=12):
+    got = until(listed, lambda s: sorted(s) == sorted(names), seconds, 0.2)
+    time.sleep(0.5)
+    return listed()
+
+
+def case_search():
+    js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
+    js("(Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string = CollectionCategoryStreaming, 1)")
+    js("(Planck.getProperty('/Client/Librarian/Collections').translator.string = CollectionNameStreamingPlaylists, 1)")
+    js("root.scOpen('rekordbox')")
+    until(on_screen, lambda s: any(re.search(r"CDJ-3000.*Matrix", x) for x in s), 30)
+    clear()
+    open_search()
+    for query, names in (("cab", ["Cable One", "Cable Three", "Cable Two"]),
+                         ("three cab", ["Cable Three"]),
+                         ("amir", ["Cable Two"]),
+                         ("night drive", ["Cable One", "Cable Three"]),
+                         ("disco", ["Zebra"]),
+                         ("dana night", ["Cable One"])):
+        empty_box()
+        head, last = query[:-1], query[-1]
+        typing(head)
+        t = time.time()
+        typed = typing(last)
+        got = found(names)
+        check(sorted(got) == sorted(names), "%r typed: %s, %.1f s after the last key" % (query, names, time.time() - t), {"box": typed, "found": got})
+        shot("search580-%s" % query.replace(" ", "-"))
+    empty_box()
+    typed = typing("qqq")
+    v = until(on_screen, lambda s: "No Tracks Found" in s, 10)
+    time.sleep(1.5)
+    check("No Tracks Found" in on_screen() and listed() == [], "nothing found says so", {"box": typed, "rows": listed()})
+    shot("search580-nothing")
+
+    # The sort menu on what was found.
+    empty_box()
+    typing("cable")
+    got = found(["Cable One", "Cable Three", "Cable Two"])
+    check(got == ["Cable One", "Cable Three", "Cable Two"], "without a choice, by title", got)
+    js("at(1178, 750)")  # the keyboard's own key to put it away
+    time.sleep(1.5)
+    v, on = marked()
+    names = [e["name"] for e in v]
+    check(all(n in names for n in ("Year", "Date Added", "Genre", "Comment")), "the menu on a search has the four", names)
+    press("SortMenu_Button_Date Added")
+    want = ["Cable Three", "Cable One", "Cable Two"]
+    got = until(listed, lambda s: s == want, 12)
+    check(got == want, "found, by date added", got)
+    cells = until(beside, lambda c: c == ["05/01/2024", "10/06/2025", "02/02/2026"], 6)
+    check(cells == ["05/01/2024", "10/06/2025", "02/02/2026"], "found, by date added: the column", cells)
+    press("Browser_TrackList_SortMenuSortOrderButton")
+    got = until(listed, lambda s: s == want[::-1], 12)
+    check(got == want[::-1], "found, newest first", got)
+    v, on = marked()
+    check(on == ["Date Added"], "the menu marks it", on)
+    shot("search580-menu")
+    shut("Date Added")
+    shot("search580-sorted")
+
+    # A result loads as a row of a list does.
+    v, took = press_load("Cable Two", "Cable Two")
+    shot("search580-loaded")
+    check(v and v["loaded"] and v["song"] == "Cable Two", "a result loads: on the deck %.1f s after the press" % took, v)
+
+
+CASES = {"search": case_search, "menu": case_menu, "sorted": case_sorted, "cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
          "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped, "double": case_double, "omnitap": case_omnitap}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")

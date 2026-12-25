@@ -7633,6 +7633,18 @@ SERVICES_MAIN = """
 	function scReloadStreamList(collection) {
 		const lib = typeof Planck !== "undefined" && Planck ? Planck.librarianController : null
 		if (!lib) return
+		// #580: Engine searches with a controller of its own that has no refresh, and the same words set again ask nothing: what a linked
+		// player's search found is asked for again by changing its words and back, so that the sort menu works on it as on a list.
+		const shown = Planck.getProperty && Planck.getProperty("/Client/Librarian/Collections")
+		if (typeof root !== "undefined" && root && root.scScope === "rekordbox" && shown && shown.translator && shown.translator.string === CollectionNameStreamingSearch) {
+			const search = Planck.getProperty("/Client/Librarian/StreamingCollection/Search")
+			const words = search && search.translator ? String(search.translator.string) : ""
+			if (words) {
+				search.translator.string = words + " "
+				search.translator.string = words
+			}
+			return
+		}
 		const cc = collection || lib.currentCollectionController
 		const ctrl = lib.streamingInterfaceController
 		// #579: whether the list can be asked for again says what Engine goes by for a pull at the list (TrackList.qml). isCurrentCollectionStreamingPlaylist

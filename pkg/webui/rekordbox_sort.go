@@ -113,25 +113,34 @@ type rbxShownList struct {
 	values   map[int64]string
 }
 
-// note keeps what a page of a list needs: ids are the gateway's numbers of the page's rows, by rekordbox's.
-func (s *rbxShownList) note(ip, list string, slot byte, role string, rows []prolink.RekordboxTrack, ids []rbxPrefetchTarget) {
+// note keeps what a page of a list, or of what a search found, needs: its rows by the gateway's numbers.
+func (s *rbxShownList) note(list string, playlist, year bool, role string, rows map[int64]prolink.RekordboxTrack) {
 	column := rbxValueRoles[role]
 	s.Lock()
 	defer s.Unlock()
-	if key := ip + "\x00" + list; key != s.list || column != s.column || len(s.values) > rbxShownMax {
-		s.list, s.column, s.values = key, column, map[int64]string{}
+	if list != s.list || column != s.column || len(s.values) > rbxShownMax {
+		s.list, s.column, s.values = list, column, map[int64]string{}
 	}
-	s.playlist, s.year = list != "all", slot != 0
+	s.playlist, s.year = playlist, year
 	if column == "" {
 		return
 	}
-	text := make(map[uint32]string, len(rows))
+	for id, t := range rows {
+		s.values[id] = rbxColumnText(t, column)
+	}
+}
+
+// rbxShownRows are a page's rows by the gateway's numbers of them.
+func rbxShownRows(rows []prolink.RekordboxTrack, ids []rbxPrefetchTarget) map[int64]prolink.RekordboxTrack {
+	byID := make(map[uint32]prolink.RekordboxTrack, len(rows))
 	for _, t := range rows {
-		text[t.ID] = rbxColumnText(t, column)
+		byID[t.ID] = t
 	}
+	out := make(map[int64]prolink.RekordboxTrack, len(ids))
 	for _, id := range ids {
-		s.values[id.id] = text[id.tid]
+		out[id.id] = byID[id.tid]
 	}
+	return out
 }
 
 // rbxShownGet answers the deck's screen (GET /v1/enginex/rekordbox/list?column=genre&ids=1,2): whether the list shown

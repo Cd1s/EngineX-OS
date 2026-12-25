@@ -45,6 +45,7 @@ class Spec:
     artist: str = ""
     key: str = ""  # as rekordbox names it, e.g. "8A" or "Am"
     rating: int = 0  # stars
+    album: str = ""
     anlz_path: str = field(default="", init=False)
 
 
@@ -181,7 +182,7 @@ def device_library(specs: list[Spec], playlist: str = "Matrix") -> bytes:
 
     tracks, entries = [], []
     numbered = lambda names: {name: number for number, name in enumerate(dict.fromkeys(n for n in names if n), 1)}
-    genres, artists, keys = (numbered(getattr(s, what) for s in specs) for what in ("genre", "artist", "key"))
+    genres, artists, keys, albums = (numbered(getattr(s, what) for s in specs) for what in ("genre", "artist", "key", "album"))
     for order, s in enumerate(specs, 1):
         row = bytearray(136)
         struct.pack_into("<I", row, 8, RATE)
@@ -191,6 +192,7 @@ def device_library(specs: list[Spec], playlist: str = "Matrix") -> bytes:
         struct.pack_into("<I", row, 60, genres.get(s.genre, 0))
         struct.pack_into("<I", row, 68, artists.get(s.artist, 0))
         struct.pack_into("<I", row, 32, keys.get(s.key, 0))
+        struct.pack_into("<I", row, 64, albums.get(s.album, 0))
         row[89] = s.rating
         struct.pack_into("<I", row, 72, s.id)
         struct.pack_into("<H", row, 80, s.year)
@@ -206,6 +208,8 @@ def device_library(specs: list[Spec], playlist: str = "Matrix") -> bytes:
         tables.append((1, [struct.pack("<I", number) + text(name) for name, number in genres.items()]))
     if artists:
         tables.append((2, [struct.pack("<HHI", 0x60, 0, number) + bytes([3, 10]) + text(name) for name, number in artists.items()]))
+    if albums:
+        tables.append((3, [struct.pack("<HHIII", 0x80, 0, 0, 0, number) + bytes(4) + bytes([3, 22]) + text(name) for name, number in albums.items()]))
     if keys:
         tables.append((5, [struct.pack("<II", number, number) + text(name) for name, number in keys.items()]))
     out = bytearray(page)
