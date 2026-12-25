@@ -27,6 +27,8 @@
 		if (scAmContinue && !!scAmContinue.state !== mode > 0) scAmContinue.state = mode > 0
 		if (scAutoMix !== (mode === 2)) scCall("autoMix=" + (mode === 2 ? 1 : 0))
 	}
+	readonly property var scAmSyncPref: { const p = Planck.getProperty("/Client/Preferences/Profile/Application/SyncMode"); return p ? p.translator : null } // Tempo, Beat, Bar
+	property int scAmSyncWas: -1 // the unit's own Sync Mode, while it stands on Beat for one press
 	property var scAm: scAmFresh()
 	property int scAmTurn: 0 // goes up when the plan ends: answers of the service to an older one are nobody's
 	onScAutoMixOnChanged: scAmSwitched()
@@ -149,6 +151,14 @@
 		}
 	}
 
+	// The unit's SYNC button on the deck that comes in. With the official Sync Mode on Tempo it would only match the speed and the beats would fall beside
+	// each other, so that setting stands on Beat until the deck has taken the press, a moment, and then on Tempo again. The deck keeps what it was given.
+	function scAmSyncOn(d) {
+		const p = scAmSyncPref, beat = p && p.string === "Tempo" ? Array.from(p.entries || []).indexOf("Beat") : -1
+		if (beat >= 0) { scAmSyncWas = p.index; p.index = beat }
+		scPress("/Engine/Deck" + d + "/Sync")
+	}
+	function scAmSyncBack() { if (scAmSyncWas >= 0 && scAmSyncPref) scAmSyncPref.index = scAmSyncWas; scAmSyncWas = -1 }
 	function scAmPlay(d, on) { const t = root.scTr("/Engine/Deck" + d + "/Play"); if (t) t.state = on }
 	function scAmSeek(d, ms, len) { const t = root.scTr("/Engine/Deck" + d + "/Track/SetSongPosition"); if (t && len > 0) t.value = Math.max(0, Math.min(0.999999, ms / len)) }
 	function scAmAsk(method, url, done) {
@@ -253,6 +263,7 @@
 	}
 	function scAmOver(why) {
 		scAmTurn++
+		scAmSyncBack()
 		scAm.phase = "wait"; scAm.into = 0; scAm.why = why; scAm.unsync = false; scAm.soon = false
 	}
 
@@ -302,13 +313,20 @@
 			if (n && n.inMs >= 0) scAmSeek(scAm.into, n.inMs, b.len)
 			if (scAm.inTime) {
 				if (!scAmProp(scAm.out, "DeckIsMaster").state && a.sync === "Off") scPress("/Engine/Deck" + scAm.out + "/RequestMaster")
-				if (b.sync === "Off") { scAm.unsync = true; scPress("/Engine/Deck" + scAm.into + "/Sync") }
+				if (b.sync !== "BeatOrBarSync") { scAm.unsync = b.sync === "Off"; scAmSyncOn(scAm.into) }
 			}
 			return
+		}
+		if (scAm.inTime) {
+			const held = b.sync === "BeatOrBarSync"
+			if (held || now - scAm.at > 1000) scAmSyncBack()
+			// The deck has not taken it: two songs beside each other are no transition in time.
+			if (!held && now - scAm.at > 1000) { scAm.inTime = false; if (scAm.unsync) { scAm.unsync = false; scPress("/Engine/Deck" + scAm.into + "/UnSync") } }
 		}
 		if ((scAm.plan.fromMs - a.pos) / a.rate > 25) return
 		// The new song is silent when it starts and SYNC puts it on the beat of the old one, so a look that comes some hundredths late is not heard.
 		const ms = Math.round(Math.max(scAmShortestMs / 2, (scAm.plan.toMs - a.pos) / a.rate))
+		if (scAm.inTime && b.sync !== "BeatOrBarSync") { scAm.inTime = false; scAmSyncBack() }
 		scAm.phase = "mix"; scAm.at = now; scAm.ms = ms; scAm.taken = false
 		scAm.hands[1] = scAmHand(scAm.out); scAm.hands[2] = scAmHand(scAm.into)
 		scAm.last = {at: now, a: a.pos, b: -1, plays: false}

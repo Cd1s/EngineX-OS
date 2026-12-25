@@ -31,6 +31,7 @@ function unit(source, opts) {
     const sim = {now: 1e6, log: [], fades: [], cont: true, row: -1, mixer: {}, requests: []}
     const deck = () => ({song: null, plays: false, pos: 0, speed: 0.5, hand: 0.5, sync: "Off", master: false, loadingUntil: 0, coming: null, touch: false, key: false, loop: false,
         line: false, stems: true, gain: 1, fade: null, pressed: 0})
+    sim.later = []
     sim.deck = [null, deck(), deck(), deck(), deck()]
     const D = sim.deck
     sim.touchMixer = (ch, name, v) => { sim.mixer[ch + name] = v }
@@ -83,6 +84,7 @@ function unit(source, opts) {
         return null
     }
     const cache = {}
+    sim.syncMode = {entries: ["Tempo", "Beat", "Bar"], index: o.syncMode === undefined ? 2 : o.syncMode, get string() { return this.entries[this.index] }}
     const root = load(source, {
         scTr(p) {
             if (p in cache) return cache[p]
@@ -98,7 +100,7 @@ function unit(source, opts) {
             sim.log.push([sim.now, "press " + m[2] + " " + d])
             if (m[2] === "Track/NextTrack") sim.load(d, sim.advance(d), false)
             if (m[2] === "RequestMaster") for (let i = 1; i <= 4; i++) D[i].master = i === d
-            if (m[2] === "Sync") D[d].sync = "BeatOrBarSync"
+            if (m[2] === "Sync" && !o.syncDead) { const mode = sim.syncMode.string; sim.later.push([sim.now + 30, () => { D[d].sync = mode === "Tempo" ? "TempoSync" : "BeatOrBarSync" }]) }
             if (m[2] === "UnSync") D[d].sync = "Off"
         },
         scCall(q) { sim.log.push([sim.now, "call " + q]) },
@@ -123,8 +125,8 @@ function unit(source, opts) {
         scShadowEmptyObject: {}, scIsPlayerBoard: o.player, scFourDeckRole: o.role || "", scBoard: o.board, scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0,
         scShadowLinePaths: [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line"), scOff: () => false,
         scDeckLocked: d => (o.copies || []).includes(d), scShadowVisible: () => false, scAutoMixOn: true,
+        scAmSyncPref: sim.syncMode,
     })
-    sim.later = []
     sim.root = root
     // what pkg/webui/auto_mix.go says, for a song on a straight grid
     sim.plan = (s, bars) => {

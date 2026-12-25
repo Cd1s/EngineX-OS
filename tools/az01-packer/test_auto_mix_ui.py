@@ -184,6 +184,25 @@ for (const [b, sync] of [[song(2, 124, 75000, {wild: true}), true], [song(2, 150
 }
 """)
 
+    def test_the_units_sync_mode(self):
+        self.sim(self.LIST + """
+// Tempo matches the speed only: the setting stands on Beat for the one press and is Tempo again long before anything is heard
+let u = make({list, syncMode: 0}); u.begin(1, 0); let changed = 0
+u.until(s => { if (s.syncMode.index !== 0) changed++; return s.starts.length === 1 })
+assert.equal(u.root.scAm.inTime, true); assert.equal(u.deck[u.starts[0][1]].sync, "BeatOrBarSync")
+assert.equal(u.syncMode.index, 0); assert.ok(changed * 10 <= 150, changed * 10 + " ms on Beat")
+for (const mode of [1, 2]) { // Beat and Bar stay as they are
+  u = make({list, syncMode: mode}); u.begin(1, 0)
+  u.until(s => { assert.equal(s.syncMode.index, mode); return s.starts.length === 1 }); assert.equal(u.root.scAm.inTime, true)
+}
+// a SYNC that is not taken: a plain fade, and the setting is what it was
+u = make({list, syncMode: 0, syncDead: true}); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.equal(u.root.scAm.inTime, false); assert.equal(u.syncMode.index, 0); u.run(5000); assert.equal(u.root.scAm.phase, "mix")
+// the DJ stops the song in that very moment
+u = make({list, syncMode: 0, syncDead: true}); u.begin(1, 0); u.until(s => s.syncMode.index === 1); u.deck[1].plays = false; u.run(200)
+assert.equal(u.syncMode.index, 0); assert.equal(u.root.scAm.phase, "wait")
+""")
+
     def test_back_to_its_own_tempo_without_a_jump(self):
         self.sim("""
 const list = [song(1, 120, 80000), song(2, 126, 200000), song(3, 118, 90000)]
