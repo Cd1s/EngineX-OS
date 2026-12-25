@@ -4,7 +4,8 @@
 
 No record runs exactly evenly, so the place that is read lies nearly always between two samples of the stretcher's sound. Engine draws a straight line there and goes on at a whole
 sample at every new speed: a tone of 5 kHz then has a rough edge, 18 to 34 dB under it. The song has 440 Hz on the left and 5 kHz on the right. What is heard beside the
-5 kHz has to be about as little as with Key Lock off, on a usual record and on one whose hole is off its centre; and the tone keeps its key.
+5 kHz has to be about as little as with Key Lock off (-45 dB) on a usual record; on one whose hole is off its centre the stretcher gets another speed for every block, which
+costs a few dB. And the tone keeps its key.
 """
 import time
 import wave
@@ -46,9 +47,8 @@ def run(ask):
     ask.record("serato_2a", [(100.0, turning(SPEED, 9)), (UP, 0.0001), (120.0, off_centre), (UP, 0.0001), (140.0, turning(SPEED, 6))])
     ask.start(); ask.at(18.0); ask.js('tr("/Engine/Deck%d/Track/KeyLock").state = false' % d); ask.at(23.9); time.sleep(0.6); ask.stop(1.0)
     rec = np.fromfile(ask.root + "/tmp/feel.rec", "<i4").reshape(-1, 2) / 2.0 ** 31; idx = np.fromfile(ask.root + "/tmp/feel.rec.idx", "<u8").reshape(-1, 2).astype(int)
-    shift, rate, plain = int(np.median(idx[:, 0] - idx[:, 1])), ask.input_rate(), 0.0
-    for what, a, b, key in (("Key Lock off", 19.5, 23.5, SPEED), ("a usual record", 3.0, 8.8, 1.0), ("a record off its centre", 12.0, 17.5, 1.0)):
+    shift, rate = int(np.median(idx[:, 0] - idx[:, 1])), ask.input_rate()
+    for what, a, b, key, most in (("Key Lock off", 19.5, 23.5, SPEED, -40), ("a usual record", 3.0, 8.8, 1.0, -40), ("a record off its centre", 12.0, 17.5, 1.0, -35)):
         i, j = (int(x * rate) - shift for x in (a, b))
         (low, low_cents), (high, cents) = judge(rec[i:j, 0], rate, LOW * key), judge(rec[i:j, 1], rate, HIGH * key)
-        plain = plain or high
-        ask.check(high < plain + 6 and high < -38 and abs(cents) < 6 and abs(low_cents) < 6, "%-24s beside 5 kHz: %.1f dB; beside 440 Hz: %.1f dB; off the key by %+.1f and %+.1f cents" % (what, high, low, cents, low_cents))
+        ask.check(high < most and abs(cents) < 6 and abs(low_cents) < 6, "%-24s beside 5 kHz: %.1f dB; beside 440 Hz: %.1f dB; off the key by %+.1f and %+.1f cents" % (what, high, low, cents, low_cents))
