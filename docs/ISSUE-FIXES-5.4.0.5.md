@@ -182,6 +182,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: discussion 567, Waveform Style Blue** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go`, `views.go`, `settings_copy_extras.go` | 1250 | `287da4c7b` | daylight, a real panel |
 | **r8: a Mod made for an older version keeps working in every later one, two Mods share a screen** | `internal/qmlpage`, `pkg/mods/carry.go`, `internal/cli/mods_overlay.go`, `engine-ui-guard`, `tools/ui-mod/page_history.py`, `build_packs.py --history`, `build-release.sh` (`PAGE_HISTORY`) | 1251-1254 | `4c367a1a6`, `0208329f4`, `b8844d80d` | a unit with a theme Mod through an update |
 | **r8: `usb-4ch-mixer` 1.2.1, its page opens again** | `docs/mods/src/usb-4ch-mixer/Panel.qml` | 1255 | `89edf53b9`, `daa8ea63e` | the panel on a unit |
+| **r8: #581 (sklempert), Glide to Original Tempo** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go`, `settings_descriptors.go` | 1256 | `dc1270adb`, `d46661352` | a deck that others follow, a long pitch fader |
+| **r8: #579, every entry of the sort menu on a linked player's lists** | `pkg/webui/rekordbox_sort.go`, `rekordbox_source.go`, `pkg/prolink/rekordbox_link.go`, `pkg/rekordbox`, `tools/ui-mod/build_packs.py` | 1257 | `93a8b8fc4`, `a914a2441` | a real CDJ-3000 and its stick |
+| **r8: #580, the search finds a linked player's and a computer's library** | `pkg/webui/rekordbox_search.go`, `pkg/prolink/rekordbox_catalog.go` | 1258 | `015e4cc70`, `182f8d355` | a real CDJ-3000, a large collection on a computer |
 
 ## 1b. Deferred to the next update
 
