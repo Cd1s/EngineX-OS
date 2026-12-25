@@ -206,6 +206,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #333, loud records are read, no block gets through at a change of the choice** | `third_party/xwax`, `tools/ui-mod/dvs_rt.h`, `engine_ui_hook.c` | 1291, 1292 | `616e3b812`, `62a5d36b7` | - |
 | **r8: #578, #333, Auto Mix and the glide leave a deck with a control record alone** | `tools/ui-mod/auto_mix.qml`, `build_packs.py` | 1293 | `927b56b9a` | - |
 | **r8: #333, a record that runs backwards at a microphone input** | `tools/dvs/dvs_decoder.c` | 1294 | `2c511f1e2` | a Traktor MK2 record played backwards |
+| **r8: #333, a second turntable on RANE SYSTEM ONE, on the two microphone inputs** | `tools/ui-mod/dvs_rt.h`, `engine_ui_hook.c`, `build_packs.py`, `pkg/webui/update.go` | 1295, 1298 | `3a8d5226a`, `eda0aca66`, `7d188f581` | two different records, both microphones on and up |
+| **r8: #333, a cartridge without a phono preamp at the microphone inputs** | `tools/dvs/dvs_curve.h`, `dvs_decoder.c`, `dvsd.c`, `tools/ui-mod/dvs_rt.h` | 1296, 1297 | `7d3105c78`, `16e2ec579` | a turntable on PHONO straight into MIC 1 / MIC 2 |
+| **r8: #333, the pages say that a record is too loud, and ask for a check for 0 V first** | `pkg/webui/index.html`, `tools/ui-mod/build_packs.py` | 1299, 1300 | `0287f11cd`, `d4b16a670` | - |
 
 ## 1b. Deferred to the next update
 
