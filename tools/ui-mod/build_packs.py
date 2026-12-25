@@ -14766,7 +14766,7 @@ SMART_SYNC_MAIN = """
 	property real scGlideRate: 1
 	readonly property var scGlideRates: [0.5, 1, 2, 5]
 	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
-	property var scGlideOn: ({}) // deck -> {soft, file, t0, last, off}; reassigned on start/stop so bindings follow
+	property var scGlideOn: ({}) // deck -> {soft, wrote, file, t0, last, off}; reassigned on start/stop so bindings follow
 	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
 	function scGlideSwitched() { if (!scGlideToOriginal && Object.keys(scGlideOn).length > 0) scGlideOn = ({}) }
 	onScGlideToOriginalChanged: scGlideSwitched()
@@ -14803,7 +14803,7 @@ SMART_SYNC_MAIN = """
 		const pFile = root.scTr("/Engine/Deck" + d + "/Track/FileName")
 		if (pSync && pSync.string !== "Off") root.scPress("/Engine/Deck" + d + "/UnSync")
 		const on = Object.assign({}, scGlideOn)
-		on[d] = {soft: pSpeed.softValue, file: pFile && pFile.string ? pFile.string : "", t0: now, last: now, off: !(pSync && pSync.string !== "Off"), fb: -1}
+		on[d] = {soft: pSpeed.softValue, wrote: pSpeed.value, file: pFile && pFile.string ? pFile.string : "", t0: now, last: now, off: !(pSync && pSync.string !== "Off"), fb: -1}
 		scGlideOn = on
 		return true
 	}
@@ -14825,7 +14825,8 @@ SMART_SYNC_MAIN = """
 		// scPressTimer) is waited for up to 2 s.
 		if (!scGlideToOriginal || scDvsOn[d] || !pLoaded || !pLoaded.state || !pSpeed || (pLoading && pLoading.state)
 				|| (pFile && pFile.string ? pFile.string : "") !== g.file
-				|| Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove || (synced && (g.off || now - g.t0 >= 2000))
+				// A fader that has not been moved since switch-on (the other layer) has no place of its own yet: it reads what was written last.
+				|| (Math.abs(pSpeed.softValue - g.soft) > scGlideFaderMove && pSpeed.softValue !== g.wrote) || (synced && (g.off || now - g.t0 >= 2000))
 				|| scGlideLeadsFollowers(d)) {
 			scGlideCancel(d)
 			return false
@@ -14843,6 +14844,7 @@ SMART_SYNC_MAIN = """
 		}
 		const next = scGlideStep(pSpeed.value, remaining, dt)
 		pSpeed.value = next
+		g.wrote = pSpeed.value // as Engine keeps it, in 32 bits
 		if (next !== 0.5) return true
 		scGlideCancel(d)
 		return false

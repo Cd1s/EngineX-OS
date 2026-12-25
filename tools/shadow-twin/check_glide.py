@@ -15,6 +15,7 @@ import math
 import os
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 if "--pictures" in sys.argv:
@@ -147,8 +148,18 @@ class Glide(Screen):
         time.sleep(1.5)
         self.speed(a, 0.7)
         self.stays(a, "off as delivered: holding the value does nothing")
-        self.switch(glideToOriginal="true", glideRate=1)
+        self.switch(glideToOriginal="true", glideRate=5)
         time.sleep(0.5)
+        if not self.args.attach:  # a deck whose fader has not moved since switch-on: Engine's softValue follows what is written
+            twin.ev(SIDE, f"root.rtTr('/Engine/Deck{b}/Speed').value = 0.7; 'speed'")
+            time.sleep(0.6)
+            before = self.deck(b)
+            self.hold_value(b)
+            with suppress(AssertionError):
+                wait_for(lambda: (d := self.deck(b)) and not d["glides"] and d["speed"] == 0.5, timeout=20, interval=0.4, label="its own tempo")
+            now = self.deck(b)
+            self.say(before["fader"] == before["speed"] and now["speed"] == 0.5, f"deck {b}, its fader not moved yet: glides all the way", [before, now])
+        self.switch(glideRate=1)
         self.layouts()
         self.glide(a, 0.72, 1, f"deck {a} faster")
         self.switch(glideRate=5)

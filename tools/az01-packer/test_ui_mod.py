@@ -21136,6 +21136,26 @@ const root = {
         self.assertEqual(out.returncode, 0, out.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the glide engine")
+    def test_a_fader_that_was_not_moved_yet_is_no_hand(self):
+        """Until the pitch fader of a deck has moved once (the other layer after switch-on), Engine's softValue reads what was written last, in
+        32 bits: the glide took its own steps for the DJ's hand and stopped after two of them (seen in the real Engine)."""
+        self.run_node(r"""
+deck(3, {speed: 0.75, cur: 128, orig: 124});
+const s = decks[3];
+Object.defineProperty(s, 'fader', {get() { return this.held === undefined ? this.speed : this.held; }});
+const real = root.scTr; root.scTr = p => { const t = real(p); if (!/Speed$/.test(p)) return t;
+  return {get value() { return t.value; }, set value(v) { t.value = Math.fround(v); }, get softValue() { return s.fader; }}; };
+assert.equal(scGlideStart(3, 0), true);
+let now = 0, last = s.speed;
+while (scGlideTick(3, now += 50)) { assert.ok(s.speed <= last && now < 20000, 'at ' + now); last = s.speed; s.cur = 124 + 4 * (s.speed - 0.5) / 0.25; }
+assert.equal(s.speed, 0.5);
+assert.ok(now > 6500 && now < 8500, 'took ' + now);                    // 4 BPM at 1 BPM per bar, not two steps
+s.speed = 0.75; s.cur = 128;                                          // and the first real move of the fader does stop it
+assert.equal(scGlideStart(3, 0), true); assert.equal(scGlideTick(3, 50), true); s.held = 0.6;
+assert.equal(scGlideTick(3, 100), false); assert.equal(scGlideActive(3), false);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to run the glide engine")
     def test_a_deck_under_a_control_record_is_left_to_the_turntable(self):
         self.run_node(r"""
 deck(1, {speed: 0.6}); scDvsOn[1] = true;
