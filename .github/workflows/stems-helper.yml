@@ -76,6 +76,14 @@ jobs:
         run: >-
           go build -o tools\stems\enginex-stemsd.exe ./cmd/enginex-stemsd &&
           %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py network S:\ 127.0.0.1:17890 cmd.exe /c tools\stems\run-home-worker.bat demucs
+      - name: The same songs in High, as a DJ asks for it (#576)
+        if: matrix.newest == 'can'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -HighQuality -Drive S:\ -Better | Tee-Object -Variable said
+          if (-not ($said -match 'Quality: High')) { throw 'not High' }
+          $made = @(Get-Content 'S:\Engine Library\.enginex\stems\made.tsv' | Select-String -SimpleMatch 'htdemucs_ft')
+          if ($made.Count -ne 3) { throw "$($made.Count) High ones" }
       - name: The files once more, and the program's own tests
         shell: cmd
         run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3 && cd tools\stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -m unittest test_drive_stems'
@@ -128,6 +136,12 @@ jobs:
         run: |
           go build -o tools/stems/enginex-stemsd ./cmd/enginex-stemsd
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/run-home-worker.command demucs
+      - name: The same songs in High, as a DJ asks for it (#576)
+        if: matrix.python == '3.13'
+        run: |
+          sh tools/stems/run-home-worker.command --high-quality --drive "$STICK" --better | tee "$RUNNER_TEMP/high.txt"
+          grep -q 'Quality: High' "$RUNNER_TEMP/high.txt"
+          test "$(grep -c htdemucs_ft "$STICK/Engine Library/.enginex/stems/made.tsv")" = 3
       - name: The files once more, and the program's own tests
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
