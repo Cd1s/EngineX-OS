@@ -31251,7 +31251,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
     NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsGo", "scDvsArrive", "scDvsHandBack", "scDvsDriveDeck", "scDvsWait", "scDvsWaits",
-             "scDvsRecordIs", "scDvsWaitLeft")
+             "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaceless", "scDvsOffFor", "scDvsReleaseAll")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -31290,7 +31290,7 @@ function watched(path) {
 var scDvsDeck1 = 'auto', scDvsDeck2 = 'off', scDvsDeck3 = 'off', scDvsDeck4 = 'off';
 var scDvsStart1 = 10, scDvsStart2 = 10, scDvsStart3 = 10, scDvsStart4 = 10;
 var scDvsAt = {}, scDvsSnap = {};
-const root = { get scDvsOn() { return [false, scDvsDeck1, scDvsDeck2, scDvsDeck3, scDvsDeck4].map(m => m !== false && m !== 'off') }, scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scTr: p => props[p] || null,
+const root = { get scDvsOn() { return [false, scDvsDeck1, scDvsDeck2, scDvsDeck3, scDvsDeck4].map(m => m !== false && m !== 'off') }, scDvsStartOf: d => scDvsStartOf(d), scHasDvs: true, scDvsTicksPerMs: 20.0, scDvsHandBackMs: 2000, scDvsPlaceMs: 3000, scDvsLostAt: 0, scTr: p => props[p] || null,
     scDvsHoldRefs: [1, 2, 3, 4], scDvsTellHold: (d, on) => scDvsTellHold(d, on), scDvsGo: (...a) => scDvsGo(...a), scDvsArrive: (...a) => scDvsArrive(...a) };
 deck(1, 60000); deck(2, 60000);
 for (let d = 1; d <= 4; d++) props['/GUI/Scripted/EngineXRecordHolds' + d] = tr();
@@ -31523,7 +31523,7 @@ assert.equal(Math.round(seek[1].value * 600000), 198200, 'at 0 as well a skipped
 
     # A deck as Engine has it: a jump arrives 30 ms later, the record moves the deck while it holds it, PLAY plays by itself, and one that is let go stands.
     SIM = r"""
-var rec = 0, speed = 0, up = true, seq = 0, needle = 0, skipMs = 0, jump = null, jumpLate = 30, heardOf = 0, told = 0, moved = [];
+var rec = 0, speed = 0, up = true, seq = 0, needle = 0, skipMs = 0, jump = null, jumpLate = 30, heardOf = 0, told = 0, moved = [], readFrom = 0, drops = 0, stale = -1;
 const pos1 = props['/Engine/Deck1/Track/TrackPosition'], loaded1 = props['/Engine/Deck1/Track/SongLoaded'], len1 = 600000;
 props['/Engine/Deck1/Track/TrackLength'].unnormalized = len1 / 1000 * 44100; pos1.unnormalized = 60 * 44100;
 Object.defineProperty(seek1, 'value', {get() { return this.v || 0 }, set(x) { this.v = x; jump = [clock + jumpLate, x * len1] }});
@@ -31538,16 +31538,25 @@ function go(ms) {
         else if (playState1.state) pos1.unnormalized += 16 * 44.1;
         if (at() !== was) moved.push([clock, at()]);
         if (turns) rec += speed * 16;
-        if (clock - told >= 48 || told > clock) { // the service has something new
+        const any = root.scDvsOn.some(on => on); // nobody asks while no deck has DVS, and the first answer takes a moment
+        if (!any) told = clock;
+        if (any && (clock - told >= 48 || told > clock)) { // the service has something new
             told = clock; if (turns) heardOf = clock;
-            status(1, {signal: turns, locked: turns, stopped: !turns, pitch: turns ? speed : 0, drive: byHook, heard: clock - heardOf < 150, carrierHz: 1000, leadMs: vinyl ? 10000 : 0, needleSeq: seq, needleMs: needle,
-                needleSkipMs: skipMs, positionMs: turns ? rec : -1});
+            const read = clock >= readFrom || stale >= 0, place = stale >= 0 ? stale : rec; // its place is known; or the old one is read once more
+            if (read && stale < 0 && drops !== seq && turns) { if (readFrom) needle = rec; drops = seq }
+            status(1, {signal: turns, locked: turns && read, stopped: !turns, pitch: turns ? speed : 0, drive: byHook, heard: clock - heardOf < 150, carrierHz: 1000, leadMs: vinyl ? 10000 : 0, needleSeq: drops, needleMs: needle,
+                needleSkipMs: skipMs, positionMs: turns && read ? place : -1});
+            stale = -1;
         }
-        for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock);
+        if (!any && ran) scDvsReleaseAll(); // the page's timer stands while no deck has DVS
+        ran = any;
+        if (any) for (let d = 1; d <= 4; d++) scDvsDriveDeck(d, clock);
     }
 }
+var ran = false, scDvsLast = '', scDvsShowSpeed = () => {};
 var vinyl = true, byHook = true; // byHook: the record moves the deck sample by sample; without it the page does
-const put = (s, skip) => { rec = needle = s * 1000; skipMs = skip || 0; seq++; up = false; speed = 1; told = 0 }; // the needle is put down there, the record turns
+const put = (s, skip) => { rec = needle = s * 1000; skipMs = skip || 0; seq++; up = false; speed = 1; told = 0; readFrom = 0 }; // the needle is put down there, the record turns
+const blind = (s, ms) => { put(s); readFrom = clock + ms }; // and nobody can read where it is for so long
 const lift = () => { up = true };
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, what + ': ' + a.toFixed(0) + ', should be ' + b.toFixed(0));
 root.scDvsWaitLeft = () => scDvsWaitLeft();
@@ -31623,6 +31632,67 @@ seq = -1; pos1.unnormalized = PLACE * 44100; put(4); go(1000); assert.equal(at()
 """.replace("PLACE", str(place)))
         self.run_node(sim + r"""
 seq = -1; pos1.unnormalized = 45 * 44100; put(4); go(1000); near(at(), 46000, 90, 'a track that stands in the middle starts there, as ever');
+""")
+
+    def test_dvs_off_and_on_or_a_service_that_was_gone_asks_for_track_start_again(self):
+        """#506, second reader: the page still thought it had the deck before, with nothing to wait for, so the track started at once. In the middle of a track nothing jumps."""
+        self.run_node(self.SIM + r"""
+const offOn = () => { scDvsDeck1 = 'off'; go(500); scDvsDeck1 = 'auto' }, lost = () => { const real = scDvsHeard; root.scDvsLostAt = clock; go(4000); root.scDvsLostAt = 0 };
+for (const [what, how] of [['DVS off and on', offOn], ['the service was gone', lost]]) {
+    scDvsStart1 = 10; lift(); go(2500); put(40); go(1000); play1.state = false; // a song that has run; then its record is set back while nobody looks
+    how(); lift(); go(2500); pos1.unnormalized = 0; root.scDvsLostAt = 0; go(100);
+    scDvsDeck1 = how === offOn ? 'off' : 'auto'; if (how === lost) root.scDvsLostAt = clock - 5000; up = false; speed = 1; rec = 3000; go(400);
+    scDvsDeck1 = 'auto'; root.scDvsLostAt = 0; moved = []; go(10000 - rec - 100); assert.deepEqual(moved, [], what + ': the track stands at its beginning, the record is on its way: it waits');
+    assert.equal(touch1.state, false); go(400); near(at(), rec - 10000, 90, what + ': and begins');
+    if (how === offOn) { // and while the record runs on: what was known of it when DVS went off is old
+        lift(); go(700); put(40); go(1000); scDvsDeck1 = 'off'; go(500); play1.state = false; pos1.unnormalized = 0; rec = 3000; go(100); moved = []; scDvsDeck1 = 'auto'; go(6500); assert.deepEqual(moved, [], what + ', the record running: it waits'); go(1000);
+    }
+    go(20000); const was = at() - rec; how(); go(1000); assert.equal(touch1.state, true, what); near(at() - rec, was, how === offOn ? 700 : 4200, what + ': in the middle of a track nothing jumps');
+}
+""")
+
+    def test_a_track_at_its_beginning_stays_there_until_the_place_of_the_record_is_known(self):
+        """#506, second reader: a record is heard before anybody knows where it is, and the deck went with it for that long: the first beat in the room, then back and waiting."""
+        self.run_node(self.SIM + r"""
+scDvsStart1 = 10; const fromTheStart = () => { lift(); go(2500); play1.state = false; pos1.unnormalized = 0; go(50); moved = [] };
+for (const ms of [40, 200, 1000, 2500]) for (const place of [0, 0.35]) {
+    fromTheStart(); pos1.unnormalized = place * 44100; blind(3, ms); go(ms + 150);
+    assert.ok(moved.every(m => m[1] === 0), ms + ' ms unread: not a moment of it is heard'); assert.equal(touch1.state, false);
+    moved = []; go(10000 - rec - 100); assert.deepEqual(moved, [], ms + ' ms unread: then it waits'); go(400); near(at(), rec - 10000, 90, 'and begins');
+    fromTheStart(); blind(40, ms); go(ms); assert.deepEqual(moved, [], 'further in as well'); go(300); near(at(), rec - 10000, 100, 'and then goes where the needle is');
+}
+// The old place is read once more when the needle comes down: that is no knowledge.
+for (const ms of [0, 300]) { put(40); go(1000); const old = rec; fromTheStart(); blind(3, ms); stale = old; go(ms + 200); assert.ok(moved.every(m => m[1] === 0), 'the old place once more, then ' + ms + ' ms unread: not a moment of it is heard'); go(10000 - rec + 300); near(at(), rec - 10000, 90) }
+// Another song on a record that a hand holds, further in: it starts where it stands, as soon as the place is sure.
+put(40); go(1000); speed = 0; go(3000); pos1.unnormalized = 0; moved = []; speed = 1; go(200); assert.ok(at() > 60 && touch1.state, 'let go: ' + at()); lift(); go(2500);
+// The needle is moved while the track waits: what was thought of the old place does not start it.
+fromTheStart(); put(8); go(1000); blind(2, 2500); go(2600); assert.ok(moved.every(m => m[1] === 0), 'the needle was moved: silence'); go(10000 - rec - 100); assert.ok(moved.every(m => m[1] === 0)); go(400); near(at(), rec - 10000, 90);
+// Not for ever: a record without places. After three seconds it moves the deck, and from then on at once.
+put(40); go(1000); fromTheStart(); blind(3, 1e9); go(2900); assert.deepEqual(moved, []); go(300); assert.equal(touch1.state, true, 'three seconds, no longer'); go(500); assert.ok(at() > 300);
+fromTheStart(); up = false; go(150); assert.equal(touch1.state, true, 'and the next time at once');
+readFrom = 0; go(500); lift(); go(2500);
+// PLAY wins, and what is read a moment later does not take the track back.
+for (const before of [40, 3]) { // the last record ran, or its track was waiting
+    put(before); go(1000); fromTheStart(); blind(3, 1500); go(600); assert.deepEqual(moved, []); play1.state = true; go(100); assert.equal(touch1.state, true, 'PLAY: at once'); go(3000); near(at(), 3050, 120, 'and it goes on, also once the place is known');
+    play1.state = false; lift(); go(2500);
+}
+// A deck that has been playing by itself is no PLAY that was pressed for this record: it stops for the needle.
+pos1.unnormalized = 30 * 44100; play1.state = true; go(500); blind(3, 100); go(400); assert.equal(at(), 0, 'it waits'); assert.equal(play1.state, false); go(10000 - rec + 300); near(at(), rec - 10000, 90);
+// The platter is the DJ's while nobody knows: the page does not touch it.
+put(40); go(1000); fromTheStart(); touch1.state = true; touch1.writes.length = 0; blind(3, 1000); go(900); assert.deepEqual(touch1.writes, []); touch1.state = false; lift(); go(2500);
+// A control CD and Track start 0 have nothing to wait for.
+vinyl = false; fromTheStart(); blind(3, 1000); go(200); assert.equal(touch1.state, true, 'a control CD'); vinyl = true; lift(); go(2500);
+scDvsStart1 = 0; fromTheStart(); blind(3, 1000); go(200); assert.equal(touch1.state, true, 'Track start 0');
+""")
+
+    def test_a_record_that_a_hand_lets_go_at_the_first_beat_starts_it_at_once(self):
+        """#506: the most important moment of all. The record stands under a hand for some seconds, the track at its first beat; let go, it runs on in the same moment, also when the decoder
+        has to read its place again first."""
+        self.run_node(self.SIM + r"""
+for (const [n, beat] of [[10, 0.05], [10, 0.4], [5, 0.2], [0, 0.3]]) for (const stands of [1000, 3000, 12000]) for (const unread of [0, 300]) {
+    scDvsStart1 = n; lift(); go(2500); put(n + beat - (n ? 0.5 : 0)); go((n ? 500 : 0) + 200); speed = 0; go(stands); const was = at(), what = n + ' s, stood for ' + stands + ' ms, ' + unread + ' ms unread'; assert.ok(was >= 0 && was < 1000, what);
+    speed = 1; readFrom = unread ? clock + unread : 0; go(100); assert.equal(touch1.state, true, what); assert.ok(at() - was >= 40, what + ': it runs at once, ' + (at() - was).toFixed(0) + ' ms after 100'); go(900); near(at() - was, 1000, 60, what);
+}
 """)
 
     def test_the_page_asks_often_enough_while_a_track_waits(self):
