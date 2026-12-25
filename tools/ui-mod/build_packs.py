@@ -8461,13 +8461,14 @@ SERVICES_MAIN = """
 		return out
 	}
 	function scUsbLoadingText() {
-		if (root.scUsbPrepareError) return root.scT(root.scUsbPrepareError)
+		// The newer models' card slot is a USB reader inside, so an SD card there looks like a stick to the service (discussion 554):
+		// no word for either kind.
+		if (root.scUsbPrepareError) return root.scT(String(root.scUsbPrepareError).replace(/^(USB|SD card) conversion /, "Loading "))
 		// A first import too large for the mount goes on after it, and a remount opens it (#301);
 		// Waiting keeps the existing banner visible until publication is safe.
 		if (root.scUsbPrepareState === "publishing") return root.scT("Opening rekordbox library…")
 		if (root.scUsbPrepareState === "waiting") return root.scT("Waiting for other decks to finish…")
-		const base = root.scUsbPrepareState === "importing" ? root.scT("Importing rekordbox library…") :
-			root.scUsbPrepareKind === "sd" ? root.scT("Loading SD card…") : root.scT("Loading USB…")
+		const base = root.scUsbPrepareState === "importing" ? root.scT("Importing rekordbox library…") : root.scT("Loading…")
 		if (root.scUsbPrepareTotal > 0) return base + " (" + root.scFormatCount(root.scUsbPrepareDone) + " / " + root.scFormatCount(root.scUsbPrepareTotal) + ")"
 		return base
 	}

@@ -13322,8 +13322,10 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
     def test_translations(self):
         rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         self.assertIn(["Preparing USB…", "正在准备 USB…", "正在準備 USB…", "Preparando el USB…"], rows)
-        self.assertIn(["Loading USB…", "U盘载入中…", "隨身碟載入中…", "Cargando USB…"], rows)
-        self.assertIn(["Loading SD card…", "SD 卡载入中…", "SD 卡載入中…", "Cargando tarjeta SD…"], rows)
+        # One word for a stick and a card: the newer models' card slot is a USB reader, so a card there was called "USB" (discussion 554).
+        self.assertIn(["Loading…", "正在加载…", "正在載入…", "Cargando…"], rows)
+        self.assertIn(["Loading timed out", "载入超时", "載入逾時", "La carga ha tardado demasiado"], rows)
+        self.assertIn(["Loading failed", "载入失败", "載入失敗", "Error al cargar"], rows)
         # #301: a first import waits for safe automatic publication after the mount.
         self.assertIn(["Importing rekordbox library…", "正在导入 rekordbox 曲库…", "正在匯入 rekordbox 曲庫…", "Importando la biblioteca de rekordbox…"], rows)
         self.assertIn(["Opening rekordbox library…", "正在打开 rekordbox 曲库…", "正在開啟 rekordbox 曲庫…", "Abriendo la biblioteca de rekordbox…"], rows)
@@ -13342,9 +13344,11 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                      'visible: root.scUsbPreparing || root.scUsbPrepareError !== ""', 'Style.surface03Color', 'Style.active01Color',
                      'Style.font02Color', 'root.robotoMediumFontLoader.name', '#142',
                      'text: root.scUsbLoadingText()',
-                     'root.scT("Loading USB…")', 'root.scT("Loading SD card…")',
+                     'root.scT("Loading…")',
                      'scUsbPrepareState === "waiting"', 'root.scT("Waiting for other decks to finish…")'):
             self.assertIn(text, main)
+        for text in ("Loading USB", "Loading SD card"):
+            self.assertNotIn(text, main)
         banner = main.split('objectName: "EngineX_UsbPreparingBanner"' , 1)[1].split('\n\t\t}', 1)[0]
         self.assertNotIn('focus: true', banner)
         self.assertNotIn('prompts.post(', banner)
@@ -13372,12 +13376,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def test_built_packs_both_versions(self):
         built = 0
-        expected_usb = {'en': 'Loading USB…', 'zh-Hans': 'U盘载入中…', 'zh-Hant': '隨身碟載入中…', 'es': 'Cargando USB…'}
-        expected_sd = {'en': 'Loading SD card…', 'zh-Hans': 'SD 卡载入中…', 'zh-Hant': 'SD 卡載入中…', 'es': 'Cargando tarjeta SD…'}
-        expected_usb_to = {'en': 'USB conversion timed out', 'zh-Hans': 'U盘载入超时', 'zh-Hant': '隨身碟載入逾時', 'es': 'Tiempo de espera de carga USB agotado'}
-        expected_usb_fail = {'en': 'USB conversion failed', 'zh-Hans': 'U盘载入失败', 'zh-Hant': '隨身碟載入失敗', 'es': 'Error al cargar el USB'}
-        expected_sd_to = {'en': 'SD card conversion timed out', 'zh-Hans': 'SD 卡载入超时', 'zh-Hant': 'SD 卡載入逾時', 'es': 'Tiempo de espera de carga de tarjeta SD agotado'}
-        expected_sd_fail = {'en': 'SD card conversion failed', 'zh-Hans': 'SD 卡载入失败', 'zh-Hant': 'SD 卡載入失敗', 'es': 'Error al cargar la tarjeta SD'}
+        expected_loading = {'en': 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', 'es': 'Cargando…'}
+        expected_to = {'en': 'Loading timed out', 'zh-Hans': '载入超时', 'zh-Hant': '載入逾時', 'es': 'La carga ha tardado demasiado'}
+        expected_fail = {'en': 'Loading failed', 'zh-Hans': '载入失败', 'zh-Hant': '載入失敗', 'es': 'Error al cargar'}
         for version, root in (("5.4.0", "Skins/Embedded/"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
@@ -13394,12 +13395,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                     self.check_feedback(main_text, source.read_text())
                     dictionaries = json.loads(re.search(r"readonly property var scDicts: \((.+)\)", main_text).group(1))
                     lang_dict = json.loads(dictionaries[lang])
-                    self.assertEqual(lang_dict["Loading USB…"], expected_usb[lang])
-                    self.assertEqual(lang_dict["Loading SD card…"], expected_sd[lang])
-                    self.assertEqual(lang_dict["USB conversion timed out"], expected_usb_to[lang])
-                    self.assertEqual(lang_dict["USB conversion failed"], expected_usb_fail[lang])
-                    self.assertEqual(lang_dict["SD card conversion timed out"], expected_sd_to[lang])
-                    self.assertEqual(lang_dict["SD card conversion failed"], expected_sd_fail[lang])
+                    self.assertEqual(lang_dict["Loading…"], expected_loading[lang])
+                    self.assertEqual(lang_dict["Loading timed out"], expected_to[lang])
+                    self.assertEqual(lang_dict["Loading failed"], expected_fail[lang])
                     self.assertEqual(lang_dict["Waiting for other decks to finish…"], {
                         'en': 'Waiting for other decks to finish…', 'zh-Hans': '正在等待其他碟机完成…',
                         'zh-Hant': '正在等待其他播放機完成…', 'es': 'Esperando a que terminen los otros decks…'}[lang])
@@ -13468,7 +13466,7 @@ for (const [input, expected] of [[{usbPreparing: true}, true], [{usbPreparing: f
 }
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'sd', done: 1200, total: 21352}});
 assert.equal(state.scUsbPreparing, true);
-assert.equal(state.scUsbLoadingText(), 'Loading SD card… (1,200 / 21,352)');
+assert.equal(state.scUsbLoadingText(), 'Loading… (1,200 / 21,352)');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'importing', kind: 'usb', done: 3200, total: 20000}});
 assert.equal(state.scUsbLoadingText(), 'Importing rekordbox library… (3,200 / 20,000)');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'publishing', kind: 'usb'}});
@@ -13485,11 +13483,16 @@ state.Date.now = () => 16000;
 state.scUsbPrepareExpiryTick++;
 assert.equal(state.scUsbSourceInputIsBlocked(), false, 'stale publishing state expires client-side');
 state.scApply({usbPreparing: true, usbPrepare: {state: 'loading', kind: 'usb', done: 5, total: 9}});
-assert.equal(state.scUsbLoadingText(), 'Loading USB… (5 / 9)');
+assert.equal(state.scUsbLoadingText(), 'Loading… (5 / 9)');
 state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error: 'bridge failed'}});
 assert.equal(state.scUsbPreparing, false);
 assert.equal(state.scUsbPrepareError, 'bridge failed');
 assert.equal(state.scUsbLoadingText(), 'bridge failed');
+for (const [error, shown] of [['USB conversion timed out', 'Loading timed out'], ['USB conversion failed', 'Loading failed'],
+                              ['SD card conversion timed out', 'Loading timed out'], ['SD card conversion failed', 'Loading failed']]) {
+    state.scApply({usbPreparing: false, usbPrepare: {state: 'error', kind: 'usb', error}});
+    assert.equal(state.scUsbLoadingText(), shown);
+}
 state.scApply({});
 assert.equal(state.scUsbPreparing, false);
 assert.equal(state.scUsbPrepareError, '');
