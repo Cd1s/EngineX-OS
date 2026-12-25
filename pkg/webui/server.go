@@ -754,6 +754,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 			log.Printf("stream-sync: HTTPS listener not started: %v", err)
 		}
 	}
+	if s.cdjStreams != nil {
+		s.cdjStreams.begin()
+	}
 	return s
 }
 
