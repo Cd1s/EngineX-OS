@@ -30,6 +30,7 @@
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
 #   SBX_CARTRIDGE=<mV> (JP21, RMZ2: the record on the microphone inputs comes straight from the cartridge, dvs-cartridge-check.py),
+#   SBX_HOOK_OFF="<names>" (these features of the hook are off, as the official software has them: hook_features.h),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
 #   SBX_BESIDE=1 (JP21, RMZ2, any SBX_ASK script: the unit's other turntable plays its own record all the while, dvs_ask.py),
 #   SBX_STEMS=1 (the 32-bit models: Engine can make Stems, of four known tones) or SBX_DRIVE=1 (it has a drive to record to): dvs-stems-check.py,
@@ -598,6 +599,9 @@ cp "$W/hook.so" "$R/tmp/libengine-ui-hook.so"
 cp "$W/dvs-sandbox-fixture.so" "$R/tmp/dvs-sandbox-fixture.so"
 cp "$W/suite" "$R/tmp/dvs-suite"; ln -sf dvs-suite "$R/tmp/stream-sync"
 cp "$W/enginex-dvsd" "$R/tmp/enginex-dvsd"
+if [ -n "${SBX_HOOK_OFF:-}" ]; then # features of the hook that are off (hook_features.h)
+    mkdir -p "$R/data/enginex"; printf '%s\n' $SBX_HOOK_OFF > "$R/data/enginex/hook-disable.conf"
+fi
 EXTRA=()
 if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four known tones, as in stem-fx-sandbox.sh
     cp "$W/stem-fx-parts" "$R/tmp/"
