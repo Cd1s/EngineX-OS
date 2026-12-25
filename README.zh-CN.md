@@ -304,9 +304,9 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 | 机型 | DVS 唱机 | 碟轨 | 联机视图 | EQ 旋钮控制 Stems | Stems 效果 | Color FX | PX Beat FX | 输出 EQ | 麦克风效果 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **PRIME 4<br>PRIME 4+** | **2** | 4 | LINE 通道 | ● | ● | ● | ● | ● | – |
-| **PRIME 4 G2** | **2** | 4 | LINE 通道 | ● | 官方功能 | ● | – | ● | – |
+| **PRIME 4 G2** | **2** | 4 | LINE 通道 | ● | 官方功能 | ● | – | 官方功能 | 官方功能 |
 | **SC LIVE 4** | **1** | 4 | LINE 通道 | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | 2 | – | ● | 官方功能 | ● | – | ● | – |
+| **SYSTEM ONE** | **1** | 2 | – | ● | 官方功能 | ● | – | 官方功能 | 官方功能 |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
 | **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |

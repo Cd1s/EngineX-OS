@@ -13049,6 +13049,7 @@ MIC_FX_ENTRIES = """
 STAGELINQ_TIMEOUT_ENTRY = """
 		EntryBase.ListEntry {
 			text: "StageLinQ Timeout"
+			// Hardware reason: the place in Engine is measured in the newer 32-bit one, and these two have no network socket.
 			visible: ["JP20", "JP21"].indexOf(root.scBoard) >= 0 && !root.scOff("stagelinq-timeout")
 			readonly property var ids: [5, 10, 15, 20, 30]
 			values: ["5 s", "10 s", "15 s", "20 s", "30 s"]

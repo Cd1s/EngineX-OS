@@ -533,9 +533,9 @@ window.ENGINEX_INTRO = {
     ],
     "rows": [
       { "m": ["PRIME 4", "PRIME 4+"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
-      { "m": ["PRIME 4 G2"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["PRIME 4 G2"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
       { "m": ["SC LIVE 4"], "c": { "dvs": 1, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
-      { "m": ["SYSTEM ONE"], "c": { "dvs": 1, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["SYSTEM ONE"], "c": { "dvs": 1, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
       { "m": ["SC LIVE 2"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
       { "m": ["PRIME 2", "PRIME GO", "PRIME GO+"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
       { "m": ["Mixstream Pro", "Mixstream Pro+", "Mixstream Pro Go"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": false, "outeq": true, "micfx": false } },
