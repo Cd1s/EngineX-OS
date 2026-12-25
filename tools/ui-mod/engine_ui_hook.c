@@ -8994,16 +8994,17 @@ static float mic_echo_official(const char *echo) {
     return beats > 0.0f && beats <= 4.0f ? beats : 1.0f;
 }
 static void mic_echo_block(void *self) {
-    static struct sc_meb state; // Engine makes one such echo
+    static int ever; // since Engine started; the audio thread's own. Until then not even a number is read
     const uint32_t beats_bits = __atomic_load_n(&meb_beats_bits, __ATOMIC_ACQUIRE);
-    if (!beats_bits && !state.on) return;
+    if (!beats_bits && !ever) return;
+    ever = 1;
     char *const *parts = (char *const *)((char *)self + MEB_PARTS), *echo = parts[0] != parts[1] ? *(char **)parts[0] : NULL;
     if (!echo || *(const uintptr_t *)echo != mic_echo_inner_class) return;
     float beats, bpm;
     const uint32_t bpm_bits = __atomic_load_n(&meb_bpm_bits, __ATOMIC_ACQUIRE);
     memcpy(&beats, &beats_bits, sizeof beats);
     memcpy(&bpm, &bpm_bits, sizeof bpm);
-    sc_meb_block(&state, (struct sc_meb_delay *)(echo + MEB_DELAY), beats, bpm, mic_echo_official(echo));
+    sc_meb_block((struct sc_meb_delay *)(echo + MEB_DELAY), beats, bpm, mic_echo_official(echo));
 }
 static void hook_mic_echo_on(void *self, void *in, void *out, size_t frames) {
     mic_echo_block(self);

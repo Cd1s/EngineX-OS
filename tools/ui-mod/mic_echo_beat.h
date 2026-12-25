@@ -29,16 +29,14 @@ _Static_assert(offsetof(struct sc_meb_delay, rate) == 8 && offsetof(struct sc_me
                offsetof(struct sc_meb_delay, bpm) == 160 && offsetof(struct sc_meb_delay, beats) == 164, "Engine's delay line");
 #endif
 
-struct sc_meb { int on; }; /* the audio thread's own: this echo runs on numbers of ours */
-
-/* Before Engine makes a block: beats is the chosen part of a beat, 0 for the official speeds; official the part of a beat the official speed stands for. */
-static inline void sc_meb_block(struct sc_meb *s, struct sc_meb_delay *d, float beats, float bpm, float official) {
+/* Before Engine makes a block: beats is the chosen part of a beat, 0 for the official speeds; official the part of a beat the official speed stands for.
+ * The echo itself tells whether it still has numbers of ours: Engine never changes its tempo, and its part of a beat is always the official one. */
+static inline void sc_meb_block(struct sc_meb_delay *d, float beats, float bpm, float official) {
     if (!(beats > 0.0f && bpm > 0.0f)) {
-        if (!s->on) return;
-        s->on = 0; /* back to what Engine has without us */
-        beats = official;
+        if (d->bpm == SC_MEB_OWN_BPM && d->beats == official) return;
+        beats = official; /* back to what Engine has without us */
         bpm = SC_MEB_OWN_BPM;
-    } else s->on = 1;
+    }
     float ms = beats * 60000.0f / bpm;
     /* rate * seconds + 1/2 in one rounding, as Engine's own fused multiply-add gives it */
     int32_t want = (int32_t)(float)((double)d->rate * (double)(ms * 0.001f) + 0.5);

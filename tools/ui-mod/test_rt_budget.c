@@ -190,10 +190,9 @@ static unsigned mic_echo_blocks(void)
     const uint64_t budget = (uint64_t)225 * 1000000u / 96000u;
     uint64_t least = UINT64_MAX;
     for (unsigned pass = 0; pass < 64u; ++pass) {
-        struct sc_meb state = {0};
         uint64_t start = now_ns();
         for (unsigned block = 0; block < BLOCKS; ++block) {
-            sc_meb_block(&state, &delay, parts[block % 5u], 90.0f + (float)(block % 84u), 2.0f);
+            sc_meb_block(&delay, parts[block % 5u], 90.0f + (float)(block % 84u), 2.0f);
             observed = (float)delay.want;
         }
         uint64_t elapsed = (now_ns() - start) / BLOCKS;

@@ -40,28 +40,27 @@ static float tempo(void) { float v; memcpy(&v, &meb_bpm_bits, sizeof v); return 
 static void test_numbers(void) {
     struct sc_meb_ring ring = {192100};
     struct sc_meb_delay d = {.ring = &ring, .rate = 44100, .want = 22050, .ms = 500, .bpm = 120, .beats = 1}, was = d;
-    struct sc_meb s = {0};
-    sc_meb_block(&s, &d, 0, 128, 2); /* an official speed, never anything else: nothing is written */
-    assert(!memcmp(&d, &was, sizeof d) && !s.on);
+    sc_meb_block(&d, 0, 128, 1); /* an official speed, never anything else: nothing is written */
+    assert(!memcmp(&d, &was, sizeof d));
     static const float parts[] = {0.25f, 0.5f, 0.75f, 1}, tempos[] = {30, 60, 90, 128, 133.37f, 174, 300}, rates[] = {44100, 48000, 96000};
     for (unsigned p = 0; p < 4; p++) for (unsigned t = 0; t < 7; t++) for (unsigned r = 0; r < 3; r++) {
         d.rate = rates[r];
-        sc_meb_block(&s, &d, parts[p], tempos[t], 2);
+        sc_meb_block(&d, parts[p], tempos[t], 2);
         const double seconds = parts[p] * 60.0 / tempos[t];
-        assert(s.on && fabs(d.want - seconds * rates[r]) <= 1 && fabs(d.ms - seconds * 1000) < 0.01 && d.bpm == tempos[t] && d.beats == parts[p] && (uint64_t)d.want < ring.room);
+        assert(fabs(d.want - seconds * rates[r]) <= 1 && fabs(d.ms - seconds * 1000) < 0.01 && d.bpm == tempos[t] && d.beats == parts[p] && (uint64_t)d.want < ring.room);
     }
     ring.room = 30000; /* a memory that is too short for the time: half of it */
     d.rate = 44100;
-    sc_meb_block(&s, &d, 1, 60, 2);
+    sc_meb_block(&d, 1, 60, 2);
     assert(d.want == 22050 && d.beats == 0.5f && d.ms == 500);
     ring.room = 192100;
     d.want = 7, d.ms = 1; /* Engine begins anew: the next block has the beat again */
-    sc_meb_block(&s, &d, 0.5f, 125, 2);
+    sc_meb_block(&d, 0.5f, 125, 2);
     assert(d.want == 10584 && fabsf(d.ms - 240) < 0.001f);
-    sc_meb_block(&s, &d, 0, 125, 2); /* taken back: the official speed that is chosen, at the tempo it always had */
-    assert(!s.on && d.want == 44100 && d.ms == 1000 && d.bpm == 120 && d.beats == 2);
+    sc_meb_block(&d, 0, 125, 2); /* taken back: the official speed that is chosen, at the tempo it always had */
+    assert(d.want == 44100 && d.ms == 1000 && d.bpm == 120 && d.beats == 2);
     d.want = 5;
-    sc_meb_block(&s, &d, 0, 125, 2); /* and from then on nothing is written again */
+    sc_meb_block(&d, 0, 125, 2); /* and from then on nothing is written again */
     assert(d.want == 5);
     puts("mic echo: the numbers: PASS");
 }
@@ -253,6 +252,13 @@ static void test_engine(const char *path) {
         speed(echo, (t + c) % 3);
         on_the_beat(echo, choices[c].beats * 60 / tempos[t], what);
     }
+
+    /* Two echoes: each is set back by itself when the beat is taken back. */
+    char *two[2] = {make_echo(&(struct ring){{0}}, RATE), make_echo(&(struct ring){{0}}, RATE)};
+    settings("mic_echo_beats=0.5\n");
+    for (int i = 0; i < 2; i++) speed(two[i], SLOW), play(two[i], heard, BLOCK * 2, NULL, 0), assert(delay_of(two[i])->bpm == 174 && delay_of(two[i])->beats == 0.5f);
+    settings("lang=en\n");
+    for (int i = 0; i < 2; i++) play(two[i], heard, BLOCK * 2, NULL, 0), assert(delay_of(two[i])->bpm == 120 && delay_of(two[i])->beats == 2 && delay_of(two[i])->want == 2 * 22050);
 
     /* The sound card is opened again in the middle: on the beat again from the next block on. */
     settings("mic_echo_beats=0.5\n");
