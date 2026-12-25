@@ -13,7 +13,7 @@ SCRIPT = Path(__file__).resolve().with_name('run-home-worker.sh')
 
 # One program for the computer's Pythons and those of the venv: what pip can install is told by the version it plays.
 PYTHON = '''#!%s
-import json, os, sys
+import json, os, sys, time
 version = os.path.basename(os.path.realpath(sys.argv[0]))[6:]
 state, args = os.environ['STATE'], sys.argv[1:]
 here = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
@@ -27,11 +27,14 @@ if args[:2] == ['-m', 'venv']:
     os.makedirs(os.path.join(args[2], 'bin'))
     os.symlink(os.path.realpath(sys.argv[0]), os.path.join(args[2], 'bin', 'python3'))
     note('venv ' + os.path.basename(args[2]))
+    with open(os.path.join(args[2], 'has'), 'w') as f:
+        f.write('pip ')
 elif args[:3] == ['-m', 'pip', 'index']:
     sys.exit(os.environ.get('OFFLINE') == '1')
 elif args[:3] == ['-m', 'pip', 'install']:
     want = [a for a in args[3:] if a[0] != '-' and a != 'sphn,lameenc']
     note('pip ' + ' '.join(args[4:]))
+    time.sleep(float(os.environ.get('SLOW', 0)))
     if os.environ.get('OFFLINE') == '1' and set(want) - {'numpy', 'scipy', 'av'}:
         sys.exit('no network')
     ready = json.loads(os.environ['READY'])[version]  # packages that are not ready-made for this version
@@ -55,7 +58,7 @@ elif args[0].endswith('drive_stems.py'):
 
 @unittest.skipUnless(os.name == 'posix', 'POSIX launcher')
 class LauncherPython(unittest.TestCase):
-    def launch(self, ready, offline=False, start='3.15', keep=False):
+    def launch(self, ready, offline=False, start='3.15', keep=False, windows=1, slow=0):
         if not keep:
             t = tempfile.TemporaryDirectory()
             self.addCleanup(t.cleanup)
@@ -66,15 +69,19 @@ class LauncherPython(unittest.TestCase):
                 (self.home / 'bin' / ('python' + v)).chmod(0o755)
             (self.home / 'bin' / 'python3').symlink_to('python' + start)
             # Only the programs the starter needs: this machine's own Pythons would be tried as well, and would install the real model.
-            for tool in ('sh', 'cat', 'cut', 'dirname', 'mkdir', 'mv', 'rm', 'sed', 'tr', 'uname'):
+            for tool in ('sh', 'cat', 'cut', 'dirname', 'mkdir', 'mv', 'ps', 'rm', 'sed', 'sleep', 'tr', 'uname'):
                 (self.home / 'bin' / tool).symlink_to(shutil.which(tool, path='/bin:/usr/bin'))
         state = self.home / 'state'
         state.write_text('')
         env = dict(PATH=str(self.home / 'bin'), HOME=str(self.home), ENGINEX_STEMS_HOME=str(self.home / 'home'), ENGINEX_STEMS_ENGINE='torch', SSL_CERT_FILE='/x',
-                   STATE=str(state), READY=json.dumps(ready), OFFLINE='1' if offline else '0')
+                   STATE=str(state), READY=json.dumps(ready), OFFLINE='1' if offline else '0', SLOW=str(slow))
         (self.home / 'home').mkdir(exist_ok=True)
-        r = subprocess.run(['/bin/sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        return r, state.read_text().splitlines()
+        started = [subprocess.Popen(['/bin/sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True) for _ in range(windows)]
+        ended = [subprocess.CompletedProcess(p.args, None, *p.communicate(timeout=60)) for p in started]
+        for p, r in zip(started, ended):
+            r.returncode = p.returncode
+        return ended[0] if windows == 1 else ended, state.read_text().splitlines()
 
     def test_a_python_that_everything_is_ready_made_for(self):
         r, did = self.launch({'3.14': []}, start='3.14')
@@ -95,14 +102,55 @@ class LauncherPython(unittest.TestCase):
         self.assertIn('trying Python 3.13', r.stderr)
         self.assertIn('3.13 venv venv.new', did)
         self.assertEqual(did[-2:], ['3.13 model venv', '3.13 program venv'])
-        self.assertFalse((self.home / 'home' / 'venv.new').exists())
+        self.assertEqual(os.listdir(self.home / 'home'), ['venv'], 'neither the old one nor the turn stays behind')
+
+    def test_the_newest_python_has_not_even_the_basics(self):
+        # The start ended there, before any other Python was tried.
+        r, did = self.launch({'3.16': ['scipy'], '3.14': ['scipy'], '3.13': []}, start='3.16')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([x for x in did if ' venv ' in x], ['3.16 venv venv', '3.14 venv venv.new', '3.13 venv venv.new'])
+        self.assertEqual(did[-3:], ['3.13 pip demucs --only-binary sphn,lameenc', '3.13 model venv', '3.13 program venv'])
+        self.assertEqual(os.listdir(self.home / 'home'), ['venv'])
+
+    def test_two_windows_at_once_install_once(self):
+        both, did = self.launch({'3.14': []}, start='3.14', windows=2, slow=0.7)
+        for r in both:
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted('another window' in r.stderr for r in both), [False, True])
+        self.assertEqual([x for x in did if ' venv ' in x or ' pip ' in x],
+                         ['3.14 venv venv', '3.14 pip numpy scipy', '3.14 pip av', '3.14 pip demucs --only-binary sphn,lameenc'])
+        self.assertEqual(did.count('3.14 program venv'), 2)
+
+    def test_the_turn_of_a_window_that_was_closed_is_nobodys(self):
+        self.launch({'3.14': []}, start='3.14')
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        for owner in (str(gone.pid), str(os.getpid())):     # nobody, and a program that has the number now
+            (self.home / 'home/installing').mkdir()
+            (self.home / 'home/installing/pid').write_text(owner + '\n')
+            r, did = self.launch({'3.14': []}, keep=True)
+            self.assertEqual((r.returncode, did, r.stderr.count('another window')), (0, ['3.14 model venv', '3.14 program venv'], 0), r.stderr)
+            self.assertEqual(os.listdir(self.home / 'home'), ['venv'])
+
+    def test_a_folder_whose_python_does_not_work_any_more_is_made_again(self):
+        # Half-made by a start that was closed; or its Python was updated away: every start failed until somebody deleted the folder by hand.
+        for harm in ('half', 'gone'):
+            self.launch({'3.14': []}, start='3.14')
+            if harm == 'half':
+                (self.home / 'home/venv/has').unlink()
+            else:
+                (self.home / 'home/venv/bin/python3').unlink()
+                (self.home / 'home/venv/bin/python3').symlink_to('/nowhere/python3.12')
+            r, did = self.launch({'3.14': []}, keep=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((did[0], did[-1]), ('3.14 venv venv', '3.14 program venv'))
 
     def test_none_that_can_is_said_in_plain_words_and_what_was_there_stays(self):
         r, did = self.launch({'3.16': ['torch'], '3.12': ['torch']}, start='3.16')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('install Python 3.13', r.stderr)
         self.assertFalse([x for x in did if ' program' in x])
-        self.assertEqual(sorted(os.listdir(self.home / 'home')), ['venv'])
+        self.assertEqual(sorted(os.listdir(self.home / 'home')), ['installing', 'venv'])     # its owner is gone: the next start takes the turn
         self.assertTrue(os.path.realpath(self.home / 'home/venv/bin/python3').endswith('python3.16'))
 
     def test_no_network_is_not_the_pythons_fault(self):

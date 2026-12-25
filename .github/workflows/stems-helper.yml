@@ -20,6 +20,11 @@ concurrency:
 jobs:
   windows:
     if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        newest: ['can', 'cannot'] # cannot: a day on which the newest Python has no scipy yet and the one before no PyTorch
+    name: windows, the newest Python ${{ matrix.newest }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -36,12 +41,23 @@ jobs:
           diskpart /s "$env:RUNNER_TEMP\stick.txt"
           $PSVersionTable.PSVersion
           py.exe -0p
+          $v = @([regex]::Matches((py.exe -0p) -join ' ', '-V:(3\.\d+)') | ForEach-Object { $_.Groups[1].Value })
+          $want = $v[0]
+          if ('${{ matrix.newest }}' -eq 'cannot') {
+            "scipy==0.0.1; python_version == '$($v[0])'", "torch==0.0.1; python_version == '$($v[1])'" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\not-yet.txt"
+            "PIP_CONSTRAINT=$env:RUNNER_TEMP\not-yet.txt" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            $want = $v[2]
+          }
+          "WANT=$want" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Three songs on it
         shell: cmd
         run: python -m pip install -q numpy pywinpty && python tools\stems\real_run.py stick S:\
-      - name: What there is to do (Windows PowerShell 5.1; installs what is needed)
+      - name: What there is to do, asked by two windows at once (Windows PowerShell 5.1; installs what is needed)
         shell: cmd
-        run: tools\stems\run-home-worker.bat -Drive S:\ -List
+        run: python tools\stems\real_run.py twice cmd.exe /c tools\stems\run-home-worker.bat -Drive S:\ -List
+      - name: The Python it works with, and nothing left lying about
+        shell: cmd
+        run: dir %USERPROFILE%\.enginex-stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -c "import os, sys; assert '%%d.%%d' %% sys.version_info[:2] == '%WANT%', sys.version; print(os.listdir(os.path.expanduser('~/.enginex-stems'))); assert [n for n in os.listdir(os.path.expanduser('~/.enginex-stems')) if n.startswith('venv')] == ['venv']"
       - name: Make their Stems
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive S:\
@@ -85,8 +101,10 @@ jobs:
           fi
           python3 --version; python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q numpy pexpect
           "$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py stick "$stick"
-      - name: What there is to do (installs what is needed)
-        run: sh tools/stems/run-home-worker.command --drive "$STICK" --list
+      - name: What there is to do, asked by two windows at once (installs what is needed)
+        run: |
+          python3 tools/stems/real_run.py twice sh tools/stems/run-home-worker.command --drive "$STICK" --list
+          ls ~/.enginex-stems; test ! -e ~/.enginex-stems/installing
       - name: Make their Stems
         run: sh tools/stems/run-home-worker.command --drive "$STICK"
       - name: The files

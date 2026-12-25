@@ -123,7 +123,24 @@ if [ -z "$drive" ] && [ ! -x "$bin" ]; then
   echo "EngineX OS: enginex-stemsd not found: put the release binary next to this script or build it with 'go build ./cmd/enginex-stemsd'" >&2
   exit 1
 fi
-[ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
+# Two windows at once (somebody clicked twice): the second one waits until the first has everything ready. One that was closed in the middle
+# left its folder behind, and its number is nobody's now, or another program's.
+turn=$home_dir/installing
+mkdir -p "$home_dir"
+until mkdir "$turn" 2>/dev/null; do
+  owner=$(cat "$turn/pid" 2>/dev/null) || owner=
+  case "$owner:$(ps -ww -p "${owner:-0}" -o command= 2>/dev/null)" in
+    :*) [ "${no_owner:=0}" -lt 5 ] || { rm -rf "$turn"; continue; }; no_owner=$((no_owner + 1)) ;;
+    *run-home-worker*) ;;
+    *) rm -rf "$turn"; continue ;;
+  esac
+  [ -n "${waits:-}" ] || echo "EngineX OS: another window is getting everything ready; this one waits for it" >&2
+  waits=1
+  sleep 1
+done
+echo $$ > "$turn/pid"
+# The helper's own Python: made again when it was left half-made, or when the Python it belongs to is gone from this computer.
+"$venv/bin/python3" -c 'import pip' 2>/dev/null || { rm -rf "$venv"; python3 -m venv "$venv"; }
 py=$venv/bin/python3
 # #507: python.org's Python for macOS knows no certificate authority until its "Install Certificates.command" was run once, and until then
 # every download of a model fails (CERTIFICATE_VERIFY_FAILED). pip always brings a list of them; a list that Python or the user has is kept.
@@ -151,7 +168,45 @@ add_basics() {
   # #197: PyAV lets this computer also encode the stems for the deck; without it the deck encodes them as before.
   "$py" -c 'import av' 2>/dev/null || "$py" -m pip install -q av || echo "EngineX OS: PyAV unavailable; the deck encodes the stems itself" >&2
 }
-add_basics
+first_start() {
+  [ -n "${told:-}" ] || echo "EngineX OS: this is the first start: the Stems model and what it needs are fetched now. That can take several minutes." >&2
+  told=1
+}
+# Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
+# ready-made for some versions of Python only: with a newer one (3.15 at the end of 2026) pip tried to build them, and the helper could
+# not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
+install_torch() {
+  ! "$py" -c 'import demucs, torch, julius' 2>/dev/null || return 0
+  first_start
+  "$py" -m pip install -q demucs --only-binary sphn,lameenc 2>/dev/null || {
+    "$py" -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm &&
+      "$py" -m pip install -q demucs --no-deps
+  }
+}
+# The newest Python is not always one that the model's packages exist for (and PyTorch for an Intel Mac ends with 3.12): another one that
+# is installed here may do. What is there stays until the other one is ready.
+other_python() { # $1: what has to be in it besides the basics
+  "$py" -m pip index versions demucs >/dev/null 2>&1 || { echo "EngineX OS: what the helper needs has to be fetched once, and this computer cannot reach pypi.org now" >&2; return 1; }
+  first=$py tried=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
+  for v in 3.14 3.13 3.12 3.11 3.10; do
+    [ "$v" != "$tried" ] && "python$v" -c pass 2>/dev/null || continue
+    echo "EngineX OS: what the helper needs could not be installed with Python $tried; trying Python $v" >&2
+    rm -rf "$venv.new"
+    py=$venv.new/bin/python3
+    if "python$v" -m venv "$venv.new" && add_basics && ${1:-:}; then
+      rm -rf "$venv.old"
+      mv "$venv" "$venv.old" && { mv "$venv.new" "$venv" || { mv "$venv.old" "$venv"; return 1; }; }
+      rm -rf "$venv.old"
+      py=$venv/bin/python3
+      return
+    fi
+  done
+  rm -rf "$venv.new"
+  py=$first
+  echo "EngineX OS: what the helper needs could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 (on an Intel Mac 3.12) from https://www.python.org beside the Python you have, and start this again." >&2
+  return 1
+}
+add_basics || other_python || exit 1
 if [ "$backend" = engine ]; then
   if [ -n "$engine_stems_pkg" ]; then
     echo "EngineX OS: extracting official Engine Stems processor into $home_dir/official ..." >&2
@@ -194,47 +249,12 @@ is_apple_silicon=0
 if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
   is_apple_silicon=1
 fi
-first_start() {
-  [ -n "${told:-}" ] || echo "EngineX OS: this is the first start: the Stems model and what it needs are fetched now. That can take several minutes." >&2
-  told=1
-}
 prepare_mlx() {
   "$py" -c 'import demucs_mlx, mlx' 2>/dev/null || { first_start; "$py" -m pip install -q demucs-mlx; } || return 1
   "$py" -c 'from demucs_mlx.api import Separator; Separator(model="htdemucs")'
 }
-# Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
-# ready-made for some versions of Python only: with a newer one (3.15 at the end of 2026) pip tried to build them, and the helper could
-# not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
-install_torch() {
-  ! "$py" -c 'import demucs, torch, julius' 2>/dev/null || return 0
-  first_start
-  "$py" -m pip install -q demucs --only-binary sphn,lameenc 2>/dev/null || {
-    "$py" -m pip install -q torch einops huggingface-hub julius pyyaml safetensors tqdm &&
-      "$py" -m pip install -q demucs --no-deps
-  }
-}
-# The newest Python is not always one that the model's packages exist for (and PyTorch for an Intel Mac ends with 3.12): another one that
-# is installed here may do. What is there stays until the other one is ready.
-other_python() {
-  "$py" -m pip index versions demucs >/dev/null 2>&1 || { echo "EngineX OS: the model has to be fetched once, and this computer cannot reach pypi.org now" >&2; return 1; }
-  first=$py tried=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
-  for v in 3.14 3.13 3.12 3.11 3.10; do
-    [ "$v" != "$tried" ] && "python$v" -c pass 2>/dev/null || continue
-    echo "EngineX OS: the model could not be installed with Python $tried; trying Python $v" >&2
-    rm -rf "$venv.new"
-    py=$venv.new/bin/python3
-    if "python$v" -m venv "$venv.new" && add_basics && install_torch; then
-      rm -rf "$venv" && mv "$venv.new" "$venv" && py=$venv/bin/python3
-      return
-    fi
-  done
-  rm -rf "$venv.new"
-  py=$first
-  echo "EngineX OS: the model could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 (on an Intel Mac 3.12) from https://www.python.org beside the Python you have, and start this again." >&2
-  return 1
-}
 prepare_torch() {
-  install_torch || other_python || return 1
+  install_torch || other_python install_torch || return 1
   "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
 }
 # #507: High Stems quality is htdemucs_ft. Its weights (about 320 MB, 670 MB for demucs-mlx) come from the Demucs project's own download, as
@@ -357,6 +377,7 @@ if [ "$high_quality" = 1 ] && [ -n "$prepared" ]; then
     [ "$prepared" != mlx ] || echo "EngineX OS: to fetch the ready-made model on its own (about 670 MB), run: \"$py\" -m demucs_mlx.hub download htdemucs_ft --output-dir \"${DEMUCS_MLX_CACHE_DIR:-$HOME/.cache/demucs-mlx}\" and start this script again" >&2
   fi
 fi
+rm -rf "$turn" # everything is ready: the next window's turn
 if [ -n "$drive" ]; then # #576: this computer alone, for the drive; the decks are not asked
   set -- "$py" "$here/drive_stems.py" --drive "$drive"
   [ -z "$drive_better" ] || set -- "$@" --better

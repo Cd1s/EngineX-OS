@@ -4,11 +4,13 @@ what is needed, the real model, and the finished files. No test of the suites: i
   real_run.py stick DRIVE           a library with three songs of 15 seconds
   real_run.py check DRIVE SONGS     so many of them have Stems, and all parts together are the song
   real_run.py ask DRIVE COMMAND...  takes one away again, starts COMMAND at a keyboard and presses Enter at its question
+  real_run.py twice COMMAND...      two windows at once: one installs, the other one waits for it
 """
 import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -123,5 +125,20 @@ def ask(root, *command):
     print('ASK OK')
 
 
+def twice(*command):
+    with tempfile.TemporaryDirectory() as d:
+        logs = [open(os.path.join(d, str(i)), 'w+b') for i in range(2)]
+        for p in [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT) for f in logs]:
+            assert p.wait(1800) == 0, p.returncode
+        said = []
+        for f in logs:
+            f.seek(0)
+            said.append(f.read().decode('utf-8', 'replace'))
+            f.close()
+            print('--- one window:\n' + said[-1][-4000:])
+    assert sorted('another window' in t for t in said) == [False, True] and all('without Stems' in t for t in said)
+    print('TWICE OK')
+
+
 if __name__ == '__main__':
-    {'stick': stick, 'check': check, 'ask': ask}[sys.argv[1]](*sys.argv[2:])
+    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice}[sys.argv[1]](*sys.argv[2:])

@@ -84,6 +84,16 @@ if (-not $Drive) {
     $bin = (Resolve-Path $bin).Path
 }
 
+# Two windows at once (somebody clicked twice): the second one waits until the first has everything ready. Windows hands the turn on by itself
+# when a window is closed in the middle.
+$turn = New-Object System.Threading.Mutex($false, 'Local\EngineXStemsHelper')
+trap { try { $turn.ReleaseMutex() } catch {}; break }
+$waits = $false
+while ($true) {
+    try { if ($turn.WaitOne(500)) { break } } catch { break }
+    if (-not $waits) { Write-Host 'EngineX OS: another window is getting everything ready; this one waits for it'; $waits = $true }
+}
+
 function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { throw "failed: $args" } }
 
 function Add-Basics {
@@ -98,6 +108,13 @@ function Add-Basics {
     & $py -c 'import av' 2>$null
     if ($LASTEXITCODE) { & $py -m pip install -q av; if ($LASTEXITCODE) { Write-Warning 'EngineX OS: PyAV unavailable; the deck encodes the stems itself' } }
 }
+# The CUDA builds this PC's NVIDIA card runs on: an RTX 50 series (Blackwell) needs CUDA 12.8.
+function Get-TorchIndexes {
+    if (-not $hasNvidia) { return }
+    $caps = (& $smi --query-gpu=compute_cap --format=csv,noheader 2>$null) -join ' '
+    # One token: Windows PowerShell drops an empty argument to a program.
+    (& $py $worker "--torch-index=$caps") -split ' ' | Where-Object { $_ }
+}
 # Demucs also asks for two packages that read and write sound files. This helper has PyAV for that and never loads them, and they are
 # ready-made for some versions of Python only: with a newer one (3.15 at the end of 2026) pip tried to build them, and the helper could
 # not be installed at all. So: Demucs as it is where both are ready-made, else Demucs without the two.
@@ -106,7 +123,7 @@ function Add-Demucs {
     if (-not $LASTEXITCODE) { return $true }
     Write-Host 'EngineX OS: this is the first start: the Stems model and what it needs are fetched now. That can take several minutes.'
     # pip's default Windows torch is CPU-only; an NVIDIA card wants the CUDA build.
-    foreach ($index in $torchIndexes) {
+    foreach ($index in @(Get-TorchIndexes)) {
         & $py -m pip install -q torch torchaudio --index-url "https://download.pytorch.org/whl/$index" 2>$null | Out-Host
         if (-not $LASTEXITCODE) { break }
     }
@@ -118,49 +135,59 @@ function Add-Demucs {
     return (-not $LASTEXITCODE)
 }
 
-if (-not (Test-Path $py)) {
-    if (Get-Command py.exe -ErrorAction SilentlyContinue) { Invoke-Checked py.exe -3 -m venv $venv }
-    else { Invoke-Checked python.exe -m venv $venv }
+function Move-Folder($from, $to) { # a virus scanner may still read a file that was just written, and Windows refuses for that moment
+    foreach ($n in 1..20) {
+        try { Move-Item $from $to -ErrorAction Stop; return } catch { $why = $_; Start-Sleep -Milliseconds 500 }
+    }
+    throw $why
 }
-Add-Basics
+# The newest Python is not always one that the packages exist for: another one that is installed here may do. What is there stays until the
+# other one is ready.
+function Use-OtherPython([bool]$model) {
+    if (-not (Get-Command py.exe -ErrorAction SilentlyContinue)) { return $false }
+    & $py -m pip index versions demucs 2>$null | Out-Null
+    if ($LASTEXITCODE) { throw 'What the helper needs has to be fetched once, and this PC cannot reach pypi.org now' }
+    $tried = (& $py -c "import sys; print('%d.%d' % sys.version_info[:2])")
+    $have = (& py.exe -0p 2>$null) -join ' '
+    foreach ($v in '3.14', '3.13', '3.12', '3.11', '3.10') {
+        if ($v -eq $tried -or $have -notmatch [regex]::Escape($v)) { continue }
+        Write-Host "EngineX OS: what the helper needs could not be installed with Python $tried; trying Python $v"
+        if (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
+        & py.exe "-$v" -m venv "$venv.new" | Out-Host
+        $py = Join-Path "$venv.new" 'Scripts\python.exe' # for what is called from here
+        try {
+            Add-Basics | Out-Host
+            if ($model -and -not (Add-Demucs)) { continue }
+        } catch { Write-Host $_; continue }
+        if (Test-Path "$venv.old") { Remove-Item -Recurse -Force "$venv.old" }
+        Move-Folder $venv "$venv.old"
+        try { Move-Folder "$venv.new" $venv } catch { Move-Folder "$venv.old" $venv; throw }
+        Remove-Item -Recurse -Force "$venv.old"
+        return $true
+    }
+    if (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
+    return $false
+}
+
 $worker = Join-Path $here 'worker.py'
 $smi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
 if (-not $smi -and (Test-Path (Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'))) { $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe' }
 $hasNvidia = [bool]$smi
-# The CUDA builds this GPU runs on: an RTX 50 series (Blackwell) needs CUDA 12.8.
-$torchIndexes = @()
-if ($hasNvidia) {
-    $caps = (& $smi --query-gpu=compute_cap --format=csv,noheader 2>$null) -join ' '
-    # One token: Windows PowerShell drops an empty argument to a program.
-    $torchIndexes = @((& $py $worker "--torch-index=$caps") -split ' ' | Where-Object { $_ })
+# The helper's own Python: made again when it was left half-made, or when the Python it belongs to is gone from this PC.
+$works = $false
+if (Test-Path $py) { & $py -c 'import pip' 2>$null; $works = -not $LASTEXITCODE }
+if (-not $works) {
+    if (Test-Path $venv) { Remove-Item -Recurse -Force $venv }
+    if (Get-Command py.exe -ErrorAction SilentlyContinue) { Invoke-Checked py.exe -3 -m venv $venv }
+    else { Invoke-Checked python.exe -m venv $venv }
 }
-if ($Backend -in 'auto', 'demucs', 'htdemucs') {
-    $ready = Add-Demucs
-    if (-not $ready -and (Get-Command py.exe -ErrorAction SilentlyContinue)) {
-        # The newest Python is not always one that the model's packages exist for: another one that is installed here may do. What is there
-        # stays until the other one is ready.
-        & $py -m pip index versions demucs 2>$null | Out-Null
-        if ($LASTEXITCODE) { throw 'The model has to be fetched once, and this PC cannot reach pypi.org now' }
-        $tried = (& $py -c "import sys; print('%d.%d' % sys.version_info[:2])")
-        $have = (& py.exe -0p 2>$null) -join ' '
-        $first = $py
-        foreach ($v in '3.14', '3.13', '3.12', '3.11', '3.10') {
-            if ($ready -or $v -eq $tried -or $have -notmatch [regex]::Escape($v)) { continue }
-            Write-Host "EngineX OS: the model could not be installed with Python $tried; trying Python $v"
-            if (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
-            & py.exe "-$v" -m venv "$venv.new"
-            $py = Join-Path "$venv.new" 'Scripts\python.exe'
-            try { Add-Basics; $ready = Add-Demucs } catch { Write-Host $_ }
-        }
-        if ($ready) {
-            Remove-Item -Recurse -Force $venv
-            Move-Item "$venv.new" $venv
-        } elseif (Test-Path "$venv.new") { Remove-Item -Recurse -Force "$venv.new" }
-        $py = $first
-    }
-    if (-not $ready -and $Backend -ne 'auto') { # auto falls back to hpss
-        throw 'The model could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 from https://www.python.org beside the Python you have, and start this again.'
-    }
+$model = $Backend -in 'auto', 'demucs', 'htdemucs'
+$basics = $true
+try { Add-Basics } catch { Write-Host $_; $basics = $false }
+$ready = $basics -and (-not $model -or (Add-Demucs))
+if (-not $ready) { $ready = Use-OtherPython $model }
+if (-not $ready -and -not ($basics -and $Backend -eq 'auto')) { # auto falls back to hpss
+    throw 'What the helper needs could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 from https://www.python.org beside the Python you have, and start this again.'
 }
 if ($Backend -eq 'engine') {
     $officialDest = Join-Path $home_ 'official'
@@ -208,11 +235,12 @@ if ($resolvedBackend -eq 'htdemucs') {
         if (-not $cuda) { $cuda = 'the CUDA check failed' }
         if ($cuda -ne 'ok') {
             Write-Host "EngineX OS: WARNING: this PC has an NVIDIA GPU, but PyTorch cannot use it: $cuda" -ForegroundColor Red
-            Write-Host "EngineX OS: Stems will not use the GPU: they render on the CPU, many times slower, or fail. Fix: delete $venv and run this script again, or install torch torchaudio from https://download.pytorch.org/whl/$($torchIndexes[0]) into it." -ForegroundColor Red
+            Write-Host "EngineX OS: Stems will not use the GPU: they render on the CPU, many times slower, or fail. Fix: delete $venv and run this script again, or install torch torchaudio from https://download.pytorch.org/whl/$(@(Get-TorchIndexes)[0]) into it." -ForegroundColor Red
         }
     }
 }
 
+try { $turn.ReleaseMutex() } catch {} # everything is ready: the next window's turn
 if ($Drive) { # #576: this PC alone, for the drive; the decks are not asked, and no port is opened
     $driveArgs = @((Join-Path $here 'drive_stems.py'), '--drive', $Drive)
     if ($Better) { $driveArgs += '--better' }
