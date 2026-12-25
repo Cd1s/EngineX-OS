@@ -104,21 +104,51 @@ func newStreamTree(lib *rekordbox.Library) *streamTree {
 	return t
 }
 
-// streamFiles serves a Streams as files.
+// streamFiles serves a Streams as files. It is a Streams itself: the one the whole export works with.
 type streamFiles struct {
 	Streams
 	mu   sync.Mutex
 	tree *streamTree
-	// open audio by song, so that every READ of a load reads the same file, also after a better one took its place.
-	open map[uint32]*openAudio
+	// open is the songs that players read, by the path in their handles: every READ of a load reads the same file, also after a better one
+	// took its place or the DJ deleted the song. A new LOOKUP goes by the tree.
+	open  map[string]*openAudio
+	sweep *time.Timer // while a song is open
 }
 
 type openAudio struct {
 	StreamAudio
+	id   uint32
 	used time.Time
 }
 
-const streamOpenKept = 2 * time.Minute // a song's file is asked for anew once nobody has read from it for this long
+const (
+	// streamOpenKept is how long a song stays open after the last READ of it, or after the last status of a player that has it loaded: a
+	// player that is paused reads nothing. NFS knows no close.
+	streamOpenKept  = 2 * time.Minute
+	streamOpenSweep = 20 * time.Second
+)
+
+// Library is the songs as they are now. The card does not go while a player still reads from it: it stays with the last songs there were,
+// and a player that asks for one of those anew is told that it is gone.
+func (f *streamFiles) Library() *rekordbox.Library {
+	if lib := f.Streams.Library(); lib != nil {
+		return lib
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tree != nil && len(f.open) > 0 {
+		return f.tree.lib
+	}
+	return nil
+}
+
+// SongOf is the song in a file that one of our decks plays, where the Streams can tell.
+func (f *streamFiles) SongOf(file string) uint32 {
+	if of, ok := f.Streams.(interface{ SongOf(file string) uint32 }); ok {
+		return of.SongOf(file)
+	}
+	return 0
+}
 
 func (f *streamFiles) current() *streamTree {
 	lib := f.Library()
@@ -159,40 +189,71 @@ func (f *streamFiles) lookup(dir, name string) (string, bool) {
 	return "", false
 }
 
-func (f *streamFiles) audio(id uint32) (StreamAudio, error) {
-	now := time.Now()
+// opened is the song behind a handle that a player has read from, whatever became of the song since; nil: nobody has it open.
+func (f *streamFiles) opened(p string) StreamAudio {
 	f.mu.Lock()
-	for k, o := range f.open {
-		if now.Sub(o.used) > streamOpenKept {
-			delete(f.open, k)
-			if c, ok := o.StreamAudio.(io.Closer); ok {
-				c.Close()
-			}
-		}
+	defer f.mu.Unlock()
+	if o := f.open[p]; o != nil {
+		o.used = time.Now()
+		return o.StreamAudio
 	}
-	if o := f.open[id]; o != nil {
-		o.used = now
-		f.mu.Unlock()
-		return o.StreamAudio, nil
+	return nil
+}
+
+func (f *streamFiles) audio(p string, id uint32) (StreamAudio, error) {
+	if a := f.opened(p); a != nil {
+		return a, nil
 	}
-	f.mu.Unlock()
 	a, err := f.Open(id)
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if o := f.open[id]; o != nil { // another request was quicker
-		if c, ok := a.(io.Closer); ok {
-			c.Close()
-		}
+	if o := f.open[p]; o != nil { // another request was quicker
+		closeAudio(a)
 		return o.StreamAudio, nil
 	}
 	if f.open == nil {
-		f.open = map[uint32]*openAudio{}
+		f.open = map[string]*openAudio{}
 	}
-	f.open[id] = &openAudio{a, now}
+	f.open[p] = &openAudio{a, id, time.Now()}
+	if f.sweep == nil {
+		f.sweep = time.AfterFunc(streamOpenSweep, f.letGo)
+	}
 	return a, nil
+}
+
+func closeAudio(a StreamAudio) {
+	if c, ok := a.(io.Closer); ok {
+		c.Close()
+	}
+}
+
+// loaded: a player says that it has this song of ours loaded.
+func (f *streamFiles) loaded(id uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.open {
+		if o.id == id {
+			o.used = time.Now()
+		}
+	}
+}
+
+// letGo closes what no player has any more.
+func (f *streamFiles) letGo() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for p, o := range f.open {
+		if time.Since(o.used) > streamOpenKept {
+			delete(f.open, p)
+			closeAudio(o.StreamAudio)
+		}
+	}
+	if f.sweep = nil; len(f.open) > 0 {
+		f.sweep = time.AfterFunc(streamOpenSweep, f.letGo)
+	}
 }
 
 // release lets go of every open song.
@@ -200,11 +261,12 @@ func (f *streamFiles) release() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, o := range f.open {
-		if c, ok := o.StreamAudio.(io.Closer); ok {
-			c.Close()
-		}
+		closeAudio(o.StreamAudio)
 	}
-	f.open = nil
+	if f.open = nil; f.sweep != nil {
+		f.sweep.Stop()
+		f.sweep = nil
+	}
 }
 
 // file is the content of what is made here: the analysis files, covers and export.pdb; nil for a song's audio.
@@ -249,6 +311,9 @@ func (f *streamFiles) file(t *streamTree, p string, n streamNode, wait time.Dura
 
 // stat returns ErrNotYet for a file that is still being made and did not come within wait.
 func (f *streamFiles) stat(p string, wait time.Duration) (streamInfo, uint32, error) {
+	if a := f.opened(p); a != nil {
+		return streamInfo{size: a.Size(), mod: a.ModTime()}, nfsOK, nil
+	}
 	t := f.current()
 	if t == nil {
 		return streamInfo{}, nfsStale, nil
@@ -261,7 +326,7 @@ func (f *streamFiles) stat(p string, wait time.Duration) (streamInfo, uint32, er
 		return streamInfo{}, nfsNoEnt, nil
 	}
 	if n.kind == 'a' {
-		a, err := f.audio(n.id)
+		a, err := f.audio(p, n.id)
 		if err != nil {
 			return streamInfo{}, nfsNoEnt, nil
 		}
@@ -279,25 +344,28 @@ func (f *streamFiles) stat(p string, wait time.Duration) (streamInfo, uint32, er
 
 // read returns ErrNotYet for audio that did not come within wait.
 func (f *streamFiles) read(p string, off int64, count int, wait time.Duration) ([]byte, uint32, error) {
-	t := f.current()
-	if t == nil {
-		return nil, nfsStale, nil
-	}
-	n, ok := t.files[p]
-	if !ok {
-		return nil, nfsNoEnt, nil
-	}
-	if n.kind != 'a' {
-		b, err := f.file(t, p, n, wait)
-		if err != nil {
+	a := f.opened(p)
+	if a == nil {
+		t := f.current()
+		if t == nil {
+			return nil, nfsStale, nil
+		}
+		n, ok := t.files[p]
+		if !ok {
+			return nil, nfsNoEnt, nil
+		}
+		if n.kind != 'a' {
+			b, err := f.file(t, p, n, wait)
+			if err != nil {
+				return nil, nfsIO, nil
+			}
+			from := min(off, int64(len(b)))
+			return b[from:min(from+int64(count), int64(len(b)))], nfsOK, nil
+		}
+		var err error
+		if a, err = f.audio(p, n.id); err != nil {
 			return nil, nfsIO, nil
 		}
-		from := min(off, int64(len(b)))
-		return b[from:min(from+int64(count), int64(len(b)))], nfsOK, nil
-	}
-	a, err := f.audio(n.id)
-	if err != nil {
-		return nil, nfsIO, nil
 	}
 	if off >= a.Size() {
 		return nil, nfsOK, nil

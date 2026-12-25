@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"golang.org/x/sys/unix"
 )
 
@@ -291,7 +292,7 @@ func reapRebuildable(customDir string) {
 	}
 
 	// Evict all cached streaming files (oldest mtime first) when disk is full,
-	// leaving non-evictable owner audio untouched.
+	// leaving non-evictable owner audio untouched, and what a deck or a CDJ on the link plays right now: an open file frees nothing.
 	streamDir := filepath.Join(customDir, "Stream")
 	if info, err := os.Lstat(streamDir); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !mounts[filepath.Clean(streamDir)] {
 		if entries, err := os.ReadDir(streamDir); err == nil {
@@ -300,8 +301,12 @@ func reapRebuildable(customDir string) {
 				modUnix int64
 			}
 			var items []item
+			open, resolved := deemixclient.OpenFiles(streamDir), streamDir
+			if r, err := filepath.EvalSymlinks(streamDir); err == nil {
+				resolved = r
+			}
 			for _, ent := range entries {
-				if !evictableStreamRE.MatchString(ent.Name()) {
+				if !evictableStreamRE.MatchString(ent.Name()) || open[filepath.Join(resolved, ent.Name())] {
 					continue
 				}
 				fi, err := ent.Info()

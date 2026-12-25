@@ -400,6 +400,9 @@ func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
 		f.Close()
 		return nil, cmp.Or(err, os.ErrInvalid)
 	}
+	if c.s.jobs != nil && c.s.jobs.p.Deemix != nil {
+		c.s.jobs.p.Deemix.MarkUsed(song.path) // what trims the downloads takes it last; it does not take a file that is open at all
+	}
 	return &cdjFile{f, st.Size(), st.ModTime()}, nil
 }
 
