@@ -27,6 +27,7 @@ FOUR = a.board in ("JC11", "JC11S", "JP21", "JP24", "RMZ2")
 DECKS = (1, 2, 3, 4) if FOUR else (1, 2)
 # tempo and length of the songs; between 101 and 168 no pitch fader reaches: that one is a plain fade
 SONGS = [(120, 62), (124, 70), (128, 66), (122, 75), (116, 60), (108, 64), (101, 68), (168, 61), (174, 72), (165, 65)]
+SLOWLY = os.environ.get("AM_SLOWLY") == "1"  # every song from its beginning to its end
 TAIL = 3.0  # seconds of silence at the end of a file: the transition has to end with the sound, not with the file
 STICK = a.root + "/media/STICK"
 
@@ -178,10 +179,12 @@ def prepare(count=len(SONGS)):
         except sqlite3.Error:
             return {}
     # Into the library first, then from the list to a deck: by its path a deck takes a song before the library has it, and the analysis of a short one is lost.
-    for name in names:
+    # The list stands newest first: the last song goes in first.
+    for name in reversed(names):
         if name not in rows_():
             js("importTrack(%s)" % json.dumps("/media/STICK/music/" + name))
             until(rows_, lambda v: name in v, 15, 0.2)
+            time.sleep(1.3)
     for k in range(4 * count):
         have = rows_()
         left = [n for n in names if not have.get(n, (0, False))[1]]
@@ -196,6 +199,11 @@ def prepare(count=len(SONGS)):
     have = rows_()
     if check(all(have.get(n, (0, False))[1] for n in names), "%d songs are in the library, analysed" % count, [n for n in names if not have.get(n, (0, False))[1]]):
         open(a.out + "/stick.ok", "w").close()  # the sandbox keeps this drive for the next runs
+    browse()
+    shown_ = [n for n in map(os.path.basename, list_rows()) if n in names]
+    check(shown_ == names, "the list stands in the order of the songs", shown_)
+    js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+    quiet_decks()
     return names, ends
 
 
@@ -244,9 +252,31 @@ def mode(m):
 
 
 def quiet_decks():
+    """All stand and are empty: Continue passes over a song that is on a deck."""
     for d in DECKS:
         tr("/Engine/Deck%d/Play" % d, False)
+    time.sleep(0.6)
+    for d in DECKS:
+        js("(root.scPress('/Engine/Deck%d/Unload'), 1)" % d)
     time.sleep(1)
+
+
+def hurry(v, state, most=14.0):
+    """A song that has played alone for some seconds goes on shortly before its transition, so that ten songs take five minutes."""
+    on = [(DECKS[i], d) for i, d in enumerate(v["decks"]) if d["plays"]]
+    if v["phase"] not in ("wait", "load", "ready") or len(on) != 1 or not v["plan"]:
+        state["song"] = ""
+        return False
+    d, x = on[0]
+    if state.get("song") != x["song"]:
+        state.update(song=x["song"], since=time.time(), done=False)
+    to = v["plan"]["fromMs"] / 1000 - most
+    if state["done"] or time.time() - state["since"] < 6 or v["plan"]["lengthMs"] / 1000 - x["len"] > 1:
+        return False
+    state["done"] = True
+    if to > x["pos"] + 1:
+        tr("/Engine/Deck%d/Track/SetSongPosition" % d, to / x["len"], "value")
+    return True
 
 
 # --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -258,7 +288,6 @@ def case_watch(names, ends):
     w = Watch()
     w.start()
     begin(names[0])
-    say("INFO", "the list as shown", [os.path.basename(x) for x in list_rows()][:12])
     # 6 s before its end, twice; before the second end the DJ scrolls in the list
     for k in range(3):
         d0 = w.wait(lambda v: any(x["plays"] and x["len"] > 0 for x in v["decks"]), 20)
@@ -284,6 +313,11 @@ def case_watch(names, ends):
         say("INFO", "after %s" % old, "%s, %s ms after the last look at the old one (%.2f of %.2f s)" % (gone["decks"][0]["song"] if gone else "nothing",
             gone["now"] - end["now"] if gone and end else "-", end["decks"][0]["pos"] if end else 0, end["decks"][0]["len"] if end else 0))
         time.sleep(2)
+    begin(names[-1])
+    d0 = w.wait(lambda v: v["decks"][0]["plays"] and v["decks"][0]["song"] == names[-1], 20)
+    tr("/Engine/Deck1/Track/SetSongPosition", 1 - 6.0 / d0["decks"][0]["len"], "value")
+    gone = w.wait(lambda v: v["decks"][0]["song"] != names[-1] and v["decks"][0]["plays"], 12)
+    say("INFO", "after the last song of the list", gone["decks"][0]["song"] if gone else "nothing")
     # NextTrack on the other deck while this one plays
     on = w.last()["decks"][0]["song"]
     tap("/Engine/Deck2/Track/NextTrack")
@@ -367,10 +401,18 @@ def case_list(names, ends, keep=True):
     w.start()
     begin(names[0])
     t0 = time.time()
-    last = w.wait(lambda v: any(d["plays"] and d["song"] == names[-1] for d in v["decks"]) and v["phase"] == "wait", sum(s for _, s in (SONGS * 9)[:len(names)]) + 120)
+    last, state, end = None, {}, t0 + sum(x for _, x in (SONGS * 9)[:len(names)]) + 120
+    while time.time() < end:
+        v = w.last()
+        if v:
+            on = [d["song"] for d in v["decks"] if d["plays"]]
+            last = last or (v if names[-1] in on else None)
+            if last and names[-1] not in on:  # the end of the list: the same as with Continue (case watch), it begins again
+                break
+            if not SLOWLY and names[0] not in on and names[1] not in on:  # the first two are heard to the end: one full way back to the own tempo
+                hurry(v, state)
+        time.sleep(0.1)
     check(last, "the last song plays", "" if last else (w.last() or {}).get("why"))
-    # the end of the list: as with Continue
-    w.wait(lambda v: not any(d["plays"] for d in v["decks"]) or any(d["plays"] and d["song"] == names[0] for d in v["decks"]), 100)
     time.sleep(3)
     w.stop = True
     looks = w.looks
@@ -402,7 +444,14 @@ def case_tempo(names, ends):
         w = Watch()
         w.start()
         begin(names[0])
-        w.wait(lambda v: any(d["plays"] and d["song"] == names[2] for d in v["decks"]) and v["phase"] == "wait", 200)
+        state, end = {}, time.time() + 200
+        while time.time() < end:
+            v = w.last()
+            if v and v["phase"] == "wait" and any(d["plays"] and d["song"] == names[2] for d in v["decks"]):
+                break
+            if v:
+                hurry(v, state)
+            time.sleep(0.1)
         time.sleep(3)
         w.stop = True
         mixes = transitions(w.looks)
@@ -554,27 +603,22 @@ def memory():
 
 
 def case_night(names, ends):
-    """Many songs: every one is cut short by a jump to 20 s before its transition, so an hour of music takes minutes."""
+    """Many songs: every one is cut short by a jump to shortly before its transition, so an hour of music takes minutes."""
     count = int(os.environ.get("AM_NIGHT", "60"))
     check(mode(2), "Auto Mix is chosen")
     ui("autoMixBars=2")
     w = Watch()
     w.start()
     begin(names[0])
-    done, rss, t0, song_ = 0, [], time.time(), ""
+    done, rss, t0, state = 0, [], time.time(), {}
     while done < count and time.time() - t0 < count * 45:
         v = w.last()
-        on = [d for d in v["decks"] if d["plays"]] if v else []
-        if v and v["phase"] == "wait" and len(on) == 1 and on[0]["song"] != song_ and v["plan"] and on[0]["pos"] > 0.5:
-            song_, done = on[0]["song"], done + 1
+        if v and hurry(v, state, 8.0):
+            done += 1
             rss.append(memory())
             old = (frames() - 60 * RATE) * 4 * a.channels // 1048576  # the recording lies in the host's memory: only its last minute is kept
             if old > 0:
                 subprocess.run(["fallocate", "-p", "-o", "0", "-l", "%dMiB" % old, PCM], check=False)
-            d = DECKS[v["decks"].index(on[0])]
-            to = v["plan"]["fromMs"] / 1000 - 14
-            if to > on[0]["pos"] + 1:
-                tr("/Engine/Deck%d/Track/SetSongPosition" % d, to / on[0]["len"], "value")
         time.sleep(0.2)
     w.stop = True
     mixes = transitions(w.looks)
