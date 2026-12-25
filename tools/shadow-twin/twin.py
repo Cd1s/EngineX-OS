@@ -730,7 +730,8 @@ def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str
         "HOME=/tmp/home "
         f"LD_LIBRARY_PATH={libs} "
         f"LD_PRELOAD={preload}/tmp/alsa-null-fixture.so:{hook} "
-        f"SBX_CARD={BOARD} SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        # An SC6000's sound card has the SC5000's name. With another one Engine opens none, and no song ever gets onto a deck.
+        f"SBX_CARD={ {'JP13': 'JP07'}.get(BOARD, BOARD)} SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
         f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
         # A second-generation rootfs draws offscreen, as in release-gate-gen2.sh (no screenshots, SCREEN64 aside).
         + ("QT_QPA_PLATFORM=offscreen " if GEN2 and not SCREEN64 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +

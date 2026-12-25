@@ -32,7 +32,8 @@ AFTER = """<script>
   await wait(600);location.hash='s-help.backup';await wait(500);sent.length=0;
   out.link=[$q('#bkSave').getAttribute('href'),$q('#bkSave').hasAttribute('download'),seen($q('#bkSave'))];
   for(const s of SCENE.steps){
-   if(s.startsWith('file ')){const d=new DataTransfer();d.items.add(new File([s.slice(5)],'mine.json',{type:'application/json'}));$q('#bkFile').files=d.files;await $q('#bkFile').onchange()}
+   // The file's words come from here: the browser reads a file outside the virtual clock below, and on a busy machine that clock had run out first.
+   if(s.startsWith('file ')){Blob.prototype.text=async()=>s.slice(5);const d=new DataTransfer();d.items.add(new File([s.slice(5)],'mine.json',{type:'application/json'}));$q('#bkFile').files=d.files;await $q('#bkFile').onchange()}
    else{const e=$q(s);if(!seen(e))throw new Error('nothing to tap: '+s);e.click()}
    await wait(250);
    const c=$q('#bkCard');
