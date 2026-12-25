@@ -5,6 +5,7 @@
 #   OFFLINE_LOGIN=none  the DJ has no TIDAL account in Engine
 #   OFFLINE_LOGIN=own   Engine has our stand-in's sign-in, as engine-ui-guard puts it there at every start (what most units have)
 #   OFFLINE_LOGIN=out   that sign-in without its tokens, as Engine leaves it when it signs out
+#   OFFLINE_CABLE=later the cable is not plugged in yet; case `later` of the driver does it
 #   OFFLINE_STATE=idle  ConnMan's word for the network at the start (default ready: an address, but no internet)
 # The Wi-Fi also holds a WebDAV server with an address of its own, 192.168.77.2. The CDJ's stick is <work-dir>/cdj-stick (no-internet-driver.py --stick).
 net=${OFFLINE_NET:-cable}
@@ -21,8 +22,10 @@ cable eth0
 in_peer ip link set lo up
 in_peer ip addr add 169.254.20.2/16 brd + dev eth0
 in_peer ip link set eth0 up
-ip addr add 169.254.10.1/16 brd + dev eth0
-ip link set eth0 up
+if [ "${OFFLINE_CABLE:-}" != later ]; then
+    ip addr add 169.254.10.1/16 brd + dev eth0
+    ip link set eth0 up
+fi
 nameserver=127.0.0.1 # ConnMan's own proxy, with nobody behind it: refused at once
 if [ "$net" != cable ]; then
     cable wlan0

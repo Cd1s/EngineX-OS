@@ -21,6 +21,7 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
                  (OFFLINE_LOGIN says what sign-in Engine finds, OFFLINE_STATE what ConnMan says)
        film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap
        back      from there to a drive and to the CDJ again
+       later     OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit is on, then the CDJ's cable is plugged in
        account   OFFLINE_LOGIN=tidal: the CDJ without internet, then the DJ's own TIDAL with it, still signed in
        tapped    a finger on Deezer and on TIDAL, which do need the internet: Engine's own message comes
        nas       as `first` for the WebDAV server (OFFLINE_NET=wifi)
@@ -169,6 +170,16 @@ def case_film():
         first_song("the CDJ, Wi-Fi off again", CDJ, "Cable Three")
 
 
+def case_later():
+    """OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit has been on for a while when the CDJ's cable is plugged in."""
+    time.sleep(20)
+    check("rekordbox" not in js("root.scSources"), "no CDJ before the cable is in")
+    os.system("ip addr add 169.254.10.1/16 brd + dev eth0; ip link set eth0 up")
+    network("ready")
+    if first_tap("^rekordbox", CDJ, "the CDJ, plugged in later"):
+        first_song("the CDJ, plugged in later", CDJ, "Cable One")
+
+
 def case_back():
     """From the CDJ to a drive and back again, still without internet."""
     case_first()
@@ -252,9 +263,6 @@ def case_webdav():
 
 def case_omni():
     """OmniSource (TIDAL_SETTINGS='omni_source=1', TIDAL_STICK the one of preview-sound-sandbox.sh): a service opens for the lists of the drives in it."""
-    # Engine opens the drive it has just found by itself; a DJ taps after that.
-    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
-    time.sleep(3)
     t = time.time()
     js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
     js("root.scOpen('deezer')")
@@ -331,13 +339,16 @@ def case_lost():
 
 
 CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
-         "first": case_first, "film": case_film, "back": case_back, "account": case_account, "nas": case_nas, "tapped": case_tapped}
+         "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
 try:
     clear()
     until(lambda: js("root.scUiLoaded"), bool, 30)
+    # Engine opens the drive it has just found by itself, and closes the SOURCE page with it. A DJ taps after that.
+    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
+    time.sleep(3)
     say("INFO", "at the start", view())
     for name in a.cases or ["cdj"]:
         CASES[name]()

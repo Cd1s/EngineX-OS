@@ -14548,6 +14548,34 @@ assert.deepEqual(origins, [0, 1]);
         # The sign-in after the DJ changed from their own TIDAL account to another service belongs to that tap.
         self.assertIn('if (root.scScope !== "tidal") root.scGatewayLogin(tidalProvider, true)', bp.SERVICES_MAIN)
 
+    def test_scopen_lets_engine_ask_for_the_internet_when_the_carrier_is_open_already_570(self):
+        # From the CDJ to Deezer Engine stays on the same provider, so its own question (and its "No connection") never came.
+        self.run_js("""
+const calls = [];
+const tp = {loggedIn: true, name: 'TIDAL', loginToService() {throw Error('is signed in');}};
+const si = {selectedProviderName: '', selectSourceProvider(name) {calls.push('ask ' + name);}, logoutOfProvider() {}, showAddAccountDialog() {}};
+globalThis.root = globalThis;
+globalThis.Planck = {getProperty: () => null, librarianController: {streamingInterfaceController: si, streamingPlaylistsController: {invalidateUI() {}}}};
+Object.assign(globalThis, {
+    scSources: ['rekordbox', 'deezer', 'tidal'], scLoggedIn: ['rekordbox', 'deezer'], scScope: '', scUiLoaded: true, scTidalLoggedIn: false,
+    scTidalSynthetic: true, scScopePending: 0, scTidalLogoutPending: false, scTidalLoginPending: false, scSelectPending: false, scEnterTries: 0,
+    scRbxNavSeq: 0, scRbxPage: 0, scRbxNavXhr: null, scLoginOpen: '', scProviders: {count: 1, objectAt: () => ({tidalProvider: tp})}, scEnsureTidal() {},
+    scCall(query, done) {calls.push(query); done();}, scSelectTidal() {calls.push('select'); return true;}, scEnterTimer: {start() {}}
+});
+""" + bp.TIDAL_OPEN_530 + """
+scOpen('deezer');
+assert.deepEqual(calls, ['scope=deezer', 'select'], 'from a drive the selection itself asks');
+si.selectedProviderName = 'TIDAL'; calls.length = 0;
+scOpen('deezer');
+assert.deepEqual(calls, ['scope=deezer', 'select', 'ask TIDAL'], 'after the service is known and the row is selected');
+calls.length = 0;
+scOpen('tidal');
+assert.deepEqual(calls, ['scope=tidal'], 'no TIDAL account yet: the stand-in signs out first, and the login asks for the internet itself');
+calls.length = 0; scTidalLoggedIn = true; scTidalSynthetic = false;
+scOpen('tidal');
+assert.deepEqual(calls, ['scope=tidal', 'select', 'ask TIDAL'], "the DJ's own TIDAL needs the internet too");
+""")
+
     def test_scopen_exits_offline_library_and_overlay_recovers_on_scuiloaded_451(self):
         self.run_js("""
 let cat = 'OfflineLibrary';
