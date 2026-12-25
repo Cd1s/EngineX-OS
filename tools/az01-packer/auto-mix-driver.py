@@ -447,6 +447,7 @@ def case_tempo(names, ends):
     kinds_ = js("Array.from(tr(%s).entries||[])" % json.dumps(pref))
     say("INFO", "Sync Mode", [tr(pref, field="string"), kinds_])
     check(mode(2), "Auto Mix is chosen")
+    three = names[5:8]  # 116, 120 and 124: within reach of each other also when a song is cut short before its own tempo is back
     for q in ("autoMixSync=1", "autoMixBars=4", "autoMixReturn=1"):
         ui(q)
     for index in [kinds_.index(k) for k in ("Tempo", "Bar")]:
@@ -454,11 +455,11 @@ def case_tempo(names, ends):
         time.sleep(1)
         w = Watch()
         w.start()
-        begin(names[0])
+        begin(three[0])
         state, end = {}, time.time() + 200
         while time.time() < end:
             v = w.last()
-            if v and v["phase"] == "wait" and any(d["plays"] and d["song"] == names[2] for d in v["decks"]):
+            if v and v["phase"] == "wait" and any(d["plays"] and d["song"] == three[2] for d in v["decks"]):
                 break
             if v:
                 hurry(v, state)
@@ -467,7 +468,7 @@ def case_tempo(names, ends):
         w.stop = True
         mixes = transitions(w.looks)
         check(len(mixes) == 2 and all(m[0]["inTime"] for m in mixes), "Sync Mode %s: two transitions in time" % kinds_[index], [(m[0]["inTime"], m[0]["why"]) for m in mixes])
-        judge(names[:3], ends, w.looks, mixes)
+        judge(three, ends, w.looks, mixes)
         check(tr(pref, field="index") == index, "Sync Mode %s: the setting is what it was" % kinds_[index], tr(pref, field="index"))
         quiet_decks()
     tr(pref, was, "index")
