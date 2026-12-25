@@ -91,7 +91,10 @@ var rbxMediaChecks = struct {
 
 // rbxMediaReady is whether the player at ip has a rekordbox export on a medium: checked in
 // the background at most every rbxPresenceEvery, never waited for, and good for the player
-// timeout, so a player without media, or gone, does not keep the source.
+// timeout, so a player without media, or gone, does not keep the source. Nobody asks while Engine
+// starts again, and a busy player can miss a look: one that had its medium the last time it said
+// anything keeps it while the look is going on, and through silent ones for rbxPresenceKeep, or
+// the first tap on it finds nothing (#579). A player that has gone is not asked for (rbxPlayersIf).
 func rbxMediaReady(ip string) bool {
 	rbxMediaChecks.Lock()
 	defer rbxMediaChecks.Unlock()
@@ -109,13 +112,14 @@ func rbxMediaReady(ip string) bool {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), rbxProbeTime)
 			defer cancel()
-			c, found := rbxPlayerNFS(net.ParseIP(ip)), false
+			c, found, silent := rbxPlayerNFS(net.ParseIP(ip)), false, false
 			for _, slot := range []byte{3, 2} {
 				export, _ := prolink.SlotExport(slot)
 				for _, name := range []string{"/PIONEER/rekordbox/export.pdb", "/.PIONEER/rekordbox/export.pdb"} {
 					if !found {
 						_, _, err := c.Lookup(ctx, export, name)
 						found = err == nil
+						silent = silent || err != nil && !prolink.NFSAnswered(err)
 					}
 				}
 			}
@@ -124,10 +128,13 @@ func rbxMediaReady(ip string) bool {
 			if found {
 				p.seen = time.Now()
 			}
-			p.checking = false
+			if found || !silent {
+				p.found = found
+			}
+			p.silent, p.checking = silent && !found, false
 		}()
 	}
-	return !p.seen.IsZero() && now.Sub(p.seen) <= prolink.DeviceTimeout
+	return !p.seen.IsZero() && (now.Sub(p.seen) <= prolink.DeviceTimeout || p.found && (p.checking || p.silent && now.Sub(p.seen) <= rbxPresenceKeep))
 }
 
 // rbxDial opens a library: a dbserver session with the computer, or a player's medium.
