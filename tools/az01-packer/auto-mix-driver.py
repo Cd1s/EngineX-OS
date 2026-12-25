@@ -11,6 +11,7 @@ Cases (AM_CASES, default "list"):
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
   emptied deck 2 was emptied while it played: Engine would start the next song there by itself. It is not heard before the transition
+  fresh   a song that has never been played: it is analysed while it plays, and still goes out with its sound and its bars
   mod     the Mod Automix DJ is on (JP11, installed by SFX_BEFORE, with auto_mix=1 in SFX_SETTINGS): ours keeps out of the way, and the Mod mixes
   night   AM_NIGHT songs (default 60) with Engine's memory before and after
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
@@ -620,6 +621,29 @@ def case_emptied(names, ends):
     w.stop = True
     quiet_decks()
     console()
+
+
+def case_fresh(names, ends):
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=4")
+    quiet_decks()
+    console()
+    name = "am-99-118.wav"
+    end = song(STICK + "/music/" + name, 20, 118, 75)[1]
+    w = Watch()
+    w.start()
+    js("(load(%s, 1), 1)" % json.dumps("/media/STICK/music/" + name))  # by its path, as from a folder; the library makes its row now
+    until(lambda: tr("/Engine/Deck1/Track/SongLoaded"), bool, 15, 0.1)
+    tr("/Engine/Deck1/Play", True)
+    time.sleep(14)
+    v = w.last()
+    say("INFO", "a new song after 14 s", [v["decks"][0]["song"], v["decks"][0]["analyzed"], v["plan"] and v["plan"]["known"]])
+    tr("/Engine/Deck1/Track/SetSongPosition", 40.0 / 75, "value")
+    m = w.wait(lambda v: v["phase"] == "mix", 50)
+    p_ = (m or w.last())["plan"] or {}
+    check(m and p_.get("known") and p_.get("beat") and abs(p_["toMs"] / 1000 - end) < 2.4, "a new song goes out with its own last bar", {"plan": p_, "its sound ends": end, "why": (m or w.last())["why"]})
+    w.stop = True
+    quiet_decks()
 
 
 ROW = "find(o => o.objectName === 'EngineX_Continue')"
