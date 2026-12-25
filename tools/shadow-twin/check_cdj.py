@@ -81,6 +81,21 @@ class Cdj(Bench):
         subprocess.run(["cp", "--sparse=always", str(kept), str(image)], check=True)
         return image
 
+    def streamed_songs(self) -> list[str]:
+        """Songs of streaming services that lie on the unit, as Offline Library keeps them. Nothing has analysed them."""
+        unit = twin.WORK / SIDE / "data/enginex"
+        tracks = {}
+        for key, title, artist, codec, bpm, seconds in (("soundcloud-77", "Low Tide", "Mara", "wav", 126, 90), ("netease-5", "雨", "Ye", "mp3", 118, 60)):
+            service, _, number = key.partition("-")
+            name = f"{key}.{rb_stick.CODECS[codec][0]}"
+            rb_stick.encode(rb_stick.synth(seconds, bpm, 250.0, seed=bpm), unit / "Stream" / name, codec)
+            self.sums[f"{artist} - {title}{Path(name).suffix}"] = hashlib.sha256((unit / "Stream" / name).read_bytes()).hexdigest()
+            tracks[f"{service}:{number}"] = {"id": number, "service": service, "title": title, "artist": artist, "duration": seconds, "format": codec.upper(), "path": name}
+        (unit / "state").mkdir(mode=0o700, parents=True, exist_ok=True)
+        (unit / "state/offline-library.json").write_text(json.dumps({"version": 1, "tracks": tracks, "playlists": {
+            "soundcloud:9": {"id": "9", "service": "soundcloud", "name": "Friday", "trackIds": ["77"]}}}))
+        return [t["title"] for t in tracks.values()]
+
     def engine_drive(self) -> tuple[Path, list[tuple[str, str]]]:
         """The official demo library on a drive of its own: Engine's songs, nothing of rekordbox."""
         demo = twin.WORK / "base/ro/usr/Engine/Content/DemoDevice"
@@ -147,6 +162,7 @@ class Cdj(Bench):
             self.mount(VOLUME, self.rekordbox_stick())
             self.bridge(VOLUME)
             title, count, tempo, where = SONGS[0].title, len(SONGS), float(SONGS[0].bpm), "Matrix"
+        streamed = self.streamed_songs() if a.streams else []
         self.start([VOLUME])
         same = ["--sha256", json.dumps(self.sums), *(x for song in SONGS if song.anlz is None for x in ("--bare", song.title))]
         loads = [title] if a.engine else ["Kick One", "Déjà Vu (Größe Mix)", "東京の夜"]
@@ -155,6 +171,11 @@ class Cdj(Bench):
         for i, song in enumerate(loads):
             print(f"== the CDJ opens the unit's stick and loads: {song}", flush=True)
             failed += not self.player("--list", where, "--songs", str(count if not a.engine else 1), "--song", song, "--step", str((32768, 2048, 60000)[i]), "--idle", str(a.idle if i == 0 else 0), *same)
+        for song in streamed:
+            print(f"== the CDJ opens the streaming card and loads: {song}", flush=True)
+            failed += not self.player("--slot", "sd", "--list", "All songs on this unit", "--songs", str(len(streamed)), "--song", song, "--patient", "45", *same)
+        if a.only_streams:
+            return 1 if failed else 0
         print("== a song plays on the unit", flush=True)
         self.play(title, count)
         time.sleep(1.5)
@@ -172,6 +193,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", action="store_true")
     ap.add_argument("--four-decks", action="store_true")
+    ap.add_argument("--streams", action="store_true", help="songs of streaming services lie on the unit: the CDJ finds them as an SD card")
+    ap.add_argument("--only-streams", action="store_true")
     ap.add_argument("--no-browse", action="store_true", help="only what the CDJ sees of the song that plays on the unit")
     ap.add_argument("--suite", type=Path)
     ap.add_argument("--idle", type=float, default=35, help="so long the CDJ stands untouched before it goes on")

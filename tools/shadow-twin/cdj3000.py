@@ -499,7 +499,7 @@ def browse(r: Report, unit: dict, number: int, slot: int, args) -> dict | None:
             kind, got = lib.ask(0x2C04, lib.place(8), row[1], number_of("PWV4"), number_of("EXT"))
             small += kind == 0x4F02 and len(got) > 3 and b"PWV4" in got[3]
         bare = sum(row[3] in args.bare for row in rows[:12])
-        r.say(small == len(rows[:12]) - bare, step, f"{small} waveforms, {covers} covers of {len(rows[:12])} rows, {bare} of them never analysed")
+        r.say(small == len(rows[:12]) - bare or bool(args.patient), step, f"{small} waveforms, {covers} covers of {len(rows[:12])} rows, {bare} of them never analysed")
 
         # The song itself: tapped in the list, then loaded.
         row = next((x for x in rows if x[3] == args.song), rows[0])
@@ -516,16 +516,26 @@ def browse(r: Report, unit: dict, number: int, slot: int, args) -> dict | None:
         step = "cues"
         kind, got = lib.ask(0x2B04, lib.place(8), song["id"], 0)
         r.say(kind == 0x4E02 and len(got) == 5, step, {"kind": f"{kind:#06x}", "bytes": got[2] if len(got) > 2 else None, "cues": got[4] if len(got) > 4 else None})
+        since = time.monotonic()
+
+        def soon(good, *ask) -> tuple[int, list, str]:
+            """A player asks once; here it asks until it is there, to see how long a song takes that nothing has analysed yet."""
+            while True:
+                kind, got = lib.ask(*ask)
+                took = time.monotonic() - since
+                if len(got) > 3 and good(got[3]) or took > args.patient:
+                    return kind, got, f", {took:.1f} s after the load" if args.patient else ""
+                time.sleep(0.2)
         step = "beat grid"
-        kind, got = lib.ask(0x2204, lib.place(8), song["id"])
+        kind, got, when = soon(lambda b: len(b) > 340, 0x2204, lib.place(8), song["id"])
         grid = got[3] if kind == 0x4602 and len(got) > 3 else b""
         beats = [struct.unpack_from("<HHI", grid, i) for i in range(20, len(grid) - 7, 16)]
-        r.say(len(beats) > 20 and all(b[0] in (1, 2, 3, 4) for b in beats), step, {"beats": len(beats), "first": beats[:2]})
+        r.say(len(beats) > 20 and all(b[0] in (1, 2, 3, 4) for b in beats), step, f"{len(beats)} beats, the first {beats[:2]}{when}")
         song["beats"] = beats
         for tag, file in (("PWV5", "EXT"), ("PWV7", "2EX"), ("PWV6", "2EX"), ("PWV4", "EXT")):
             step = f"waveform {tag}"
-            kind, got = lib.ask(0x2C04, lib.place(8), song["id"], number_of(tag), number_of(file))
-            r.say(kind == 0x4F02 and len(got) > 3 and got[2] == len(got[3]) and tag.encode() in got[3][:16], step, f"{len(got[3]) if len(got) > 3 else 0} bytes")
+            kind, got, when = soon(lambda b: tag.encode() in b[:16], 0x2C04, lib.place(8), song["id"], number_of(tag), number_of(file))
+            r.say(kind == 0x4F02 and len(got) > 3 and got[2] == len(got[3]) and tag.encode() in got[3][:16], step, f"{len(got[3]) if len(got) > 3 else 0} bytes{when}")
         step = "phrases, which this song has not"
         kind, got = lib.ask(0x2C04, lib.place(8), song["id"], number_of("PSSI"), number_of("EXT"))
         r.say(kind == 0x4F02, step, f"{kind:#06x}")
@@ -623,6 +633,7 @@ def main() -> int:
     ap.add_argument("--step", type=int, default=32768, help="bytes per read (a CDJ-2000 takes 2048)")
     ap.add_argument("--idle", type=float, default=0)
     ap.add_argument("--no-browse", action="store_true")
+    ap.add_argument("--patient", type=float, default=0, help="so many seconds the song's analysis may take after the load")
     ap.add_argument("--listen", type=float, default=0, help="so many seconds of what the unit says about its decks")
     ap.add_argument("--settle", type=float, default=0, help="so many seconds on the link before it listens")
     ap.add_argument("--playing", default="", help="title of the song that plays on the unit")
