@@ -1,9 +1,10 @@
 // #570: a CDJ, a NAS and the other sources of the DJ's own network open and load without internet; TIDAL and the services still ask for it.
 // Engine's own code decides here: the test puts stock Engine 5.4.0 programs into memory and asks the very function selectSourceProvider and
-// canLoadToDeck ask, before the hook (Engine refuses every source shown in TIDAL's place) and after it.
-//   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -o test_local_sources test_local_sources.c -ldl -lpthread
+// canLoadToDeck ask, before the hook (Engine refuses every source shown in TIDAL's place) and after it; and the function the browser asks after a tap
+// whether the streaming source is the one it is on now, which has a look of its own at "online".
+//   arm-linux-gnueabihf-gcc -O2 -rdynamic -Wall -Wextra -o test_local_sources test_local_sources.c -ldl -lpthread
 //   ./test_local_sources <engine-5.4.0-gen1> <engine-5.4.0-sclive4>
-//   gcc -O2 -Wall -Wextra -o test_local_sources64 test_local_sources.c -ldl -lpthread
+//   gcc -O2 -rdynamic -Wall -Wextra -o test_local_sources64 test_local_sources.c -ldl -lpthread
 //   ./test_local_sources64 <engine-5.4.0-az04>
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
@@ -53,6 +54,47 @@ static int calls(uintptr_t after, uintptr_t function) {
 #endif
 }
 
+// What Engine's function takes from Qt and the C++ library, as far as it goes (linked with -rdynamic, load_engine finds these).
+struct text { void *owner; const void *at; size_t size; }; // QString and QByteArray
+struct standard_string { char *at; size_t size; char own[16]; };
+static char asked_name[32];
+struct text utf8(const struct text *name) __asm__("_ZN7QString13toUtf8_helperERKS_");
+struct text utf8(const struct text *name) {
+    memset(asked_name, 0, sizeof asked_name);
+    for (size_t i = 0; i < name->size; i++) asked_name[i] = (char)((const uint16_t *)name->at)[i];
+    return (struct text){NULL, asked_name, name->size};
+}
+struct standard_string to_string(const struct text *name) __asm__("_ZNK10QByteArray11toStdStringB5cxx11Ev");
+struct standard_string to_string(const struct text *name) { return (struct standard_string){.at = (char *)(uintptr_t)name->at, .size = name->size}; }
+#if defined(__aarch64__)
+void sized_delete(void *at, size_t size) __asm__("_ZdlPvm");
+#else
+void sized_delete(void *at, size_t size) __asm__("_ZdlPvj");
+#endif
+void sized_delete(void *at, size_t size) { (void)at, (void)size; }
+
+static int signed_out; // the session manager's function 15, asked with the provider's name
+static unsigned char is_signed_out(void *self, const struct standard_string *name) {
+    (void)self;
+    assert(!strncmp(name->at, asked_name, name->size) && name->size == strlen(asked_name));
+    return (unsigned char)signed_out;
+}
+
+// The source Engine takes the browser to be on: the chosen provider's name, or nothing. The browser itself is on a drive (no model here).
+static uintptr_t current_fn;
+static int browser_is_on(void *manager, const char *provider) {
+    static uint16_t name[16];
+    static char controller[0x600];
+    void *self[3] = {NULL, NULL, controller};
+    size_t n = strlen(provider);
+    for (size_t i = 0; i < n; i++) name[i] = (uint16_t)provider[i];
+    *(struct text *)(controller + NET_CHOSEN) = (struct text){NULL, n ? name : NULL, n};
+    *(void **)(controller + (sizeof(void *) == 8 ? 0x118 : 0x90)) = manager;
+    const struct text answer = ((struct text (*)(void *))current_fn)(self);
+    assert(answer.size == 0 || (answer.size == n && answer.at == name));
+    return answer.size != 0;
+}
+
 static void check(const char *path) {
     const struct engine_build *found;
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -73,6 +115,18 @@ static void check(const char *path) {
     online = 1;
     assert(needed(&controller, &tidal) == 0 && needed(&controller, &service) == 0 && needed(&controller, NULL) == 0);
 
+    // The browser asks after the tap. Engine alone: with internet yes, unless the provider is signed out; without it no, and the tap ends there.
+    controller_calls[15] = (void *)is_signed_out;
+    current_fn = ((const uintptr_t *)(base + (sizeof(void *) == 8 ? 0x2e050c8 : !strcmp(found->name, "5.4.0-sclive4") ? 0x2cfb554 : 0x2c79f74)))[4]; // StreamingSourceController's own table
+    choose("scope=rekordbox\n");
+    signed_out = 0;
+    assert(browser_is_on(&controller, "TIDAL") && browser_is_on(&controller, "SoundCloud") && !browser_is_on(&controller, ""));
+    signed_out = 1;
+    assert(!browser_is_on(&controller, "TIDAL"));
+    signed_out = 0;
+    online = 0;
+    assert(!browser_is_on(&controller, "TIDAL"));
+
     net_approved = 0;
     assert(install_local_sources(base, page));
     net_can_load_original = stand_in_can_load;
@@ -86,14 +140,18 @@ static void check(const char *path) {
         choose(text);
         assert(needed(&controller, &tidal) == 0);
         assert(needed(&controller, &service) == 1 && needed(&controller, NULL) == 1); // SoundCloud, Beatport and Dropbox of Engine itself
+        assert(browser_is_on(&controller, "TIDAL") && !browser_is_on(&controller, "SoundCloud") && !browser_is_on(&controller, "TIDA") && !browser_is_on(&controller, ""));
+        signed_out = 1;
+        assert(!browser_is_on(&controller, "TIDAL"));
+        signed_out = 0;
     }
     for (unsigned i = 0; i < sizeof internet / sizeof *internet; i++) {
         snprintf(text, sizeof text, "scope=%s\r\nomni_source=0\n", internet[i]);
         choose(text);
-        assert(needed(&controller, &tidal) == 1);
+        assert(needed(&controller, &tidal) == 1 && !browser_is_on(&controller, "TIDAL"));
         snprintf(text, sizeof text, "scope=%s\nomni_source=1\n", internet[i]); // the drives are listed in every source then
         choose(text);
-        assert(needed(&controller, &tidal) == 0);
+        assert(needed(&controller, &tidal) == 0 && browser_is_on(&controller, "TIDAL"));
     }
     unlink(settings);
     assert(needed(&controller, &tidal) == 1);
@@ -123,6 +181,9 @@ static void check(const char *path) {
     online = 1;
     choose("scope=tidal\n");
     assert(needed(&controller, &tidal) == 0 && load("streaming://TIDAL/Track/77640617") == 0);
+    assert(browser_is_on(&controller, "TIDAL") && browser_is_on(&controller, "SoundCloud") && !browser_is_on(&controller, ""));
+    signed_out = 1;
+    assert(!browser_is_on(&controller, "TIDAL"));
     printf("ok %s\n", found->name);
 }
 

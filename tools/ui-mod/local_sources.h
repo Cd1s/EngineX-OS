@@ -7,6 +7,10 @@
  * CDJ or with Wi-Fi that leads nowhere, selectSourceProvider returned before it opened anything, and LOAD said "No network
  * connection", although nothing here goes to the internet.
  *
+ * After a tap the browser asks once more, in a function of its own: "is the streaming source the one I am on now?". Without internet Engine says
+ * yes only when the browser is there already, so the first tap since the unit was switched on ended without a word, and so did a tap after a USB
+ * drive (hook_net_current).
+ *
  * The same question is answered here with the same two calls into Engine. Only where the answer would be "needs the internet", and
  * only for the provider we show our sources in:
  *   - a LOAD: a song with a number of ours (from SC_LS_FIRST_ID up; TIDAL has none there) goes on, stream-sync has it or says why not. The

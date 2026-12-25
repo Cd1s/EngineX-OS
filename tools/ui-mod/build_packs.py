@@ -1528,6 +1528,9 @@ TIDAL_OPEN_530 = """	function scTidalProvider() {
 			const si = Planck && Planck.librarianController && Planck.librarianController.streamingInterfaceController
 			const wasTidal = !!(si && String(si.selectedProviderName || "").toLowerCase() === "tidal")
 			scSelectPending = !scTidalLoginPending && !scSelectTidal()
+			// #570: Engine asks for the internet when it goes to another provider. From the CDJ to a service it stays on the same one, so it is
+			// asked here: without internet it shows its message, with internet or for a source that needs none it does nothing.
+			if (wasTidal && !scTidalLoginPending && tp && tp.loggedIn && typeof si.selectSourceProvider === "function") si.selectSourceProvider(tp.name)
 			// #451: tapping Beatport while in Offline Library keeps TIDAL as the current
 			// provider, so selectSourceProvider is a no-op; explicitly return to Streaming.
 			if (!scTidalLoginPending && !scSelectPending) {

@@ -17,6 +17,14 @@ cases: cdj       the CDJ's stick opens and a song of it is on the deck
        service   Deezer, which does need the internet: Engine's own answer stays (with OFFLINE_NET=online it opens)
        kept      with OFFLINE_NET=online: a Deezer song that is on the unit already still loads once the internet is gone
        lost      the CDJ is open while the internet goes away and comes back
+       first     the first tap of a finger on the CDJ's row of the SOURCE page, on a unit that has not been online since it was switched on
+                 (OFFLINE_LOGIN says what sign-in Engine finds, OFFLINE_STATE what ConnMan says)
+       film      the same, then as in the reporter's film: Wi-Fi on, a tap, Wi-Fi off, a tap; then a drive and the CDJ again
+       back      from there to a drive and to the CDJ again
+       later     OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit is on, then the CDJ's cable is plugged in
+       account   OFFLINE_LOGIN=tidal: the CDJ without internet, then the DJ's own TIDAL with it, still signed in
+       tapped    a finger on Deezer and on TIDAL, which do need the internet: Engine's own message comes
+       nas       as `first` for the WebDAV server (OFFLINE_NET=wifi)
 """
 import json
 import os
@@ -88,6 +96,135 @@ def open_source(name, playlist, song, deck_shows):
     return found
 
 
+def carrier():
+    """The provider our sources are shown in, as Engine has it now."""
+    return js("({signedIn: (p => p ? !!p.loggedIn : null)(root.scTidalProvider()), chosen: root.scScope, waits: !!root.scSelectPending,"
+              " page: !!PlanckGUI.views.sourceScreenView.visible, category: Planck.getProperty('/Client/Librarian/CollectionCategories').translator.string,"
+              " provider: String(Planck.librarianController.streamingInterfaceController.selectedProviderName || '')})")
+
+
+def finger_on(name, wait=40):
+    """Opens the SOURCE page as its button does and taps a row there with a finger."""
+    js("(v => { if (!v.visible) v.onQuickSourceButtonClicked(); return 1 })(PlanckGUI.views.sourceScreenView)")
+    row = "find(o => typeof o.text === 'string' && /%s/i.test(o.text) && 'font' in o && shown(o))[0]" % name
+    seen = until(lambda: js("!!(%s)" % row), bool, wait)
+    time.sleep(1)
+    if not seen:
+        return False
+    return js("tap(%s)" % row) == "tapped"
+
+
+def first_tap(name, playlist, what, seconds=12):
+    """One tap; what it led to."""
+    before = carrier()
+    tapped = finger_on(name)
+    t = time.time()
+    v = until(on_screen, lambda s: any(re.search(playlist, x) for x in s), seconds)
+    took = time.time() - t
+    shot("%s-%s-%s" % (a.board, NET, re.sub(r"\W+", "-", what)))
+    ok = check(tapped and any(re.search(playlist, x) for x in v), "%s: a tap opens it (%.1f s)" % (what, took), {"before": before, "after": carrier()})
+    if not ok:
+        say("INFO", "%s: on the screen" % what, v[:30])
+    return ok
+
+
+INTERNET = "127.0.0.1 no-internet.example ipv4.connman.inmusicbrands.com\n"  # the services' stand-in and the page Engine checks
+
+
+def network(word):
+    """ConnMan's word for the network, and with "online" the internet itself (the unit's /etc/hosts, which is this very file)."""
+    with open(a.out + "/hosts", "r+") as f:
+        text = f.read().replace(INTERNET, "") + (INTERNET if word == "online" else "")
+        f.seek(0)
+        f.write(text)
+        f.truncate()
+    with open(a.out + "/network", "w") as f:
+        f.write(word)
+    time.sleep(6)
+
+
+CDJ = r"CDJ-3000.*(Tracks|Matrix)"
+
+
+def first_song(what, playlist, song):
+    title = next((x for x in on_screen() if re.search(playlist, x)), None)
+    if check(title and open_list(title, song), "%s: its list opens" % what, title):
+        v, took = press_load(song, song)
+        check(v and v["loaded"] and v["song"].startswith(song), "%s: %s is on the deck %.1f s after the press" % (what, song, took), v)
+
+
+def case_first():
+    if first_tap("^rekordbox", CDJ, "the CDJ, never online"):
+        first_song("the CDJ, never online", CDJ, "Cable One")
+
+
+def case_film():
+    """What the film of #570 shows, tap for tap."""
+    word = open(a.out + "/network").read().strip()
+    case_first()
+    network("online")
+    if first_tap("^rekordbox", CDJ, "the CDJ, Wi-Fi on", 25):
+        first_song("the CDJ, Wi-Fi on", CDJ, "Cable Two")
+    network(word)
+    if first_tap("^rekordbox", CDJ, "the CDJ, Wi-Fi off again"):
+        first_song("the CDJ, Wi-Fi off again", CDJ, "Cable Three")
+    drive_and_back()
+
+
+def case_later():
+    """OFFLINE_CABLE=later OFFLINE_STATE=idle: the unit has been on for a while when the CDJ's cable is plugged in."""
+    time.sleep(20)
+    check("rekordbox" not in js("root.scSources"), "no CDJ before the cable is in")
+    os.system("ip addr add 169.254.10.1/16 brd + dev eth0; ip link set eth0 up")
+    network("ready")
+    if first_tap("^rekordbox", CDJ, "the CDJ, plugged in later"):
+        first_song("the CDJ, plugged in later", CDJ, "Cable One")
+
+
+def drive_and_back():
+    """From the CDJ to a drive and back again, still without internet."""
+    check(finger_on("^STICK$"), "a tap on the drive")
+    v = until(carrier, lambda v: v["category"] == "Planck" and not v["page"], 10)
+    check(v["category"] == "Planck", "the browser is on the drive", v)
+    if first_tap("^rekordbox", CDJ, "the CDJ, after the drive"):
+        first_song("the CDJ, after the drive", CDJ, "Cable Two")
+
+
+def case_back():
+    case_first()
+    drive_and_back()
+
+
+def case_account():
+    """OFFLINE_LOGIN=tidal, a TIDAL account of the DJ's own: still signed in after the CDJ was used without internet."""
+    stored = lambda: json.load(open(a.root + "/data/enginex/state/tidal-auth.json")).get("refreshToken", "")
+    case_first()
+    check(js("root.scTidalLoggedIn"), "the DJ's TIDAL account is known without internet")
+    network("online")
+    check(finger_on("^TIDAL$"), "a tap on TIDAL")
+    seen = until(on_screen, lambda s: any(x == "Mock Set" for x in s), 25)
+    shot("%s-%s-account" % (a.board, NET))
+    check(any(x == "Mock Set" for x in seen) and js("root.scTidalLoggedIn && !root.scTidalSynthetic"), "the DJ's own TIDAL opens as soon as there is internet",
+          {"now": carrier(), "screen": seen[:30]})
+    check(stored().startswith("sandbox-refresh"), "with the account it had before")
+
+
+def case_nas():
+    if first_tap("^Home$|^House$", r"^House|Home", "the WebDAV server, never online"):
+        say("INFO", "on the screen", on_screen()[:30])
+
+
+def case_tapped():
+    for name in ("Deezer", "TIDAL"):
+        finger_on("^%s$" % name)
+        t = time.time()
+        seen = until(on_screen, lambda s: any("etwork connection" in t for t in s), 25)
+        took = time.time() - t
+        shot("%s-%s-tapped-%s" % (a.board, NET, name))
+        check(any("etwork connection" in t for t in seen), "%s: a tap says that there is no connection (%.1f s)" % (name, took), {"now": carrier(), "screen": seen[:30]})
+        clear()
+
+
 def case_cdj():
     open_source("rekordbox$", r"CDJ-3000.*(Tracks|Matrix)", "Cable One", "Cable One")
 
@@ -133,9 +270,6 @@ def case_webdav():
 
 def case_omni():
     """OmniSource (TIDAL_SETTINGS='omni_source=1', TIDAL_STICK the one of preview-sound-sandbox.sh): a service opens for the lists of the drives in it."""
-    # Engine opens the drive it has just found by itself; a DJ taps after that.
-    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
-    time.sleep(3)
     t = time.time()
     js("Planck.getProperty('/GUI/ShowBrowseView').translator.state = true")
     js("root.scOpen('deezer')")
@@ -211,13 +345,17 @@ def case_lost():
         shot("%s-%s-lost-%s" % (a.board, NET, state))
 
 
-CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost}
+CASES = {"cdj": case_cdj, "wav": case_wav, "other": case_other, "webdav": case_webdav, "omni": case_omni, "library": case_library, "kinds": case_kinds, "service": case_service, "kept": case_kept, "lost": case_lost,
+         "first": case_first, "film": case_film, "back": case_back, "later": case_later, "account": case_account, "nas": case_nas, "tapped": case_tapped}
 if not until(lambda: http("/agent/state")["up"], bool, 120, 1):
     say("FAIL", "Engine's UI did not come up")
     sys.exit(1)
 try:
     clear()
     until(lambda: js("root.scUiLoaded"), bool, 30)
+    # Engine opens the drive it has just found by itself, and closes the SOURCE page with it. A DJ taps after that.
+    until(lambda: js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith("STICK"), 20)
+    time.sleep(3)
     say("INFO", "at the start", view())
     for name in a.cases or ["cdj"]:
         CASES[name]()

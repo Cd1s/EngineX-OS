@@ -4754,6 +4754,7 @@ struct engine_build {
     // the provider), canLoadToDeck, the address point of TidalProvider's vtable, where a Track keeps the text of its address, and the places
     // where the question is asked for the transfer of a song (the address after each call): as it is set up, and twice in the downloader.
     uint32_t net_needed_fn, net_can_load_fn, net_tidal_vtable, net_uri_off, net_transfer_at[3];
+    uint32_t net_current_at; // StreamingSourceController::current, where it asks "online?" by itself (net_current_stock)
     uint32_t ls_can_use_stems_fn, ls_can_use_stems_prefix_size;
     uchar ls_can_use_stems_prefix[16];
     uint32_t ls_can_use_stems_qobj_off, ls_can_use_stems_cb_off;
@@ -8648,9 +8649,18 @@ enum { NET_PROVIDER_LOCAL = 27, NET_CONTROLLER_ONLINE = 53 };
 #if defined(__aarch64__)
 static const uchar net_needed_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9, 0x83, 0xff, 0xff, 0x90, 0x63, 0x30, 0x02, 0x91};
 static const uchar net_can_load_prefix[16] = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xf3, 0x53, 0x01, 0xa9};
+// The controller in x0; its session manager's function "online" is compared with the one it nearly always is, and called at `out` if it is another.
+static const uint32_t net_current_stock[7] = {0x90fffd41, 0xf9408c00, 0x91023021, 0xf9400002, 0xf940d442, 0xeb01005f, 0x54000e01};
+static const uint32_t net_current_out[3] = {0x910043f5, 0xd63f0040, 0x17ffff96}; // add x21, sp, #0x10; blr x2; b <the answer is used>
+enum { NET_CURRENT_OUT = 0x1d8, NET_CHOSEN = 0x1f8 }; // net_current_out from net_current_at; the chosen provider's name in the controller
 #else
 static const uchar net_needed_prefix[16] = {0x00, 0xc0, 0x90, 0xe5, 0x84, 0x20, 0x9f, 0xe5, 0xf0, 0x41, 0x6d, 0xe1, 0x01, 0x40, 0xa0, 0xe1};
 static const uchar net_can_load_prefix[16] = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1, 0xf0, 0x81, 0xcd, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1};
+// The controller in r3, its session manager in r0: the manager's function "online" is compared with the one it nearly always is, and called at `out`
+// if it is another.
+static const uint32_t net_current_stock[6] = {0xe59f331c, 0xe5902000, 0xe08f3003, 0xe59220d4, 0xe1520003, 0x1a00008c};
+static const uint32_t net_current_out[3] = {0xe24b606c, 0xe12fff32, 0xeaffff76}; // sub r6, fp, #108; blx r2; b <the answer is used>
+enum { NET_CURRENT_OUT = 0x24c, NET_CHOSEN = 0x104 }; // net_current_out from net_current_at; the chosen provider's name in the controller
 #endif
 typedef int (*net_can_load_fn)(void *controller, void *const *track, uintptr_t deck, void *reason);
 static net_can_load_fn net_can_load_original;
@@ -8701,11 +8711,33 @@ static int hook_net_can_load(void *controller, void *const *track, uintptr_t dec
     return answer;
 }
 
+// "Is the streaming source the one the browser is on?" After a tap the browser goes to a source only if the answer is yes. Without internet Engine
+// says yes only when the browser is there already, so the first tap on a CDJ since the unit was switched on, and every tap after a USB drive, ended
+// without a word (#570, second part). For a source that needs no internet the answer is the one Engine gives when it is online: yes, unless the
+// provider is signed out, which Engine looks at after this.
+static int hook_net_current(void *manager, const char *controller) {
+    if (net_question(manager, NET_CONTROLLER_ONLINE)) return 1;
+    const struct { const void *owner; const uint16_t *text; size_t size; } *chosen = (const void *)(controller + NET_CHOSEN);
+    static const uint16_t tidal[5] = {'T', 'I', 'D', 'A', 'L'};
+    return chosen->size == 5 && chosen->text && !memcmp(chosen->text, tidal, sizeof tidal) && sc_ls_shown_local(net_settings);
+}
+
 static int install_local_sources(uintptr_t base, size_t page) {
     if (!hf_on(HF_GATEWAY) || !build->net_needed_fn) return 0;
-    const uintptr_t needed = base + build->net_needed_fn, can_load = base + build->net_can_load_fn;
+    const uintptr_t needed = base + build->net_needed_fn, can_load = base + build->net_can_load_fn, current = base + build->net_current_at;
     if (memcmp((const void *)needed, net_needed_prefix, sizeof net_needed_prefix) ||
-        memcmp((const void *)can_load, net_can_load_prefix, sizeof net_can_load_prefix)) return 0;
+        memcmp((const void *)can_load, net_can_load_prefix, sizeof net_can_load_prefix) ||
+        memcmp((const void *)current, net_current_stock, sizeof net_current_stock) ||
+        memcmp((const void *)(current + NET_CURRENT_OUT), net_current_out, sizeof net_current_out)) return 0;
+    // The comparison goes; Engine's own call of "another function" is used for ours, with the controller as its second argument.
+#if defined(__aarch64__)
+    const struct { uint32_t code[4]; uintptr_t function; } ask = {{0xaa0003e1 /* mov x1, x0 */, net_current_stock[1], 0x58000042 /* ldr x2, function */,
+        0x14000000 | (NET_CURRENT_OUT - 12) / 4 /* b out */}, (uintptr_t)hook_net_current};
+#else
+    const struct { uint32_t code[3]; uintptr_t function; } ask = {{0xe1a01003 /* mov r1, r3 */, 0xe59f2000 /* ldr r2, function */,
+        0xea000000 | (NET_CURRENT_OUT - 16) / 4 /* b out */}, (uintptr_t)hook_net_current};
+#endif
+    _Static_assert(sizeof ask <= sizeof net_current_stock, "the comparison's own room");
     net_can_load_original = (net_can_load_fn)function_trampoline(can_load, page);
     if (!net_can_load_original) return 0;
     net_tidal_vtable = base + build->net_tidal_vtable;
@@ -8713,6 +8745,7 @@ static int install_local_sources(uintptr_t base, size_t page) {
     for (int i = 0; i < 3; i++) net_transfer_at[i] = base + build->net_transfer_at[i];
     redirect_function(HF_GATEWAY, can_load, hook_net_can_load, page);
     redirect_function(HF_GATEWAY, needed, hook_net_needed, page);
+    patch_bytes(HF_GATEWAY, current, &ask, sizeof ask, page);
     fprintf(stderr, "engine-ui-hook: local sources open without internet\n");
     return 1;
 }
@@ -9508,7 +9541,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x08, .ls_sas_direction_off = 40,
      .ls_sas_active_src_off = 0xa0, .ls_sas_pending_src_off = 0xa8, .ls_sas_start_sample_off = 0xc0,
      .ls_sas_gain_off = {0x11c, 0x154, 0x18c, 0x1c4},
-     .net_needed_fn = 0x9adfa0, .net_can_load_fn = 0xa048e0, .net_tidal_vtable = 0x2ebe4f0, .net_uri_off = 0x190, .net_transfer_at = {0x9c1858, 0x1bc2458, 0x1bc26c0},
+     .net_needed_fn = 0x9adfa0, .net_can_load_fn = 0xa048e0, .net_tidal_vtable = 0x2ebe4f0, .net_uri_off = 0x190, .net_transfer_at = {0x9c1858, 0x1bc2458, 0x1bc26c0}, .net_current_at = 0x9f56a8,
      .ls_can_use_stems_fn = 0xf7826c, .ls_can_use_stems_prefix_size = 16,
      .ls_can_use_stems_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xbe, 0xa9,
                                  0xe1, 0x03, 0x00, 0xaa, 0xfd, 0x03, 0x00, 0x91},
@@ -9733,7 +9766,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
-     .net_needed_fn = 0x86ef98, .net_can_load_fn = 0x8d12c0, .net_tidal_vtable = 0x2cd5c8c, .net_uri_off = 0x110, .net_transfer_at = {0x87e480, 0x1d2cd94, 0x1d2d06c},
+     .net_needed_fn = 0x86ef98, .net_can_load_fn = 0x8d12c0, .net_tidal_vtable = 0x2cd5c8c, .net_uri_off = 0x110, .net_transfer_at = {0x87e480, 0x1d2cd94, 0x1d2d06c}, .net_current_at = 0x8c2184,
      .ls_can_use_stems_fn = 0xeabb94, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
@@ -9809,7 +9842,7 @@ static const struct engine_build engine_builds[] = {
      .ls_sas_playback_state_off = 0x04, .ls_sas_direction_off = 20,
      .ls_sas_active_src_off = 0x64, .ls_sas_pending_src_off = 0x68, .ls_sas_start_sample_off = 0x78,
      .ls_sas_gain_off = {0xc4, 0xf4, 0x124, 0x154},
-     .net_needed_fn = 0x880c6c, .net_can_load_fn = 0x8d15c0, .net_tidal_vtable = 0x2d57824, .net_uri_off = 0x110, .net_transfer_at = {0x898234, 0x1d9450c, 0x1d947e4},
+     .net_needed_fn = 0x880c6c, .net_can_load_fn = 0x8d15c0, .net_tidal_vtable = 0x2d57824, .net_uri_off = 0x110, .net_transfer_at = {0x898234, 0x1d9450c, 0x1d947e4}, .net_current_at = 0x8ece78,
      .ls_can_use_stems_fn = 0xebc784, .ls_can_use_stems_prefix_size = 8,
      .ls_can_use_stems_prefix = {0x00, 0x30, 0xa0, 0xe1, 0x1c, 0x00, 0x90, 0xe5},
      .ls_can_use_stems_qobj_off = 0x18, .ls_can_use_stems_cb_off = 0x1c,
