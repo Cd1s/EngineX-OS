@@ -141,23 +141,43 @@ def heard(start, count):
     return x[:, 0], x
 
 
-def places(x, sr, kind):
-    """When the beats of the songs of this kind are heard, in seconds, and how loud each mark is."""
+def echo(x, sr, kind):
+    """How much each place of the sound looks like the mark of the songs of this kind."""
     m = mark(kind, sr)
     size = 1 << int(np.ceil(np.log2(len(x) + len(m))))
     f = np.fft.fft(x, size) * np.conj(np.fft.fft(m, size))
     f[size // 2 + 1:] = 0
     f[1:size // 2] *= 2
-    e = np.abs(np.fft.ifft(f))[:len(x) - len(m)]
-    out, i, top = [], 0, np.percentile(e, 99.9)
-    while i < len(e):
-        if e[i] > max(top / 4, 1e-4):
-            j = i + int(np.argmax(e[i:i + int(0.02 * sr)]))
-            out.append((j / sr, e[j]))
-            i = j + int(0.2 * sr)
-        else:
+    return np.abs(np.fft.ifft(f))[:len(x) - len(m)]
+
+
+def apart(x, sr, kinds, start, end):
+    """How far each beat of the song that comes is from the nearest one of the song that goes, in ms. The one that goes gets quieter all the time, so
+    its beat is looked for around each beat of the other, and only one that stands out counts."""
+    old, new = echo(x, sr, kinds[0]), echo(x, sr, kinds[1])
+    i, last, top, out = int((start + 0.15 * (end - start)) * sr), int((start + 0.9 * (end - start)) * sr), np.percentile(new, 99.9), []
+    while i < last:
+        if new[i] <= top / 5:
             i += 1
+            continue
+        j = i + int(np.argmax(new[i:i + int(0.02 * sr)]))
+        w = old[max(0, j - int(0.17 * sr)):j + int(0.17 * sr)]
+        k = int(np.argmax(w))
+        if w[k] > 6 * np.median(w):
+            out.append(1000.0 * (max(0, j - int(0.17 * sr)) + k - j) / sr)
+        i = j + int(0.2 * sr)
     return out
+
+
+def levels(x, sr, beat, start, end):
+    """The level of whole bars in the transition against the song before it and the one after it, in dB: lowest and highest."""
+    win = int(4 * beat * sr)
+    y = x[int(0.5 * sr):]
+    rms = np.array([np.sqrt(np.mean(y[k:k + win] ** 2)) for k in range(0, len(y) - win, win // 8)])
+    at = np.arange(len(rms)) * (win // 8) / sr + 0.5
+    before, after = np.median(rms[at + win / sr < start]), np.median(rms[at > end + 0.3])
+    inside = rms[(at > start - win / sr) & (at < end)]
+    return 20 * np.log10(inside.min() / min(before, after)), 20 * np.log10(inside.max() / max(before, after))
 
 
 def prepare(count=len(SONGS)):
@@ -358,28 +378,17 @@ def judge(names, ends, looks, mixes):
         what = "%s to %s" % (s_out, s_in)
         begin_, end_ = one["frames"], two["frames"]
         mono, x = heard(begin_ - 4 * sr, end_ - begin_ + 8 * sr)
-        tops.append(float(np.abs(x[:, :2]).max()))
+        tops.append(float(np.abs(x[:, :4] if PLAYER else x[:, :2]).max()))
         kinds = names.index(s_out) % 2, names.index(s_in) % 2
-        a_, b_ = places(mono, sr, kinds[0]), places(mono, sr, kinds[1])
         span = (4.0, 4.0 + (end_ - begin_) / sr)
+        beat = 60.0 / max(60, two["decks"][j]["bpm"] or 120)
+        np.savez_compressed("%s/mix-%s-%s.npz" % (a.out, s_out[3:5], s_in[3:5]), x=mono.astype("f4"), sr=sr, kinds=kinds, span=span, beat=beat, in_time=one["inTime"])
         if one["inTime"] and kinds[0] != kinds[1]:
-            mine = [t for t, e in b_ if span[0] + 0.15 * (span[1] - span[0]) < t < span[1] - 0.1 * (span[1] - span[0])]
-            theirs = np.array([t for t, e in a_])
-            off = [1000 * float(t - theirs[np.argmin(np.abs(theirs - t))]) for t in mine] if len(theirs) else []
-            off = [o for o in off if abs(o) < 200]
+            off = apart(mono, sr, kinds, *span)
             worst = max(map(abs, off)) if off else 999
             most_apart.append(worst)
             check(len(off) >= 4 and worst < 5, "%s: the beats fall together" % what, "%d beats, %.2f ms at the most" % (len(off), worst))
-        # the level: whole beats, before, in and after the transition
-        beat = 60.0 / max(60, two["decks"][j]["bpm"] or 120)
-        win = int(4 * beat * sr)
-        y = mono[int(0.5 * sr):]
-        rms = np.array([np.sqrt(np.mean(y[k:k + win] ** 2)) for k in range(0, len(y) - win, win // 8)])
-        at = np.arange(len(rms)) * (win // 8) / sr + 0.5
-        before, after = np.median(rms[at + win / sr < span[0]]), np.median(rms[at > span[1] + 0.3])
-        inside = rms[(at > span[0] - win / sr) & (at < span[1])]
-        ref_low, ref_high = min(before, after), max(before, after)
-        low, high = db(inside.min() / ref_low), db(inside.max() / ref_high)
+        low, high = levels(mono, sr, beat, *span)
         lows.append(low), highs.append(high)
         check(low > -1.6 and high < 1.6, "%s: no hole and no bump" % what, "%.2f to %+.2f dB, %.1f s, in time %s" % (low, high, (end_ - begin_) / sr, one["inTime"]))
         # it ends with the sound of the old song
