@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
@@ -83,8 +84,9 @@ type cdjAnalysis struct {
 }
 
 type cdjStreams struct {
-	s   *Server
-	ctx context.Context
+	s    *Server
+	ctx  context.Context
+	open atomic.Bool // New is done: the exporter runs before that and asks at once
 
 	mu      sync.Mutex
 	ids     map[string]uint32 // "service:id" -> track id, for good
@@ -124,6 +126,10 @@ func newCDJStreams(s *Server) *cdjStreams {
 
 func (c *cdjStreams) close() { c.wg.Wait() }
 
+// begin is New's last word. Everything here that reads the Server (the stores, the gateway, the jobs) comes after it: without a first look
+// there is no song, and without a song nobody gets a cover, an analysis or a file.
+func (c *cdjStreams) begin() { c.open.Store(true) }
+
 // idOf is a song's track id, or a list's: the same after a restart and whatever else comes and goes, unlike a number handed out in turn. A
 // CDJ remembers songs by it, and asks for the list on its screen by it again when it scrolls.
 // Caller holds c.mu.
@@ -160,7 +166,7 @@ func (c *cdjStreams) stampOf() string {
 func (c *cdjStreams) Library() *rekordbox.Library {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now := time.Now(); !c.looking && now.Sub(c.looked) >= cdjLookEvery && c.ctx.Err() == nil {
+	if now := time.Now(); c.open.Load() && !c.looking && now.Sub(c.looked) >= cdjLookEvery && c.ctx.Err() == nil {
 		c.looked, c.looking = now, true
 		c.wg.Add(1)
 		go func() {

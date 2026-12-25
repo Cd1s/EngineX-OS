@@ -296,3 +296,30 @@ func cdjWaveData(a *rekordbox.Analysis) []byte {
 	}
 	return nil
 }
+
+// The exporter runs while New still sets the service up, and asks for the songs at once. Nothing of the half built service may be read then.
+func TestTheSongsAreNotLookedForInAHalfBuiltService(t *testing.T) {
+	s := &Server{closed: make(chan struct{})} // no store, no gateway, no jobs: a look would end here
+	c := newCDJStreams(s)
+	for range 3 {
+		if c.Library() != nil || c.SongOf("/data/a.mp3") != 0 || c.Cover(1) != nil || c.Analysis(1, 0) != nil {
+			t.Fatal("a song before there is one")
+		}
+		c.Opened(1)
+		c.Loading(1)
+		if _, err := c.Open(1); err == nil {
+			t.Fatal("a file before there is one")
+		}
+	}
+	c.mu.Lock()
+	looked := c.looking || !c.looked.IsZero()
+	c.mu.Unlock()
+	if looked {
+		t.Fatal("a look at the songs began before the service was built")
+	}
+	close(s.closed)
+	c.close()
+	if b := newCDJBench(t, t.TempDir(), t.TempDir()); !b.c.open.Load() {
+		t.Fatal("New is done, and the songs are never looked for")
+	}
+}
