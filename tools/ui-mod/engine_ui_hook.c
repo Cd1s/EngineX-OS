@@ -79,6 +79,7 @@
 #include "dvs_run.h"
 #include "dvs_read.h"
 #include "dvs_slip.h"
+#include "dvs_missing.h"
 #include "mixer_inputs.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
@@ -1280,6 +1281,54 @@ static void dvs_deck2_settle(unsigned pair, uint64_t now_ms) {
         fprintf(stderr, "engine-ui-hook: DVS: Deck 2 has its record on %s\n", pair - 1u == dvs_mic_pair ? "MIC 1 and MIC 2" : "AUX");
     }
     pthread_mutex_unlock(&dvs_pair_mu);
+}
+
+/* A deck whose turntable's input is silent, or has only one side, says why (dvs_missing.h): SC LIVE 4 has a switch MIC 2 / AUX on its back. What it was
+ * seen to do is kept, for the unit will never do anything else, and the next set may begin with it at the wrong place. The DVS worker's. */
+static struct dvs_missing dvs_miss;
+static uint8_t dvs_missing_now;   /* DVS_MISSING_*, for the status */
+static int dvs_miss_loaded;
+static const char *dvs_switch_path = UI_ROOT "/dvs-switch";
+static int dvs_rear_switch(void); /* DVS_REAR_*, beside the selector of #171 */
+
+static void dvs_missing_keep(void) {
+    char tmp[256], text[48];
+    const int n = snprintf(text, sizeof text, "cut=%u through=%u\n", dvs_miss.cut, dvs_miss.through);
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", dvs_switch_path) >= (int)sizeof tmp) return;
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    const int ok = write(fd, text, (size_t)n) == n;
+    if (close(fd) == 0 && ok) (void)rename(tmp, dvs_switch_path);
+    else (void)unlink(tmp);
+}
+
+static void dvs_missing_listen(const uint16_t chan[DVS_RT_MAX_CHANNELS], uint32_t frames, unsigned rate) {
+    pthread_mutex_lock(&dvs_pair_mu);
+    const unsigned mics = dvs_mic_pair;
+    const uint32_t read = dvs_pairs_read(), aux_bit = mics < 4u ? dvs_hush_inputs & ~(UINT32_C(1) << mics) : 0u;
+    pthread_mutex_unlock(&dvs_pair_mu);
+    if (!aux_bit) return; /* no unit with a turntable on its microphones */
+    if (!dvs_miss_loaded) {
+        char line[48] = "";
+        unsigned cut = 0u, through = 0u;
+        dvs_miss_loaded = 1;
+        if (alsa_read_trimmed_line(dvs_switch_path, line, sizeof line)) (void)sscanf(line, "cut=%u through=%u", &cut, &through);
+        dvs_miss.through = (uint8_t)(through & 3u);
+        dvs_miss.cut = (uint8_t)(cut & 3u & ~through);
+        dvs_missing_rest(&dvs_miss);
+    }
+    const unsigned aux = (unsigned)__builtin_ctz(aux_bit);
+    const uint16_t al = chan[aux * 2u], ar = chan[aux * 2u + 1u], peak[3] = {chan[mics * 2u], chan[mics * 2u + 1u], al > ar ? al : ar};
+    const uint8_t cut = dvs_miss.cut, through = dvs_miss.through;
+    dvs_missing_hear(&dvs_miss, dvs_rear_switch(), peak, frames, rate);
+    __atomic_store_n(&dvs_missing_now, (uint8_t)dvs_missing_what(&dvs_miss, (read & aux_bit) != 0u, (read & UINT32_C(1) << mics) != 0u), __ATOMIC_RELAXED);
+    if (dvs_miss.cut == cut && dvs_miss.through == through) return;
+    const uint8_t cuts = dvs_miss.cut & ~cut, passes = dvs_miss.through & ~through;
+    if (cuts & DVS_AUX_AT_MIC2) fprintf(stderr, "engine-ui-hook: DVS: the switch on the back cuts AUX off when it stands at MIC 2\n");
+    if (cuts & DVS_MIC2_AT_AUX) fprintf(stderr, "engine-ui-hook: DVS: the switch on the back cuts MIC 2 off when it stands at AUX\n");
+    if (passes & DVS_AUX_AT_MIC2) fprintf(stderr, "engine-ui-hook: DVS: AUX arrives although the switch on the back stands at MIC 2\n");
+    if (passes & DVS_MIC2_AT_AUX) fprintf(stderr, "engine-ui-hook: DVS: MIC 2 arrives although the switch on the back stands at AUX\n");
+    dvs_missing_keep();
 }
 
 /* Settings and capture-open threads, under dvs_pair_mu, before a deck is published in active_mask. 0: no memory, DVS stays off. */
@@ -4534,6 +4583,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
         if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
     }
     h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
+    h->missing = __atomic_load_n(&dvs_missing_now, __ATOMIC_RELAXED);
     h->drive = (uint8_t)__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
     h->dropped = __atomic_load_n(&dvs_ring.dropped, __ATOMIC_RELAXED);
     h->dup_frames = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
@@ -4662,6 +4712,8 @@ static void *dvs_worker_thread(void *arg) {
                 close(sock_fd);
                 sock_fd = -1;
             }
+            dvs_missing_rest(&dvs_miss);
+            __atomic_store_n(&dvs_missing_now, DVS_MISSING_NOTHING, __ATOMIC_RELAXED);
             struct dvs_pair_ear ear[4];
             memcpy(ear, in.ear, sizeof ear);
             dvs_inputs_forget(&in);
@@ -4697,6 +4749,7 @@ static void *dvs_worker_thread(void *arg) {
             if (blk_rate >= 8000u && blk_rate <= 192000u) cur_rate = blk_rate;
             if (nf > DVS_IPC_MAX_FRAMES) nf = DVS_IPC_MAX_FRAMES;
             dvs_inputs_listen(&in, pcm, nf, cur_rate, now_ms);
+            dvs_missing_listen(chan_peaks, nf, cur_rate);
             if (sock_fd >= 0) {
                 dvs_fill_ipc_hdr(&hdr, cur_rate, bound, want, pair_peaks, chan_peaks, &in, now_ms);
                 hdr.frames = (uint16_t)nf;
@@ -7214,6 +7267,7 @@ static void (*aux_process_native)(void *, void *);
 static void (*aux_control_native)(void *, void *, uintptr_t, uintptr_t);
 static void *(*aux_init_native)(void *, void *, void *, void *, uintptr_t);
 static int aux_input_select; // native constructor's Mic2 default; published at construction
+static int aux_input_told;   // the selector was set since: the panel says at every start where the switch stands
 static int aux_ready;
 
 #ifdef ENGINE_UI_HOOK_AUX_TRACE
@@ -9034,6 +9088,23 @@ static void aux_call_native(void *mixer, void *buffers) {
 #endif
 }
 
+/* The switch on SC LIVE 4's back, as Engine has it from the panel. Until the panel has spoken Engine only has its default, MIC 2, and what is heard then says nothing
+ * about the switch. A panel that has said nothing for a minute has nothing else to say: it stands at MIC 2. */
+enum { DVS_REAR_WAIT_MS = 60000 };
+static uint64_t dvs_rear_from;
+static int dvs_rear_switch(void) {
+    static int last;
+    if (!aux_ready) return DVS_REAR_NONE;
+    if (!__atomic_load_n(&aux_input_told, __ATOMIC_ACQUIRE)) {
+        const uint64_t now = mono_ms_now();
+        if (!dvs_rear_from) dvs_rear_from = now;
+        if (now - dvs_rear_from < DVS_REAR_WAIT_MS) return DVS_REAR_NONE;
+    }
+    const int selected = __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE);
+    if (selected >= 0) last = selected == 1 ? DVS_REAR_AUX : DVS_REAR_MIC2; /* negative: it is being moved */
+    return last;
+}
+
 static void sclive_aux_process(void *mixer, void *buffers) {
 #ifdef ENGINE_UI_HOOK_AUX_TRACE
     unsigned tid = (unsigned)syscall(SYS_gettid);
@@ -9125,6 +9196,7 @@ static void sclive_aux_changed(void *control, void *property, uintptr_t a, uintp
         if (selected != previous) __atomic_fetch_add(&sclive_aux_trace[10], 1, __ATOMIC_RELAXED);
 #endif
         __atomic_store_n(&aux_input_select, selected == 1 ? 1 : 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&aux_input_told, 1, __ATOMIC_RELEASE);
     }
 }
 

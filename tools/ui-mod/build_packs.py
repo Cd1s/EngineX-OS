@@ -2071,7 +2071,35 @@ SERVICES_MAIN = """
 			root["scDvsWidth" + d] = width
 		}
 	}
-	onScDvsAnyActiveChanged: if (!scDvsAnyActive) scDvsReleaseAll()
+	// What the input of a deck with DVS lacks, in the hook's word for it (dvs_missing.h): "" while nothing is known to be wrong.
+	property string scDvsMissing: ""
+	// On top of whatever is on the screen, for a while: when it begins, and again with every song that comes onto a deck that this keeps from its record, for then
+	// the DJ is about to use it.
+	property bool scDvsMissingShown: false
+	property string scDvsMissingSaid: ""
+	function scDvsMissingText() {
+		switch (scDvsMissing) {
+		case "aux": return scT("Nothing arrives on AUX. If its record is turning, put the switch on the back at AUX: it stands at MIC 2.")
+		case "auxcut": return scT("AUX is cut off while the switch on the back stands at MIC 2: put it at AUX.")
+		case "mic2switch": return scT("Only MIC 1 (left) arrives, MIC 2 (right) is silent, and the switch on the back stands at AUX: put it at MIC 2.")
+		case "oneonly": return scT("The switch on the back lets through either AUX or MIC 2, not both, so this unit takes one turntable at a time: on AUX with the switch at AUX, or on MIC 1 and MIC 2 with the switch at MIC 2.")
+		case "mic1": return scT("Only MIC 2 (right) arrives, MIC 1 (left) is silent: check its cable.")
+		case "mic2": return scT("Only MIC 1 (left) arrives, MIC 2 (right) is silent: check its cable.")
+		}
+		return ""
+	}
+	function scDvsMissingTell(word) {
+		scDvsMissing = word
+		const decks = word === "oneonly" ? [1, 2] : word.indexOf("aux") === 0 && scDvsDeck1 !== "off" ? [1] : [2]
+		const song = d => ["/Track/TrackNetworkPath", "/Track/TrackUri"].map(p => root.scTr("/Engine/Deck" + d + p)).map(t => t ? String(t.string) : "").join(" ") // a streamed one has no path
+		const said = scDvsMissingText() === "" ? "" : [word].concat(decks.map(song)).join(" | ")
+		if (said === scDvsMissingSaid) return
+		scDvsMissingSaid = said
+		scDvsMissingShown = said !== ""
+		scDvsMissingTimer.restart()
+	}
+	Timer { id: scDvsMissingTimer; interval: 15000; onTriggered: root.scDvsMissingShown = false }
+	onScDvsAnyActiveChanged: if (!scDvsAnyActive) { scDvsMissingTell(""); scDvsReleaseAll() }
 	// Asked again as soon as it is answered. The service holds the answer back while nothing has changed that this page goes by (`last`), so a record that
 	// plays costs an answer every two seconds and not one a picture, up to sixty: what is thrown away makes Engine clear its memory, and every waveform
 	// stands still meanwhile (#506).
@@ -2098,6 +2126,7 @@ SERVICES_MAIN = """
 							if (item && item.deck >= 1 && item.deck <= 4) map[item.deck] = item
 						}
 						root.scDvsSnap = map
+						root.scDvsMissingTell(root.scDvsAnyActive ? String(obj.missing || "") : "")
 					}
 				} catch (e) {}
 			}
@@ -12287,6 +12316,32 @@ USB_PREPARING_BANNER = """
 				}
 			}
 		}
+		// A turntable whose input is silent: the deck would stand there and nobody would know why (#333). Touches go through it.
+		Rectangle {
+			objectName: "EngineX_DvsMissingBanner"
+			enabled: false
+			visible: root.scDvsMissingShown && root.scDvsMissing !== ""
+			z: 900
+			anchors.horizontalCenter: parent.horizontalCenter
+			y: 70
+			height: scDvsMissingLabel.implicitHeight + 24
+			width: Math.min(parent.width - 32, 760)
+			radius: 8
+			color: Style.surface03Color
+			border.width: 1
+			border.color: Style.active01Color
+			Text {
+				id: scDvsMissingLabel
+				anchors.centerIn: parent
+				width: parent.width - 32
+				horizontalAlignment: Text.AlignHCenter
+				wrapMode: Text.WordWrap
+				text: "DVS: " + root.scDvsMissingText()
+				color: Style.font02Color
+				font.pixelSize: 20
+				font.family: root.robotoMediumFontLoader.name
+			}
+		}
 		Rectangle {
 			objectName: "EngineX_UsbPreparingBanner"
 			enabled: false
@@ -13608,6 +13663,16 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			color: root.scDvsDeck2 !== "off" ? "#f0a030" : "#9a9a9a"
 			font.pixelSize: 16
 			text: "Deck 2 takes its turntable from MIC 1 (left) and MIC 2 (right). Both microphones are silent while DVS Deck 2 is on."
+		},
+		Text {
+			objectName: "EngineX_DvsMissing"
+			visible: root.scDvsMissing !== ""
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#f0a030"
+			font.pixelSize: 16
+			text: root.scDvsMissingText()
 		},
 		EntryBase.ListEntry {
 			text: "DVS Deck 3"

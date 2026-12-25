@@ -14,7 +14,7 @@
 #                               30-profile-library-analysis-engine.png (use it with DOC_SHOT_SET_PROPS='{"scAnalyzer":"beatgridx"}');
 #                               DOC_SHOT_PAGES="colorfx" renders Profile -> Playback on an all-in-one with the Color FX rows,
 #                               written as 33-profile-playback-color-fx.png; use it with DOC_SHOT_BOARD=JC11;
-#                               playback (16), layout (11), mixer (38), mic (39), stemsfx (40) and tracksound (43): see the page list below)
+#                               playback (16), layout (11), mixer (38), mic (39), stemsfx (40), tracksound (43) and dvs (no picture of the site): see the page list below)
 #   DOC_SHOT_SETTINGS_COPY=1   Render Settings -> Copy (21b) in 3 languages
 #   DOC_SHOT_PROFILES=1        Render Profile -> Playback (16) and Display (17) in 3 languages
 #   DOC_SHOT_USB_PROFILE=1     Render the Load drive profile prompt (21a) in 3 languages
@@ -856,6 +856,10 @@ if [ "${DOC_SHOT_ALL:-0}" = 1 ] || [ "${DOC_SHOT_SETTINGS_PAGES:-0}" = 1 ]; then
                 # Profile -> Playback, the Track Sound row (43)
                 cctab=ControlCenterTabNameUserProfile
                 tabs='["Playback", "播放", "Reproducción"]'; rows='["Track Sound", "曲目声音", "曲目聲音", "Sonido del track"]'
+            elif [ "$page" = dvs ]; then
+                # Profile -> Playback, the DVS rows (an SC LIVE 4 image, DOC_SHOT_BOARD=JP21, DOC_SHOT_SET_PROPS='{"scDvsDeck1":"auto","scDvsDeck2":"auto","scDvsMissing":"oneonly"}')
+                cctab=ControlCenterTabNameUserProfile
+                tabs='["Playback", "播放", "Reproducción"]'; rows='["DVS Deck 2", "DVS 碟轨 2", "DVS 碟軌 2"]'
             elif [ "$page" = stemsfx ]; then
                 # Profile -> Playback, the Stems FX Pads row and its note (DOC_SHOT_BOARD=JC11, DOC_SHOT_SET_PROPS='{"scStemsFx":true}')
                 cctab=ControlCenterTabNameUserProfile

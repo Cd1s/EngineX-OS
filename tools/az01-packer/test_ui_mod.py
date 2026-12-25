@@ -31182,6 +31182,47 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
             self.assertRegex(src, r'text: "DVS Deck %d"\n\s*visible: root\.scDvsDecks >= %d\n' % (deck, deck))
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
+
+    def test_a_silent_input_is_said_in_plain_words(self):
+        """#333, SC LIVE 4: a deck whose turntable cannot arrive (the switch on the back, one of two cables) says so on the screen: the decoder's words and
+        the page's are the same, each has its sentence in four languages, and it is the one the Web Console shows."""
+        repo = Path(__file__).resolve().parents[2]
+        src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        page = (repo / "pkg/webui/index.html").read_text(encoding="utf-8")
+        daemon = (repo / "tools/dvs/dvsd.c").read_text(encoding="utf-8")
+        words = re.findall(r'\[DVS_MISSING_[A-Z0-9_]+\] = "([a-z0-9]+)"', daemon)
+        kinds = re.search(r"DVS_MISSING_NOTHING = 0,(.*?)DVS_MISSING_KINDS", (repo / "tools/ui-mod/dvs_missing.h").read_text(encoding="utf-8"), re.S)[1]
+        self.assertEqual(len(words), len(re.findall(r"^\s*DVS_MISSING_", kinds, re.M)))
+        function = PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingText")
+        said = dict(re.findall(r'case "([a-z0-9]+)": return scT\("(.*?)"\)', function))
+        self.assertEqual(sorted(said), sorted(words))
+        for word, text in said.items():
+            self.assertEqual(len(set(rows[text])), 4, word)
+            console = re.search(r"^dvsMissing_%s:\[(.*?)\],$" % word, page, re.M)[1]
+            self.assertEqual([t.strip("'") for t in console.split("','")], rows[text], word)
+        # In the settings for as long as it is so, and once over whatever is on the screen; it takes no touch away from what lies below.
+        self.assertRegex(src, r'objectName: "EngineX_DvsMissing"\n\s*visible: root\.scDvsMissing !== ""\n')
+        banner = re.search(r'objectName: "EngineX_DvsMissingBanner"\n(.*?)\n\t\t}\n', src, re.S)[1]
+        self.assertIn("enabled: false", banner)
+        self.assertIn('root.scDvsMissingTell(root.scDvsAnyActive ? String(obj.missing || "") : "")', src)
+        # Said when it begins, and again for every song that comes onto the deck it keeps from its record; not for the other deck's songs, not twice for one.
+        script = '''const assert = require("node:assert/strict");
+let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "auto", restarts = 0;
+const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b"};
+const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]})};
+%s
+%s
+function tell(word, again) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, again, word + JSON.stringify(song)); assert.equal(scDvsMissing, word) }
+tell("", false); assert.equal(restarts, 0);
+tell("auxcut", true); tell("auxcut", false); song[2] = "c"; tell("auxcut", false); song[1] = "d"; tell("auxcut", true); tell("auxcut", false);
+tell("mic2switch", true); song[1] = "e"; tell("mic2switch", false); song[2] = "f"; tell("mic2switch", true);
+tell("oneonly", true); song[1] = "g"; tell("oneonly", true); song[2] = "h"; tell("oneonly", true); tell("oneonly", false);
+scDvsDeck1 = "off"; tell("aux", true); song[1] = "i"; tell("aux", false); song[2] = "j"; tell("aux", true); // Deck 2 alone is on AUX
+tell("", false); tell("something new", false); tell("aux", true);
+''' % (function, PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingTell"))
+        run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         self.assertIn('ExternalScratchWheelTouch', src)
         self.assertIn('ExternalScratchWheelMove', src)
         self.assertIn('id: scDvsTimer', src)

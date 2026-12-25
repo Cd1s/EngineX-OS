@@ -3992,7 +3992,8 @@ func readDVSStatus() ([]byte, string) {
 		return none, "none"
 	}
 	var st struct {
-		Decks []struct {
+		Missing string `json:"missing"` // what a turntable's input lacks, for the unit's screen
+		Decks   []struct {
 			Deck, CarrierHz, NeedleSeq    int
 			Active, Drive, Heard, Locked  bool
 			Speed, NeedleMs, NeedleSkipMs float64
@@ -4016,5 +4017,5 @@ func readDVSStatus() ([]byte, string) {
 	if sig.Len() == 0 {
 		return b, "none"
 	}
-	return b, sig.String()
+	return b, sig.String() + st.Missing
 }

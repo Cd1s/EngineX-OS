@@ -888,6 +888,70 @@ static void test_system_one_race(void) {
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
 }
 
+/* SC LIVE 4's switch (#333): the worker hears the right inputs, what it learns about the switch is kept in a file, and the next start begins with that. */
+static void switch_run(int seconds, int rear, uint16_t mic1, uint16_t mic2, uint16_t aux) {
+    __atomic_store_n(&aux_input_select, rear == DVS_REAR_AUX, __ATOMIC_RELEASE);
+    const uint16_t chan[DVS_RT_MAX_CHANNELS] = {live4 ? aux : mic1, live4 ? 0 : mic2, live4 ? mic1 : aux, live4 ? mic2 : 0};
+    for (int i = 0; i < seconds * 100; i++) dvs_missing_listen(chan, 441u, 44100u);
+}
+static void switch_forgets(void) { memset(&dvs_miss, 0, sizeof dvs_miss); dvs_miss_loaded = 0; }
+static void switch_says(const char *path, const char *want) {
+    char line[48] = "";
+    assert(alsa_read_trimmed_line(path, line, sizeof line) == (*want != 0) && !strcmp(line, want));
+}
+static void test_rear_switch(const char *dir) {
+    char path[300];
+    snprintf(path, sizeof path, "%s/dvs-switch", dir);
+    dvs_switch_path = path;
+    aux_ready = live4;
+    one_decks(3u);
+    switch_forgets();
+    if (!live4) { /* SYSTEM ONE has no such switch: only a cable can be the reason */
+        switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_missing_now == DVS_MISSING_NOTHING);
+        switch_run(3, DVS_REAR_MIC2, 9000, 0, 9000); assert(dvs_missing_now == DVS_MISSING_MIC2);
+        switch_run(3, DVS_REAR_AUX, 0, 9000, 9000); assert(dvs_missing_now == DVS_MISSING_MIC1);
+        switch_says(path, "");
+        return;
+    }
+    /* The unit starts with the switch at AUX and its record turning. Engine takes it for MIC 2 until the panel has spoken: that is no proof of anything. */
+    aux_input_told = 0; dvs_rear_from = 0;
+    switch_run(5, DVS_REAR_MIC2, 9000, 0, 9000); assert(dvs_miss.rear == DVS_REAR_NONE && !dvs_miss.cut && !dvs_miss.through);
+    aux_input_told = 1;
+    switch_run(5, DVS_REAR_AUX, 9000, 0, 9000); assert(dvs_missing_now == DVS_MISSING_SWITCH && !dvs_miss.cut && !dvs_miss.through);
+    switch_says(path, "");
+    switch_forgets();
+    aux_input_told = 0; dvs_rear_from = mono_ms_now() - DVS_REAR_WAIT_MS; /* a minute without a word: it stands at MIC 2 */
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_miss.rear == DVS_REAR_MIC2);
+    aux_input_told = 1;
+    switch_forgets();
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_missing_now == DVS_MISSING_AUX);
+    switch_says(path, "");
+    __atomic_store_n(&aux_input_select, -2, __ATOMIC_RELEASE); /* Engine is changing over: the switch stands where it stood */
+    dvs_missing_listen((const uint16_t[DVS_RT_MAX_CHANNELS]){0, 0, 9000, 9000}, 441u, 44100u); assert(dvs_miss.rear == DVS_REAR_MIC2);
+    switch_run(3, DVS_REAR_AUX, 9000, 0, 9000); assert(dvs_missing_now == DVS_MISSING_ONE);
+    switch_says(path, "cut=3 through=0");
+    one_decks(1u);
+    switch_run(3, DVS_REAR_AUX, 9000, 0, 9000); assert(dvs_missing_now == DVS_MISSING_NOTHING); /* nobody's turntable is on the microphones */
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_missing_now == DVS_MISSING_AUX_CUT);
+    /* The next start knows it, and says so before the switch has moved once. */
+    switch_forgets();
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_missing_now == DVS_MISSING_AUX_CUT);
+    /* A unit that lets all four through is known by the first sound, whatever a file says; and what is known is not written again. */
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 9000); assert(dvs_missing_now == DVS_MISSING_NOTHING);
+    switch_run(3, DVS_REAR_AUX, 9000, 9000, 9000);
+    switch_says(path, "cut=0 through=3");
+    assert(!unlink(path));
+    switch_run(3, DVS_REAR_MIC2, 9000, 9000, 0); assert(dvs_missing_now == DVS_MISSING_NOTHING); /* its record stands: nothing is wrong */
+    switch_says(path, "");
+    /* A file that says nonsense. */
+    FILE *f = fopen(path, "w");
+    assert(f && fputs("cut=255 through=258\n", f) >= 0 && !fclose(f));
+    switch_forgets();
+    switch_run(1, DVS_REAR_MIC2, 0, 0, 0);
+    assert(dvs_miss.through == 2u && dvs_miss.cut == 1u);
+    aux_ready = 0;
+}
+
 int main(void) {
     char dir[] = "/tmp/test-dvs-route-XXXXXX";
     assert(mkdtemp(dir));
@@ -906,6 +970,7 @@ int main(void) {
         test_system_one(k);
         test_no_block_between();
         test_system_one_race();
+        test_rear_switch(dir);
         one_decks(0u);
         __atomic_store_n(&dvs_ring.hush, 0u, __ATOMIC_RELEASE);
     }

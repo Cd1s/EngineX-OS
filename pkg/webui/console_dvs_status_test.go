@@ -30,12 +30,12 @@ func TestConsoleDVSStatusNamesTheRecord(t *testing.T) {
 			t.Errorf("%s has no place for its value in every language: %s", k, row)
 		}
 	}
-	for _, k := range []string{"dvsCh3zone", "dvsCh3refused", "dvsCh3setup", "dvsCh3format"} {
+	for _, k := range []string{"dvsCh3zone", "dvsCh3refused", "dvsCh3setup", "dvsCh3format", "dvsMissing_aux", "dvsMissing_auxcut", "dvsMissing_mic2switch", "dvsMissing_oneonly", "dvsMissing_mic1", "dvsMissing_mic2"} {
 		if row := regexp.MustCompile(`(?m)^` + k + `:\[.*$`).Find(page); strings.Count(string(row), "','") != 3 {
 			t.Errorf("%s is not there in four languages: %s", k, row)
 		}
 	}
-	script := `const T={dvsCh3zone:1,dvsCh3refused:1},el={},$=()=>el,t=(k,a)=>a===undefined?k:k+'('+a+')';` + string(fn) + `;renderDvsStatus(JSON.parse(process.argv[1]));process.stdout.write(el.textContent)`
+	script := `const T={dvsCh3zone:1,dvsCh3refused:1,dvsMissing_auxcut:1},el={},$=()=>el,t=(k,a)=>a===undefined?k:k+'('+a+')';` + string(fn) + `;renderDvsStatus(JSON.parse(process.argv[1]));process.stdout.write(el.textContent)`
 	const bound = `"captureBound":true,"rate":44100,"captureChannels":[0,0,0,0,5219,4908,0,0],"ringDropped":0,"mmapDupFrames":0`
 	for _, c := range []struct{ status, want string }{
 		{`{` + bound + `,"decks":[{"deck":3,"active":false,"pair":2,"pairPeak":0},{"deck":4,"active":true,"signal":true,"locked":true,"profile":"traktor_b","pitch":1.0004,"pair":3,"pairPeak":5219}]}`,
@@ -46,6 +46,7 @@ func TestConsoleDVSStatusNamesTheRecord(t *testing.T) {
 			"dvsBound(44100) · C1:0 C2:0 C3:0 C4:0 C5:5219 C6:4908 C7:0 C8:0 · D3:C3/4=0 · D4:C5/6=5219 serato_2a -0.50"},
 		{`{` + bound + `,"ch3":"zone","decks":[]}`, "dvsBound(44100) · dvsCh3zone · C1:0 C2:0 C3:0 C4:0 C5:5219 C6:4908 C7:0 C8:0"},
 		{`{` + bound + `,"ch3":"","decks":[]}`, "dvsBound(44100) · C1:0 C2:0 C3:0 C4:0 C5:5219 C6:4908 C7:0 C8:0"},
+		{`{` + bound + `,"missing":"auxcut","decks":[]}`, "dvsBound(44100) · dvsMissing_auxcut · C1:0 C2:0 C3:0 C4:0 C5:5219 C6:4908 C7:0 C8:0"},
 		{`{"captureBound":false,"captureRefused":"deck2:no-input","decks":[]}`, "dvsRefused(deck2:no-input)"},
 	} {
 		out, err := exec.Command(node, "-e", script, c.status).CombinedOutput()
