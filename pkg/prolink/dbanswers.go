@@ -29,7 +29,8 @@ import (
 type trackAnalysis struct {
 	sections map[string][][]byte // "EXT/PWV5" -> the sections, in the file's order
 	*rekordbox.Analysis
-	of *rekordbox.Analysis // what it was made from, for a song without files
+	of   *rekordbox.Analysis // what it was made from, for a song without files
+	size int                 // bytes of the files
 }
 
 const maxAnalysisFile = 32 << 20 // a song of 12 hours has 26 MB of colour waveform
@@ -51,6 +52,7 @@ func eachSection(b []byte, take func(name string, section []byte)) {
 
 // add takes the sections of one analysis file, named after its suffix.
 func (a *trackAnalysis) add(ext string, b []byte) {
+	a.size += len(b)
 	eachSection(b, func(name string, section []byte) {
 		a.sections[ext+"/"+name] = append(a.sections[ext+"/"+name], section)
 	})
