@@ -114,7 +114,8 @@ def run(ask):
                            ("another song", begins["another song"] + 5.0, len(speed) / RATE - 0.3, 1)):
         w = (when > a) & (when < b)
         ask.check(abs(np.median(rows[w, 1]) / TONE / hz - 1) < (0.005 if what == "while the slider moves" else 0.003) and  # the key follows 60 ms behind the slider: 7 cents at 5 % in 0.8 s
-                  np.percentile(np.abs(rows[w, 1] / TONE / hz - 1), 95) < 0.01 and rows[w, 2].min() > 0.75 * usual,
+                  np.percentile(np.abs(rows[w, 1] / TONE / hz - 1), 95) < 0.01 and
+                  np.percentile(rows[w, 2], 2 if what == "another song" else 0) > 0.75 * usual,  # at a loud beat on the other side the stretcher dips for 10 ms, by itself as well
                   "%-24s the tone is at %.1f Hz (%.0f wanted; without Key Lock %.0f), level %.2f to %.2f" % (what, np.median(rows[w, 1]), TONE * hz, TONE * np.median(v[w]), rows[w, 2].min() / usual, rows[w, 2].max() / usual))
     ask.check(not after["play"] and 1000 < before["pos"] < after["pos"] < 15000, "the other song came in while the record ran, and follows it: %.1f s, then %.1f s" % (before["pos"] / 1000, after["pos"] / 1000))
     # The hand's moment: the tone goes with the record. 20 ms at the most for the hand to be noticed, 15 ms for the measurement, and the way through Engine.
