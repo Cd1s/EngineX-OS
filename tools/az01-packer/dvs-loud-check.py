@@ -4,6 +4,9 @@
     enginex-run sandbox -- env SBX_BOARD=JC11 SBX_DECK=3 SBX_ASK=$PWD/tools/az01-packer/dvs-loud-check.py SBX_NO_DRAW=1 SBX_LIMIT=900 \\
         bash tools/az01-packer/dvs-sandbox.sh <work dir> serato_2a
 
+LOUD_DVS=0: without DVS only, for a run with SBX_HOOK_OFF="dsp-guards song-sound ..." beside one with everything on: is it ours or Engine's? LOUD_TEMPO=1.03 with
+SBX_KEYLOCK=1 plays the songs that much faster, Key Lock on.
+
 With DVS on a deck other than Deck 4 the mixer hardware works its second way, 20 dB quieter, and mixer_inputs.h gives 14 of them back: 4 dB are left above a song at
 full level, where Engine alone has 18. The same seconds of a loud song, one deck and two, are played at five places of the gain knob without DVS and with it, and
 what comes out of the sockets (hw.rec) is laid over what each deck gives alone, without DVS and with the knob in the middle. What is left over is no longer the song.
@@ -84,14 +87,18 @@ def run(ask):
         loud_song(ask.root + name, bpm, 60, d)
         ask.js('tr("/Client/Librarian/AddToDatabaseAndLoadToDeck%d").url = "file://%s"' % (d, name))
         ask.until('opt("/Engine/Deck%d/Track/SongLoaded").state && opt("/Engine/Deck%d/Track/SongAnalyzed").state && ms(%d, "TrackLength") > 1000' % (d, d, d), 90)
-        ask.js("tr('/Engine/Deck%d/Track/KeyLock').state = false; tr('/Engine/Mixer/Channel%d/Volume/Level').value = 1; tr('/Engine/Mixer/Channel%d/PFL').state = true" % (d, d, d))
+        ask.js("tr('/Engine/Deck%d/Track/KeyLock').state = KEYLOCK; tr('/Engine/Mixer/Channel%d/Volume/Level').value = 1; tr('/Engine/Mixer/Channel%d/PFL').state = true".replace("KEYLOCK", "true" if os.environ.get("SBX_KEYLOCK") == "1" else "false") % (d, d, d))
+        if "LOUD_TEMPO" in os.environ:
+            ask.js("tr('/Engine/Deck%d/Speed').value = %f" % (d, 0.5 + (float(os.environ["LOUD_TEMPO"]) - 1) / 0.16))  # the slider goes 8 % either way
+            ask.say("     deck %d plays at %.2f BPM, Key Lock %s" % (d, ask.js("num('/Engine/Deck%d/CurrentBPM')" % d), ask.js("tr('/Engine/Deck%d/Track/KeyLock').state" % d)))
     alone, usual = {}, {}
     for d in (3, 4):
         ask.decks = [d]; alone[d] = play(ask, 64)[:2]
     for decks in ([3], [3, 4]):
         ask.decks = decks
-        for on in (False, True):
+        for on in (False, True) if os.environ.get("LOUD_DVS", "1") == "1" else (False,):
             ask.settings(**({"dvs_deck3": "auto", "dvs_start3": 0} if on else {}))
+            play(ask, KNOB[0], 3.0)  # not looked at: the hardware changes over
             for knob in KNOB:
                 *out, way, top = play(ask, knob)
                 name, got = "%d deck%s, DVS %s, gain knob at %3d" % (len(decks), "s" if len(decks) > 1 else "", "on" if on else "off", knob), []
