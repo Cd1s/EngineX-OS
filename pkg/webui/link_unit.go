@@ -33,25 +33,33 @@ type linkUnit struct {
 // old, now and then as old as the screen's last picture: 100 ms and more while it is busy, several times in a row after a hot cue. It
 // is never ahead by more than a few ms. Taken as it comes it sent a CDJ the same beat twice and beats up to 120 ms late. So the last
 // reports are carried on to now with the deck's speed and the second best counts: late ones do not, nor does a single one that is ahead.
+//
+// Until the first reports agree the place is not known, and a CDJ gets no beat: after PLAY, a load, a jump and when the first CDJ comes,
+// for about half a second. A beat that is missing moves no player, a wrong one does. Once it is known it stays so while the deck runs:
+// a screen that stands still, a list that scrolls, reports that are older than the line change nothing.
 type linkLine struct {
 	song  string
 	speed float64
-	at    int64   // ms since 1970 of the last report
-	raw   float64 // and what it said
-	pos   []float64
-	need  int // reports before the place counts
+	at    int64     // ms since 1970 of the last report
+	raw   float64   // and what it said
+	line  float64   // where the deck is at that time
+	pos   []float64 // the last reports, each carried on to that time
+	next  []float64 // reports from further ahead than the line, while they do not agree yet
+	need  int       // reports before the place counts
+	known bool
 }
 
 const (
 	linkReports = 6     // a deck that falls behind (a hand on the platter) is followed after that many
-	linkMoved   = 30.0  // ms: a deck that is this far ahead was moved, one that is behind its last report as well
+	linkMoved   = 30.0  // ms: a report that is this far ahead is not from the same run
 	linkAgree   = 10.0  // ms: two fresh reports are never further apart
 	linkOnBeat  = 12.0  // ms: a jump that is so near to a number of whole beats is one, as a loop that starts again: the beats go on
 	linkSure    = 5     // reports before the place counts: up to four in a row can be from the last picture, all equally late
 	linkOld     = 400.0 // ms: no picture is older. A report that is less than this ahead of the others shows that those were old
 	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
 	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
-	linkSound = 9 * time.Millisecond
+	linkSound  = 9 * time.Millisecond
+	linkSilent = 2 * time.Second // so long the deck is carried on without a report
 )
 
 // put takes a report and returns how much later than it says the deck is, in ms of the song. beat is the length of one there, 0 when
@@ -59,54 +67,64 @@ const (
 func (l *linkLine) put(song string, playing bool, speed float64, at int64, ms, beat float64) float64 {
 	since, raw := float64(at-l.at), l.raw
 	l.raw = ms
-	if !playing || song != l.song || since < 0 || since > 2000 || speed <= 0 {
-		*l = linkLine{song: song, speed: speed, at: at, raw: ms, need: linkSure}
+	if !playing || song != l.song || since < 0 || since > float64(linkSilent.Milliseconds()) || speed <= 0 || len(l.pos) == 0 {
+		*l = linkLine{song: song, speed: speed, at: at, raw: ms, line: ms, need: linkSure}
 		if playing {
 			l.pos = append(l.pos, ms)
 		}
 		return 0
 	}
-	for i := range l.pos {
-		l.pos[i] += since * (l.speed + speed) / 2
+	run := since * (l.speed + speed) / 2
+	carry := func(v []float64) {
+		for i := range v {
+			v[i] += run
+		}
 	}
-	l.speed, l.at = speed, at
-	if ahead := ms - l.now(); len(l.pos) > 0 && beat > 0 && math.Abs(ahead) > beat/2 && math.Abs(ahead-math.Round(ahead/beat)*beat) <= linkOnBeat {
+	carry(l.pos)
+	carry(l.next)
+	l.line, l.speed, l.at = l.line+run, speed, at
+	ahead := ms - l.line
+	switch {
+	case beat > 0 && math.Abs(ahead) > beat/2 && (ahead > 0 || ms < raw-1) && math.Abs(ahead-math.Round(ahead/beat)*beat) <= linkOnBeat:
+		by := math.Round(ahead/beat) * beat
 		for i := range l.pos {
-			l.pos[i] += math.Round(ahead/beat) * beat
+			l.pos[i] += by
 		}
-	} else if len(l.pos) == 0 || ahead > linkMoved || ms < raw-1 {
-		l.need = linkSure
-		if len(l.pos) > 0 && ahead > linkMoved && ahead < linkOld {
-			l.need = 2 // a fresh one after old ones: the next one that agrees settles it
+		l.line, l.next = l.line+by, nil
+	case ms < raw-1 || ahead > linkOld: // it jumped
+		l.pos, l.next, l.need, l.known = nil, nil, linkSure, false
+	case ahead > linkMoved && !l.known: // a fresh one after old ones: the next one that agrees settles it
+		l.pos, l.need = nil, 2
+	case ahead > linkMoved: // it jumped a little, or the line was wrong: it goes on until two say the same
+		l.next = append(l.next, ms)
+		if best, second := top(l.next); best-second > linkAgree {
+			return l.line - ms
 		}
-		l.pos = l.pos[:0]
+		l.pos, l.next, l.line = l.next[:len(l.next)-1], nil, ms
+	case ahead > -linkAgree:
+		l.next = nil
 	}
 	if n := len(l.pos); n >= linkReports {
 		l.pos = append(l.pos[:0], l.pos[n-linkReports+1:]...)
 	}
 	l.pos = append(l.pos, ms)
-	return l.now() - ms
-}
-
-// sure reports that the last reports agree on where the deck is. Until then a CDJ gets no beat and no place: after PLAY, a load, a jump and
-// when the first CDJ comes, for about half a second. A beat that is missing moves no player, a wrong one does.
-func (l *linkLine) sure() bool {
-	best, second := l.top()
-	return len(l.pos) >= max(2, l.need) && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
-}
-
-func (l *linkLine) now() float64 {
-	best, second := l.top()
+	best, second := top(l.pos)
+	where := second
 	if len(l.pos) < 3 || best-second > linkMoved { // no second one that is as fresh
-		return best
+		where = best
 	}
-	return second
+	// Reports far behind a line that is known are old, unless there are no others any more and they agree: then the deck was held.
+	if !l.known || where > l.line-linkMoved || len(l.pos) == linkReports && best-second <= linkAgree {
+		l.line = where
+	}
+	l.known = l.known || len(l.pos) >= max(2, l.need) && best-second <= linkAgree || len(l.pos) == linkReports && best-second <= linkMoved
+	return l.line - ms
 }
 
 // top are the two reports that put the deck furthest ahead.
-func (l *linkLine) top() (best, second float64) {
+func top(v []float64) (best, second float64) {
 	best, second = math.Inf(-1), math.Inf(-1)
-	for _, v := range l.pos {
+	for _, v := range v {
 		if v > best {
 			best, second = v, best
 		} else if v > second {
@@ -116,6 +134,23 @@ func (l *linkLine) top() (best, second float64) {
 	return best, second
 }
 
+// placeKnownFrom is from when on the place of a deck in the four-deck layout counts for a CDJ. The first one after PLAY, a load or a jump is
+// now and then the screen's last picture, and the next post puts it right. A loop goes back by whole beats, and the beats go on.
+func placeKnownFrom(was, d deckState, now time.Time) time.Time {
+	if was.Deck == d.Deck && was.Playing == d.Playing && was.rawNet == d.rawNet {
+		if was.Jumps == d.Jumps {
+			return was.knownFrom
+		}
+		if d.Playing && d.BPM > 0 {
+			beats := (d.PositionMS - was.PositionMS - float64(d.At-was.At)*(1+was.Pitch/100)) * d.BPM / 60000
+			if math.Abs(beats-math.Round(beats))*60000/d.BPM <= linkOnBeat {
+				return was.knownFrom
+			}
+		}
+	}
+	return now.Add(linkSettled)
+}
+
 type linkFile struct {
 	net, file string
 	at        time.Time
@@ -123,7 +158,8 @@ type linkFile struct {
 }
 
 const (
-	linkFileAgain  = 5 * time.Second // a song whose file was not found is looked for again
+	linkFileAgain  = 5 * time.Second        // a song whose file was not found is looked for again
+	linkSettled    = 400 * time.Millisecond // so long after a jump or PLAY the four-deck layout's place counts (decksPost)
 	linkPressedFor = time.Second
 )
 
@@ -199,7 +235,10 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	if lead != nil && linkRank(*lead) > 0 {
 		u.deck = lead.Deck
 		ex = prolink.ExportDeck{Playing: lead.Playing, Master: lead.Master != nil && *lead.Master, BPM: lead.BPM, Pitch: lead.Pitch, Beat: lead.Beat,
-			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS, Unsure: lead.Playing && !u.lines[lead.Deck].sure()}
+			At: time.UnixMilli(lead.At).Add(linkSound), PositionMS: lead.PositionMS}
+		if ex.KnownUntil = time.UnixMilli(lead.At).Add(linkSilent); !u.lines[lead.Deck].known {
+			ex.KnownUntil = time.UnixMilli(1)
+		}
 		if lead.Pitch == 0 && lead.BPM > 0 && lead.CurrentBPM > 0 {
 			ex.Pitch = (lead.CurrentBPM/lead.BPM - 1) * 100
 		}

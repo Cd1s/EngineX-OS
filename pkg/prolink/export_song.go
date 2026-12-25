@@ -112,9 +112,17 @@ func (r *exportRun) readSong(file string, s *exportSong) {
 // refreshSongs forgets which song is which: the library changed. Caller holds r.mu.
 func (r *exportRun) refreshSongsLocked() { r.songs = nil }
 
+// unsure: the deck plays, and where it is is not known well enough now.
+func (d ExportDeck) unsure(now time.Time) bool {
+	return d.Playing && (now.Before(d.KnownFrom) || !d.KnownUntil.IsZero() && now.After(d.KnownUntil))
+}
+
+// soon: its place will count in a moment, without another word from the deck.
+func (d ExportDeck) soon(now time.Time) bool { return d.Playing && now.Before(d.KnownFrom) }
+
 // positionAt is where a deck is in its song at now, in ms on rekordbox's timeline; ok false when it did not say.
 func (d ExportDeck) positionAt(now time.Time, s *exportSong) (ms float64, ok bool) {
-	if s == nil || d.Unsure || d.At.IsZero() || d.PositionMS < 0 || now.Sub(d.At) > 2*time.Second && d.Playing {
+	if s == nil || d.unsure(now) || d.At.IsZero() || d.PositionMS < 0 || now.Sub(d.At) > 2*time.Second && d.Playing {
 		return 0, false
 	}
 	ms = d.PositionMS
@@ -141,7 +149,7 @@ func (s *exportSong) gridAt(ms float64) (i int, since float64, ok bool) {
 // packet names (next, second, next bar, fourth, second bar, eighth), in ms of the song at normal speed: a player multiplies them
 // with the pitch in the same packet (dysentery, "Beat Packets"). number counts the song's beats from 1, 0 without its grid.
 func (r *exportRun) beatOf(d ExportDeck, now time.Time) (inBar int, frac float64, next [6]float64, number uint32, ok bool) {
-	if !d.Playing || d.Unsure || d.BPM <= 0 {
+	if !d.Playing || d.unsure(now) || d.BPM <= 0 {
 		return 0, 0, next, 0, false
 	}
 	if s := r.songs[d.File]; d.File != "" {
@@ -228,6 +236,7 @@ func (r *exportRun) positionLoop() {
 		sent := false
 		for _, ip := range r.positionPeersLocked(now) {
 			for _, n := range r.players {
+				sent = sent || r.spokenLocked(n).soon(now) // nothing goes out, and it is not over
 				if b := r.positionPacket(n, r.spokenLocked(n), now); b != nil {
 					r.sendLocked(r.beatConn(), b, &net.UDPAddr{IP: ip, Port: 50001})
 					sent = true

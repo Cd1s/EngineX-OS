@@ -180,7 +180,7 @@ func TestTheUnitsPlaceInTheSongIsNotTheScreensLastPicture(t *testing.T) {
 		l.put("a", true, 1, at, ms, 0)
 		at += 100
 	}
-	if off := l.now() - ms; off > 55 {
+	if off := l.line - ms; off > 55 {
 		t.Fatalf("a slowed deck is taken to be %.0f ms ahead of where it is", off)
 	}
 	if late := l.put("a", false, 1, at, 500, 0); late != 0 {
@@ -207,7 +207,7 @@ func TestTheFirstReportsAfterAJumpAreNotBelieved(t *testing.T) {
 		for i, d := range c.late {
 			real := 40000 + float64(i)*100
 			late := l.put("a", true, 1, at+int64(i)*100, real-d, 0)
-			if !l.sure() {
+			if !l.known {
 				continue
 			}
 			if first < 0 {
@@ -233,15 +233,92 @@ func TestTheBeatsGoOnInALoop(t *testing.T) {
 			ms -= 4 * beat
 		}
 		l.put("a", true, 1, at, ms-float64(i%3)*2, beat)
-		if i >= linkSure && !l.sure() {
+		if i >= linkSure && !l.known {
 			t.Fatalf("report %d: the loop went round and the place is not believed", i)
 		}
-		if off := l.now() - ms; i >= linkSure && math.Abs(off) > 7 {
+		if off := l.line - ms; i >= linkSure && math.Abs(off) > 7 {
 			t.Fatalf("report %d: %.0f ms beside the deck", i, off)
 		}
 		at, ms = at+100, ms+100
 	}
-	if l.put("a", true, 1, at, ms-1000.5, beat); l.sure() {
+	if l.put("a", true, 1, at, ms-1000.5, beat); l.known {
 		t.Fatal("a jump to another place in the beat is believed at once")
+	}
+}
+
+// In the four-deck layout the place counts a moment after a jump, and at once when a loop goes round.
+func TestThePlaceOfAFourDeckDeckCountsWhenItHasSettled(t *testing.T) {
+	now := time.Now()
+	was := deckState{Deck: 1, Playing: true, rawNet: "a", BPM: 120, PositionMS: 60000, At: 1_700_000_000_000, Jumps: 3, knownFrom: now.Add(-time.Minute)}
+	for _, c := range []struct {
+		what  string
+		do    func(d *deckState)
+		holds bool
+	}{
+		{"it plays on", func(*deckState) {}, false},
+		{"a loop of four beats goes round", func(d *deckState) { d.Jumps++; d.PositionMS -= 2000 }, false},
+		{"a jump", func(d *deckState) { d.Jumps++; d.PositionMS = 30180 }, true},
+		{"it stops", func(d *deckState) { d.Playing = false }, true},
+		{"another song", func(d *deckState) { d.rawNet = "b" }, true},
+	} {
+		d := was
+		d.At, d.PositionMS = was.At+500, was.PositionMS+500
+		c.do(&d)
+		if got := placeKnownFrom(was, d, now); got.After(now) != c.holds {
+			t.Fatalf("%s: the place counts from %v on", c.what, got.Sub(now))
+		}
+	}
+	if placeKnownFrom(deckState{}, was, now) != now.Add(linkSettled) {
+		t.Fatal("the first word of a deck is believed")
+	}
+}
+
+// The screen stands still in the middle of a song, for a list that scrolls or a cover: no report comes, then one from the picture before it,
+// or several. A deck that ran evenly runs on, and its beats with it.
+func TestADeckRunsOnWhileTheScreenStandsStill(t *testing.T) {
+	for _, still := range []int64{150, 400, 900, 1700} {
+		for old := range 4 { // reports from the last picture when it moves again
+			var l linkLine
+			at := int64(1_700_000_000_000)
+			real := func() float64 { return float64(at-1_700_000_000_000)*1.03 + 20000 }
+			say := func(ms float64) {
+				t.Helper()
+				off := ms + l.put("a", true, 1.03, at, ms, 60000/128.0) - real()
+				if at > 1_700_000_000_000+600 && (!l.known || math.Abs(off) > 8) {
+					t.Fatalf("the screen stood still for %d ms, %d old reports: known %v, %.0f ms beside the deck", still, old, l.known, off)
+				}
+			}
+			for i := range 12 {
+				say(real() - float64(i%4)*2)
+				at += 100
+			}
+			before := real()
+			at += still
+			for i := range old {
+				say(before + float64(i))
+				at += 20
+			}
+			for i := range 12 {
+				say(real() - float64(i%3)*2)
+				at += 100
+			}
+		}
+	}
+}
+
+// Half of all reports are old for as long as the screen is busy, and the deck runs on all the same.
+func TestADeckRunsOnUnderABusyScreen(t *testing.T) {
+	var l linkLine
+	at, shown := int64(0), 0.0
+	for i := range 200 {
+		real := float64(at) + 5000
+		if i%7 == 0 || i%7 == 3 || i < 8 { // a new picture
+			shown = real - float64(i%5)
+		}
+		off := shown + l.put("a", true, 1, at+1_700_000_000_000, shown, 60000/128.0) - real
+		if i > 8 && (!l.known || math.Abs(off) > 8) {
+			t.Fatalf("report %d: known %v, %.0f ms beside the deck", i, l.known, off)
+		}
+		at += 100
 	}
 }
