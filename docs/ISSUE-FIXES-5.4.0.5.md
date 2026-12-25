@@ -219,6 +219,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: discussion 554, the Stems computer at home for a unit somewhere else: through Cloudflare, on Windows and Mac too** | `internal/stems/stream.go`, `client.go`, `stems.go`, `internal/stemsd/tunnel.go`, `cmd/enginex-relay`, `tools/stems/run-home-worker.*` | 1308, 1309 | `631efc9e0`, `0f946a5a2` | a phone's hotspot, a computer at home |
 | **r8: discussion 554, #507, what a Stems server says is kept, and it gets no sign-ins** | `pkg/webui/relay_config.go`, `relay.go`, `ui_login.go`, `internal/stems/client.go` | 1310, 1311 | `922c52480`, `468abfb5d` | Instant Stems with Server |
 | **r8: #579, AAC songs that came in pieces are on the CDJ's card** | `pkg/deemixclient/mp4_plain.go`, `pkg/webui/cdj_streams.go` | 1312 | `9b0ea3953`, `e9d56efeb` | a SoundCloud song on a CDJ |
+| **r8: #506, what was late at a gap in the sound** | `tools/ui-mod/sound_gap.h`, `engine_ui_hook.c` | 1313 | `73990056d` | the line in the log after a drop-out |
 
 ## 1b. Deferred to the next update
 
