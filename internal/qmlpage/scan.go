@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -38,6 +39,16 @@ var puncts = func() (by [5][]string) {
 // Words after which a "/" begins a pattern and a line cannot end.
 var openWords = map[string]bool{"return": true, "typeof": true, "case": true, "in": true, "of": true, "delete": true, "void": true,
 	"instanceof": true, "new": true, "else": true, "do": true, "throw": true, "await": true, "yield": true}
+
+var escape = regexp.MustCompile(`^\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})`)
+
+// escaped: how long the sign \uXXXX is that a name may be written with; 0 when there is none.
+func escaped(src string) int {
+	if src[0] != '\\' {
+		return 0
+	}
+	return len(escape.FindString(src))
+}
 
 func isWordStart(r rune) bool { return r == '_' || r == '$' || unicode.IsLetter(r) }
 func isWordPart(r rune) bool {
@@ -124,11 +135,13 @@ func words(src string, i, deep int) (out []tok, end int, err error) {
 			if r == utf8.RuneError && size <= 1 {
 				return nil, i, at(src, i, "not UTF-8")
 			}
-			if isWordStart(r) {
-				j := i + size
+			if n := escaped(src[i:]); n > 0 || isWordStart(r) {
+				j := i + max(n, size)
 				for j < len(src) {
 					r, size := utf8.DecodeRuneInString(src[j:])
-					if !isWordPart(r) {
+					if n := escaped(src[j:]); n > 0 {
+						size = n
+					} else if !isWordPart(r) {
 						break
 					}
 					j += size

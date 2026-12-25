@@ -459,19 +459,16 @@ func checkModSize(modDir string, m *Manifest) error {
 	return nil
 }
 
-// checkModTargets refuses two files for one place: only one of them could be there, and which one would be chance.
-func checkModTargets(m *Manifest) error {
-	from := map[string]string{}
+// byPage says which file of a Mod each place of the interface gets. A Mod may name two for one place (the packer only advises
+// against it): the one whose name comes later is there.
+func (m *Manifest) byPage() map[string]string {
+	of := map[string]string{}
 	for _, files := range []map[string]string{m.QMLFiles, m.Assets} {
-		for src, dst := range files {
-			page := filepath.ToSlash(filepath.Clean(dst))
-			if other, ok := from[page]; ok {
-				return fmt.Errorf("%q and %q both go to %q", min(src, other), max(src, other), page)
-			}
-			from[page] = src
+		for _, src := range slices.Sorted(maps.Keys(files)) {
+			of[filepath.ToSlash(filepath.Clean(files[src]))] = src
 		}
 	}
-	return nil
+	return of
 }
 
 func mappedBytes(modDir string, m *Manifest) (qml, assets int64) {
@@ -513,9 +510,6 @@ func ValidateMod(modDir string, m *Manifest) error {
 	}
 
 	if err := checkModSize(modDir, m); err != nil {
-		return err
-	}
-	if err := checkModTargets(m); err != nil {
 		return err
 	}
 	for src, dst := range m.QMLFiles {
@@ -1624,9 +1618,13 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
 			_ = m.lifecycle(mod, "stop")
 			continue
 		}
+		moved := map[string]bool{}
 		for _, dst := range staged {
-			if err := os.Rename(filepath.Join(stagingDir, dst+".modtmp"), filepath.Join(stagingDir, dst)); err != nil {
-				return err
+			if page := filepath.Clean(dst); !moved[page] {
+				moved[page] = true
+				if err := os.Rename(filepath.Join(stagingDir, dst+".modtmp"), filepath.Join(stagingDir, dst)); err != nil {
+					return err
+				}
 			}
 			if _, exists := sources[dst]; !exists {
 				appliedFiles = append(appliedFiles, dst)
@@ -1639,14 +1637,11 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
 			}
 			screens[page] = text
 		}
-		for _, files := range []map[string]string{mod.QMLFiles, mod.Assets} {
-			for src, dst := range files {
-				page := filepath.ToSlash(filepath.Clean(dst))
-				if mine[page] == "" {
-					madeOf[page] = nil
-				}
-				madeOf[page] = append(madeOf[page], filepath.Join(mod.Dir, src))
+		for page, src := range mod.byPage() {
+			if mine[page] == "" {
+				madeOf[page] = nil
 			}
+			madeOf[page] = append(madeOf[page], filepath.Join(mod.Dir, src))
 		}
 		if became.Pages > 0 || became.Left > 0 || len(became.AsIs) > 0 {
 			carried[mod.ID] = &became
@@ -1742,10 +1737,11 @@ func (m *Manager) overlayCurrent(set *pages, overlayDir, keyboardDir string, act
 	var ids, keyboard []string
 	for _, mod := range active {
 		ids = append(ids, mod.ID)
+		for page, src := range mod.byPage() {
+			files[page] = append(files[page], filepath.Join(mod.Dir, src))
+		}
 		for _, of := range []map[string]string{mod.QMLFiles, mod.Assets} {
-			for src, dst := range of {
-				page := filepath.ToSlash(filepath.Clean(dst))
-				files[page] = append(files[page], filepath.Join(mod.Dir, src))
+			for _, dst := range of {
 				owner[dst] = mod.ID
 			}
 		}

@@ -194,8 +194,11 @@
   // 与 pkg/mods.isSafeRelPath 一致：非空、非绝对、没有 .. 段
   const safeRel = (p) => typeof p === "string" && p !== "" && !/^[\\/]/.test(p) && !/^[a-zA-Z]:/.test(p) && !p.replace(/\\/g, "/").split("/").includes("..");
 
+  // A "/" after a value divides; after a sign or one of these words it begins a pattern, and the braces in that are only letters.
+  const BEFORE_PATTERN = /(?:^|[([{,;:=!&|?+*%~^<>-]|(?:^|[^\w$.])(?:return|typeof|case|in|of|delete|void|instanceof|new|else|do|throw|await|yield))$/;
   function validateQMLBrackets(data) {
     const stack = [];
+    let before = ""; // the last signs and words of the code, without comments and texts
     for (let i = 0; i < data.length;) {
       const b = data[i];
       if (b === 47 && data[i + 1] === 47) { i += 2; while (i < data.length && data[i] !== 10) i++; continue; }
@@ -209,8 +212,21 @@
         const quote = b; i++; let closed = false;
         while (i < data.length) { if (data[i] === 92 && i + 1 < data.length) { i += 2; continue; } if (data[i] === quote) { i++; closed = true; break; } i++; }
         if (!closed) return `unclosed string literal (${String.fromCharCode(quote)}) in QML`;
+        before = '"';
         continue;
       }
+      if (b === 47 && BEFORE_PATTERN.test(before.trimEnd())) {
+        let end = i + 1;
+        for (let set = false; end < data.length && data[end] !== 10 && (set || data[end] !== 47); end++) {
+          if (data[end] === 92) end++;
+          else if (data[end] === 91) set = true;
+          else if (data[end] === 93) set = false;
+        }
+        if (data[end] !== 47) return "unclosed pattern in QML";
+        i = end + 1; before = '"';
+        continue;
+      }
+      before = (before + String.fromCharCode(b)).slice(-16);
       if (b === 123 || b === 40) stack.push(b);
       else if (b === 125 || b === 41) {
         const want = b === 125 ? 123 : 40;

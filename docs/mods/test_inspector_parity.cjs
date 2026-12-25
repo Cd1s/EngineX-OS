@@ -37,7 +37,7 @@ async function sharedCorpus() {
     for (const k of tc.omit || []) delete man[k];
     const blocks = (tc.members || corpus.members).map((name) => {
       const dir = name.endsWith('/');
-      const data = enc.encode(dir ? '' : name.endsWith('.json') ? JSON.stringify(man) : 'Item {}\n');
+      const data = enc.encode(dir ? '' : name.endsWith('.json') ? JSON.stringify(man) : tc.page || 'Item {}\n');
       const member = tar([{ name, data }]).subarray(0, 512 + Math.ceil(data.length / 512) * 512);
       return dir ? retagTar(member, '5') : member;
     });

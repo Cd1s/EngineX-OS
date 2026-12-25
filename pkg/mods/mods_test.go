@@ -576,13 +576,13 @@ func TestMods_Security_BracketBalancing(t *testing.T) {
 	}
 }
 
-// Two files of one Mod for the same screen: only one could be there. It was found when the screens were laid out, and then no Mod had its screens.
-func TestTwoFilesForOnePlaceAreRefused(t *testing.T) {
+// Two files of one Mod for the same screen: the packer advises against it, and the unit takes the one whose name comes later. Laying out
+// the screens ended there with an error, and then no Mod had its screens.
+func TestTwoFilesForOnePlace(t *testing.T) {
 	mediaRoot, uiDir := t.TempDir(), t.TempDir()
 	modsDir := filepath.Join(mediaRoot, "USB", "mods")
-	createTestMod(t, modsDir, "good", "Skins/Good.qml", "Item {}\n")
-	createTestMod(t, modsDir, "twice", "Skins/Twice.qml", "Item {}\n")
-	dir := filepath.Join(modsDir, "twice")
+	createTestMod(t, modsDir, "zz-good", "Skins/Good.qml", "Item {}\n")
+	dir := createTestMod(t, modsDir, "twice", "Skins/Twice.qml", "Item { x: 2 }\n")
 	if err := os.WriteFile(filepath.Join(dir, "b.qml"), []byte("Item { x: 1 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -591,26 +591,26 @@ func TestTwoFilesForOnePlaceAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr := NewManager(mediaRoot, uiDir)
-	if err := mgr.SetModEnabled("good", true); err != nil {
+	if err := errors.Join(mgr.SetModEnabled("zz-good", true), mgr.SetModEnabled("twice", true), mgr.ApplyActiveOverlay("")); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.SetModEnabled("twice", true); err == nil {
-		t.Error("the Mod with two files for one screen was switched on")
+	overlay := filepath.Join(uiDir, "mods-overlay")
+	for page, want := range map[string]string{"Skins/Good.qml": "Item {}\n", "Skins/Twice.qml": "Item { x: 2 }\n"} {
+		if got, err := os.ReadFile(filepath.Join(overlay, page)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v", page, got, err)
+		}
 	}
-	list, err := mgr.Discover()
+	before, err := os.Stat(overlay)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mod := range list {
-		if mod.ID == "twice" && (mod.Valid || !strings.Contains(mod.Error, "both go to")) {
-			t.Errorf("valid=%v, %q", mod.Valid, mod.Error)
+	for range 5 { // and an ordinary start finds it as it should be
+		if err := mgr.ApplyActiveOverlay(""); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if err := mgr.ApplyActiveOverlay(""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(uiDir, "mods-overlay/Skins/Good.qml")); err != nil {
-		t.Error(err)
+	if after, err := os.Stat(overlay); err != nil || !os.SameFile(before, after) {
+		t.Errorf("made again although nothing had changed (%v)", err)
 	}
 }
 
