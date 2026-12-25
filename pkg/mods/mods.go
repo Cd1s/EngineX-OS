@@ -49,6 +49,9 @@ type Manifest struct {
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
 	Tiles       []TileEntry       `json:"controlCenterTiles,omitempty"`
 	tilesErr    error             // why the entry cannot be read
+	// HeadphoneSound: the Mod asks to play into the headphones (sound.go).
+	HeadphoneSound bool  `json:"headphoneSound,omitempty"`
+	soundErr       error // why the entry cannot be read
 }
 
 // Mod represents a discovered mod along with its runtime and validation status.
@@ -78,6 +81,11 @@ type Mod struct {
 	HiddenBy []string `json:"hiddenBy,omitempty"`
 	// Carried: its screens are made of an older version and have the changes of this one (carry.go).
 	Carried *Carried `json:"carried,omitempty"`
+	// HeadphoneSound: it asks to play into the headphones; Sound is what the DJ has set, nil before the first time.
+	HeadphoneSound bool      `json:"headphoneSound,omitempty"`
+	Sound          *ModSound `json:"sound,omitempty"`
+	// SoundWaits: it is allowed, and as many Mods as there is room for play already.
+	SoundWaits bool `json:"soundWaits,omitempty"`
 }
 
 // ModState tracks whether an individual mod is enabled or quarantined.
@@ -89,6 +97,8 @@ type ModState struct {
 	// enabled only while both still match; anything else needs enabling again.
 	Source string `json:"source,omitempty"`
 	Digest string `json:"digest,omitempty"`
+	// The headphones (sound.go). It stays when the Mod is switched off or updated, and goes with the Mod.
+	Sound *ModSound `json:"sound,omitempty"`
 }
 
 // State persists the mod states to mods-state.json.
@@ -116,6 +126,7 @@ type Manager struct {
 	host      func() modHost
 	mediaRoot string
 	uiDir     string
+	soundDir  string // the pipes of the Mods that may play into the headphones
 	mu        *sync.Mutex
 	runScript func(Mod, string) error
 }
@@ -123,6 +134,9 @@ type Manager struct {
 var managerMu sync.Mutex
 
 func (m *Manager) lifecycle(mod Mod, action string) error {
+	if action == "start" {
+		m.soundBeforeStart(mod)
+	}
 	if mod.Script == "" {
 		return nil
 	}
@@ -134,7 +148,7 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	// stream-sync runs SCHED_IDLE, nice 19, pinned to the background CPU, with the idle I/O class
 	// and in enginex-background.slice; mod daemons must not inherit that (scope.go), nor its
 	// environment with cloud credentials and Go limits (env.go).
-	env := modScriptEnv(mod, action)
+	env := append(modScriptEnv(mod, action), m.soundEnv(mod)...)
 	err := runModScript(ctx, mod, action, env, func(cmd *exec.Cmd) {
 		// Own process group: a timeout kills the script's children too, not just sh.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -426,6 +440,7 @@ func NewManager(mediaRoot, uiDir string) *Manager {
 		host:      detectModHost,
 		mediaRoot: mediaRoot,
 		uiDir:     uiDir,
+		soundDir:  soundDirFor(uiDir),
 		mu:        &managerMu,
 	}
 }
@@ -519,6 +534,9 @@ func ValidateMod(modDir string, m *Manifest) error {
 	}
 	if err := validateTiles(modDir, m); err != nil {
 		return err
+	}
+	if m.soundErr != nil {
+		return m.soundErr
 	}
 	for src, dst := range m.Assets {
 		if err := validateAssetMapping(modDir, evalModDir, src, dst); err != nil {
@@ -818,6 +836,9 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					Tiles:       manifest.Tiles,
 					Dir:         modDir,
 					QMLCount:    len(manifest.QMLFiles),
+
+					HeadphoneSound: manifest.HeadphoneSound,
+					Sound:          modState.Sound,
 				}
 
 				valErr := error(nil)
@@ -854,6 +875,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	if result == nil {
 		result = make([]Mod, 0)
 	}
+	m.markSoundWaits(result, state)
 	return result, nil
 }
 
@@ -1388,6 +1410,7 @@ func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts Compati
 			if action == "stop" || !m.isSafeModeQuarantinedLocked(state) {
 				if err := m.lifecycle(*found, action); err != nil {
 					if action == "start" {
+						_ = m.syncSoundLocked(modsList, state) // it stays off: no pipe for it
 						return err
 					}
 					log.Printf("mods: disable %s: ignoring failed stop: %v", id, err) // a broken script must not keep the mod on
@@ -1397,6 +1420,10 @@ func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts Compati
 	}
 
 	modState := state.Mods[id]
+	// The headphones were allowed for the content that was there: on a drive that is another Mod as soon as it was changed or switched off.
+	if enabledFrom.drive != "internal" && (!enabled || modState.Source != enabledFrom.drive || modState.Digest != enabledFrom.digest) {
+		modState.Sound = nil
+	}
 	modState.Enabled = enabled
 	modState.Quarantined = false // an explicit user choice lifts a per-mod quarantine
 	modState.Source, modState.Digest = "", ""
@@ -1442,6 +1469,10 @@ func (m *Manager) QuarantineAll() error {
 	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-overlay"))
 	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 	m.cleanupActivePackDir(filepath.Join(m.uiDir, "active"), nil)
+	defer m.lockOverlay()()
+	if err := m.syncSoundLocked(nil, state); err != nil {
+		log.Printf("mods: headphones: %v", err)
+	}
 
 	return nil
 }
@@ -1505,6 +1536,9 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
 
 	state := m.loadStateLocked()
 	if m.isSafeModeQuarantinedLocked(state) {
+		if err := m.syncSoundLocked(nil, state); err != nil {
+			log.Printf("mods: headphones: %v", err)
+		}
 		_ = os.RemoveAll(overlayDir)
 		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
@@ -1516,6 +1550,9 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
 	discovered, err := m.discoverLocked()
 	if err != nil {
 		return err
+	}
+	if err := m.syncSoundLocked(discovered, state); err != nil { // a Mod without its sound is still a Mod
+		log.Printf("mods: headphones: %v", err)
 	}
 
 	var activeMods []Mod
