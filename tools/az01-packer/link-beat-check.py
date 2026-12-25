@@ -236,6 +236,11 @@ def run(ask):
     begin("a seek", lambda: ask.seek(first, 61.7)); begin("a seek back", lambda: ask.seek(first, 20.3))
     play(first, False); time.sleep(1.2); begin("PLAY", lambda: play(first)); play(first, False); time.sleep(1.2); begin("PLAY again", lambda: play(first))
     tell(off=True); time.sleep(12.5); begin("the CDJ comes while it plays", lambda: tell(off=False), 5)
+    time.sleep(1.5)
+    for still in (150, 400, 900):  # a list that scrolls, a cover: the deck ran evenly, and so do its beats
+        a = time.time_ns(); time.sleep(1.2)
+        ask.js("(function () { const t = Date.now(); while (Date.now() - t < %d); })()" % still)
+        time.sleep(2.0); moves.append(("the screen stands still %d ms" % still, a, time.time_ns(), "even"))
     if os.environ.get("LINK_ONLY") == "first":
         songs = songs[:1]; time.sleep(0.5); return finish(ask, player, moves, heard, told)
     wait("the CDJ sees that our deck plays", 12, lambda: (last("status", 0.5) or {}).get("play"))
@@ -294,6 +299,13 @@ def report(ask, moves, clicks, heard):
         c = clicks[(clicks[:, 0] > a - 1e9) & (clicks[:, 0] < b + 2e9)]
         own = c[(c[:, 0] > a) & (c[:, 0] < b)]
         beats = [h for h in heard if h.get("kind") == "beat" and a + 3e7 < h["at"] < b - 3e7]
+        if first == ["even"]:
+            got = [h["at"] for h in heard if h.get("kind") == "beat" and a < h["at"] < b]
+            near = [int(np.argmin(abs(c[:, 0] - t))) for t in got]
+            off = np.array([(t - c[i, 0]) / 1e6 for t, i in zip(got, near)])
+            gone, twice = [i for i in range(min(near), max(near)) if i not in near] if near else ["all"], len(near) - len(set(near))
+            ask.check(near and not gone and not twice and abs(off).max() <= 15, "%-28s %d beats, %d missing, %d doubled; %s ms beside the sound" % (what, len(near), len(gone), twice, " ".join("%+.0f" % v for v in off)))
+            continue
         if first:
             got = [h["at"] for h in heard if h.get("kind") == "beat" and a + 2e8 < h["at"] < b]  # the screen tells of the move up to 0.2 s after it: until then the old beats go on
             off, when = np.array([(t - c[int(np.argmin(abs(c[:, 0] - t))), 0]) / 1e6 for t in got]), [(t - a) / 1e9 for t in got]
