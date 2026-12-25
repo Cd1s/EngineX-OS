@@ -440,6 +440,182 @@ accounts_tidal() {
         if (!change) exit 1
     }' "$accounts"
 }
+# #571: straight into the official Computer Mode at the first start after power-on. The Web Console writes one word into
+# start-computer-mode: next (this once), always, or button (when VIEW is pressed while the unit starts). The way is Engine's own: the
+# reason ControllerMode for the official script, which runs planck-remote-screen and, after its Exit, starts engine.service again.
+#   decided  in `pre`, before any library or drive work. Of the session before nothing is read, counted or cleared: without the mark of
+#            `pre` the `stop` hook leaves it alone too, and the first start of the DJ software finds it as it was.
+#   never stuck  $cm_run says that this run is Computer Mode, and the next `pre` is always the DJ software. The official script starts a
+#            crashing planck-remote-screen again for ever: `watch` ends that. And $cm_try stays in /data for its first minute: a unit that
+#            is switched off in there (a black screen) comes up with the DJ software the next time.
+cm_dir=${ENGINEX_COMPUTER_MODE_DIR:-${primary_ui%/*}}
+cm_set=$cm_dir/start-computer-mode
+cm_try=$cm_dir/.start-computer-mode-try
+cm_run=${ENGINEX_COMPUTER_MODE_RUN:-/run/enginex/computer-mode}
+cm_program=${ENGINEX_COMPUTER_MODE_PROGRAM:-/usr/bin/planck-remote-screen}
+cm_files=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
+cm_drive_service=io.github.inmusicdev.edisksd
+cm_say() { echo "engine-ui-guard: Computer Mode at the start: $*" >&2; }
+cm_sync() { sync "$cm_dir" 2>/dev/null || sync 2>/dev/null || :; }
+cm_board_read() { cm_board=$(tr -d '\000\r\n ' < "${ENGINEX_PRODUCT_CODE_FILE:-/sys/firmware/devicetree/base/inmusic,product-code}" 2>/dev/null | tr '[:lower:]' '[:upper:]'); }
+cm_start() { # 0: this start goes into Computer Mode
+    cm_want=
+    IFS= read -r cm_want 2>/dev/null < "$cm_set" || :
+    case $cm_want in
+    next) # taken back before anything else happens
+        rm -f "$cm_set" 2>/dev/null || :
+        [ ! -e "$cm_set" ] || { cm_say 'the wish for this one start cannot be taken back, so the DJ software starts'; return 1; }
+        cm_sync ;;
+    always|button) ;;
+    *) return 1 ;;
+    esac
+    ! safe_mode || { cm_say 'not in safe mode'; return 1; }
+    cm_board_read
+    case $cm_board in ''|*[!A-Z0-9]*|JP24|RMZ2) cm_say 'this model has none'; return 1 ;; esac
+    [ -x "$cm_program" ] || { cm_say 'this model has none'; return 1; }
+    if [ "$cm_want" = button ]; then
+        cm_button || return 1
+    elif [ "$cm_want" = always ]; then
+        if [ -e "$cm_try" ]; then
+            rm -f "$cm_try" 2>/dev/null || :
+            cm_say 'switched off within its first minute the last time, so the DJ software starts this once'
+            return 1
+        fi
+        { printf '' > "$cm_try"; } 2>/dev/null || { cm_say '/data takes no data, so the DJ software starts'; return 1; }
+        cm_sync
+    fi
+    if ! cm_drives_off; then
+        rm -f "$cm_try" 2>/dev/null || :
+        cm_say 'a drive cannot be taken off, so the DJ software starts'
+        return 1
+    fi
+    { mkdir -p "${cm_run%/*}" && printf '%s\n' "$cm_want" > "$cm_run"; } 2>/dev/null || { rm -f "$cm_run" "$cm_try" 2>/dev/null; return 1; }
+    cm_say "yes ($cm_want)"
+}
+cm_back() { # the first `pre` after it, whatever ended it
+    rm -f "$cm_run" "$cm_try" 2>/dev/null || :
+    # The official script turns the USB ports back at Exit only; without a change this does nothing.
+    ! command -v az01-usbmux-switch >/dev/null 2>&1 || az01-usbmux-switch internal >/dev/null 2>&1 || :
+    cm_say 'over, the DJ software starts'
+}
+# The mount points of drives: what lies in /media, but not the unit's own memory, and the HFS+ drives behind edisksd-hook's views.
+cm_drives() {
+    awk -v m="${ENGINEX_BOOT_MEDIA_ROOT:-/media}/" -v h="${ENGINEX_HFS_VIEWS:-/run/enginex-hfs-views}/" '
+        index($2 "/", m "az01-internal/") == 1 { next }
+        index($2, m) == 1 || index($2, h) == 1 { print $2 }' "${ENGINEX_PROC_MOUNTS:-/proc/self/mounts}" 2>/dev/null
+}
+# Drives come off before the USB ports change sides, the way Engine takes them off: the drive service is asked, which ends what works on
+# them and flushes them. On a first-generation unit nothing is mounted yet (Engine asks for the mounts); on a second-generation unit the
+# official Engine that starts first may have. Nothing is left mounted, or there is no Computer Mode.
+cm_drives_off() {
+    [ -n "$(cm_drives)" ] || return 0
+    cm_end=$(($(uptime_seconds) + 20)) cm_paths=
+    while :; do
+        [ -n "$cm_paths" ] || cm_paths=$(busctl --system --timeout=5 --list tree "$cm_drive_service" 2>/dev/null)
+        for cm_block in "$watch_sys"/class/block/sd* "$watch_sys"/class/block/mmcblk*p*; do
+            cm_block=${cm_block##*/}
+            for cm_path in $cm_paths; do
+                [ "${cm_path##*/}" = "$cm_block" ] || continue
+                busctl --system --timeout=14 call "$cm_drive_service" "$cm_path" "$cm_drive_service.Filesystem" Unmount 'a{sv}' 0 >/dev/null 2>&1 || :
+            done
+        done
+        [ -n "$(cm_drives)" ] || { cm_say 'the drives are taken off'; return 0; }
+        [ "$(uptime_seconds)" -lt "$cm_end" ] || return 1
+        sleep 1
+    done
+}
+# What Engine says to the control panel, out of its own controller file for this model: its greeting (cm_hello), its goodbye (cm_bye; a
+# PRIME 4 has one of its own for Computer Mode, and it comes first), and channel and number of VIEW (cm_view). And the panel's port.
+cm_panel() {
+    cm_hello= cm_bye= cm_view= cm_port=
+    cm_file=$cm_files/$cm_board/${cm_board}_Controller
+    eval "$(LC_ALL=C awk '
+        /function sendInitializationMessage/ { at = "hello" }
+        /Component.onDestruction/ { at = "bye" }
+        at == "hello" && match($0, /sendSysEx\("F0[0-9A-Fa-f ]*F7"/) { printf "cm_hello=\"%s\"\n", substr($0, RSTART + 11, RLENGTH - 12); at = "" }
+        at == "bye" && match($0, /sendNoteO(n|ff)\([0-9]+, *[0-9]+(, *[0-9]+)?\)/) {
+            on = $0 ~ /sendNoteOn/; s = substr($0, RSTART, RLENGTH); sub(/^[^(]*\(/, "", s); split(s, n, /[, )]+/)
+            printf "cm_bye=\"%02X %02X %02X\"\n", (on ? 144 : 128) + n[1] % 16, n[2] % 128, on ? n[3] % 128 : 0; at = "" }
+        /^ +midiChannel: +[0-9]+ *$/ && channel == "" { channel = $2 }
+        /^ +View \{/ { view = 1 }
+        view && $1 == "note:" { if (channel != "") printf "cm_view=\"%X %02X\"\n", channel % 16, $2 % 128; view = 0 }
+        ' "${cm_file}_Device.qml" "${cm_file}_Assignments.qml" 2>/dev/null)"
+    for cm_dev in serial@ff190000 ff190000.serial ff540000.usb-usb-0:1:1.0 ff540000.usb-usb-0:1.2:1.0; do
+        [ -e "${ENGINEX_SOUND_PATH:-/dev/snd/by-path}/platform-$cm_dev" ] || continue
+        cm_port=hw:${ENGINEX_SOUND_PATH:-/dev/snd/by-path}/platform-$cm_dev
+        return 0
+    done
+    return 1
+}
+# cm_close <amidi> <tenths of a second it may still take>: then it is ended. A control panel that hangs must not hold the start.
+cm_close() {
+    cm_ticks=$2
+    for cm_signal in TERM KILL; do
+        while [ "$cm_ticks" -gt 0 ] && kill -0 "$1" 2>/dev/null; do sleep .1; cm_ticks=$((cm_ticks - 1)); done
+        kill -0 "$1" 2>/dev/null || return 0
+        kill -"$cm_signal" "$1" 2>/dev/null || :
+        cm_ticks=10
+    done
+}
+cm_tell() { # <what the panel is told>
+    [ -n "$1" ] || return 0
+    amidi -p "$cm_port" -S "$1" >/dev/null 2>&1 < /dev/null &
+    cm_close $! 20
+}
+# button: VIEW is pressed while the unit starts. The panels say that a button goes down or up, never that one is held already (their own
+# programs; the "power-on button state" Engine asks for knows only the factory's combination), so a press or a release counts. The panel is
+# listened to for three seconds, and its port is closed again before Engine or planck-remote-screen opens it. Everything it said is logged.
+cm_button() {
+    cm_panel && [ -n "$cm_view" ] || { cm_say 'the control panel cannot be listened to'; return 1; }
+    cm_heard=${cm_run%/*}/computer-mode-panel cm_hit= cm_left=${ENGINEX_COMPUTER_MODE_LISTEN:-30}
+    mkdir -p "${cm_run%/*}" 2>/dev/null || :
+    amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d > "$cm_heard" 2>/dev/null < /dev/null &
+    cm_amidi=$!
+    while [ "$cm_left" -gt 0 ] && kill -0 "$cm_amidi" 2>/dev/null; do
+        cm_left=$((cm_left - 1))
+        ! grep -q "^[89]$cm_view" "$cm_heard" 2>/dev/null || { cm_hit=1; break; }
+        sleep .1
+    done
+    cm_close "$cm_amidi" 0
+    cm_said=$(grep '^[89]' "$cm_heard" 2>/dev/null | head -n 24 | tr '\n' ',')
+    cm_say "VIEW $([ -n "$cm_hit" ] || printf 'not ')pressed (9$cm_view); buttons the control panel spoke of: ${cm_said:-none}"
+    [ -n "$cm_hit" ]
+}
+cm_enter() { # `launch` in place of Engine
+    # The start film ends here, planck-remote-screen takes the screen.
+    { printf '' > "${ENGINEX_BOOTVID_STOP_FILE:-/run/enginex/bootvid.stop}"; } 2>/dev/null || :
+    ! command -v pkill >/dev/null 2>&1 || pkill -x enginex-bootvid 2>/dev/null || :
+    # The panel hears what it hears before every Computer Mode.
+    cm_board_read
+    if cm_panel; then
+        cm_tell "$cm_hello"
+        cm_tell "$cm_bye"
+    fi
+    printf ControllerMode > "${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}" || :
+}
+cm_since= cm_alive= cm_was= cm_ends=0
+cm_watch() { # `watch`, once a second while this run is Computer Mode
+    [ -n "$cm_alive" ] || cm_alive=$now
+    cm_pid=$(pidof "${cm_program##*/}" 2>/dev/null)
+    cm_pid=${cm_pid%% *}
+    if [ -n "$cm_pid" ]; then
+        if [ "$cm_pid" != "$cm_was" ]; then
+            [ -z "$cm_was" ] || cm_ends=$((cm_ends + 1))
+            cm_was=$cm_pid cm_since=$now
+        fi
+        cm_alive=$now
+        if [ -e "$cm_try" ] && [ $((now - cm_since)) -ge "${ENGINEX_COMPUTER_MODE_TRY:-60}" ]; then
+            rm -f "$cm_try" 2>/dev/null || :
+            cm_sync
+        fi
+    fi
+    [ "$cm_ends" -ge 3 ] || [ $((now - cm_alive)) -ge "${ENGINEX_COMPUTER_MODE_GONE:-20}" ] || return 0
+    cm_alive=$now cm_was= cm_ends=0
+    [ "$(systemctl is-system-running 2>/dev/null)" != stopping ] || return 0
+    cm_say 'its program does not stay up, the DJ software starts'
+    systemctl reset-failed engine.service >/dev/null 2>&1 || :
+    systemctl restart --no-block engine.service >/dev/null 2>&1 || :
+}
 accounts_retoken() { accounts_tidal retoken; }
 accounts_park() { accounts_tidal park; }
 accounts_add() {
@@ -461,7 +637,7 @@ service)
     if ! safe_mode; then
         # Arm recovery before loading anything into the vendor launcher. Its
         # updater children still need the hook on a normal EngineX start.
-        begin_attempt
+        [ -e "$cm_run" ] || begin_attempt
         export LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so}
     fi
     exec "$@"
@@ -470,6 +646,8 @@ launch)
     shift
     [ "$#" -gt 0 ] || exit 2
     unset LD_PRELOAD
+    # #571: not 0, which without a reason file means "power off" to the official script.
+    if [ -e "$cm_run" ]; then cm_enter; exit 1; fi
     # The previous native process has exited. Apply/undo only an explicitly
     # confirmed transaction before the next Engine reads its settings.
     copy_dir=$(readlink -f "$UI/../settings-copy")
@@ -585,7 +763,11 @@ watch)
         # five forks (cut, cat, rm) cost more CPU than any of our daemons.
         IFS= read -r now < "${ENGINEX_BOOT_UPTIME:-/proc/uptime}"; now=${now%%.*}
         sleep_for=$poll
-        if safe_mode; then
+        if [ -e "$cm_run" ]; then
+            # #571: no Engine to wait for. What an earlier session left in /data is not looked at.
+            cm_watch
+            seen= since=$now
+        elif safe_mode; then
             if [ "$now" -ge "$exported" ]; then
                 exported=$((now + 5))
                 if [ -x "$guardian" ]; then
@@ -686,6 +868,14 @@ watch)
     ;;
 pre|settings)
     if [ "$1" = settings ] && safe_mode; then exit 0; fi
+    # #571: only the first start after power-on, and from there the way out leads to the DJ software.
+    if [ "$1" = pre ]; then
+        if [ -e "$cm_run" ]; then
+            cm_back
+        elif [ ! -e "$pre_mark" ] && [ -f "$cm_set" ] && cm_start; then
+            exit 0
+        fi
+    fi
     # Single-pass settings.conf read (zero forks on every boot).
     cfg_lighting=0 cfg_sources= cfg_has_sources= cfg_known= cfg_scope= cfg_four_deck=0 cfg_four_role= cfg_perf_mode=
     if [ -r "$UI/settings.conf" ]; then
@@ -1374,7 +1564,7 @@ post)
     [ ! -x "$perf" ] || "$perf" >/dev/null 2>&1
     # Legacy launchers and the release gate call post after spawning Engine.
     # New launchers create this before exec, including internal crash retries.
-    if ! safe_mode && [ -z "$(state boot-token)" ]; then begin_attempt; fi
+    if ! safe_mode && [ ! -e "$cm_run" ] && [ -z "$(state boot-token)" ]; then begin_attempt; fi
     ;;
 stop)
     reason_file=${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}

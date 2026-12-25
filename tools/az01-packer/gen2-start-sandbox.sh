@@ -6,8 +6,10 @@
 # the kernel's settings are read only. The end of a boot is a pulled plug: everything is killed, /data is then checked.
 #
 # Usage (ARM build host, root, in a slot of enginex-run):
-#   gen2-start-sandbox.sh <work> prepare <JP21|JC11S|JP24|RMZ2> <second-generation Update.img>
+#   gen2-start-sandbox.sh <work> prepare <JP21|NH10|JC11S|JP24|RMZ2> <second-generation Update.img>
 #       <work>/data.img: a /data with that bundle installed by its own install.sh, never started
+#   START_ROOTFS=<rootfs.ext2 of an EngineX image, az01_packer.py unpack> gen2-start-sandbox.sh <work> prepare JP07
+#       a first-generation unit: everything of ours is in its root file system, /data is empty. START_REPO brings the checkout's engine-ui-guard
 #   gen2-start-sandbox.sh <work> boot <name>
 #       one boot from a copy of it. <work>/<name>/: journal.txt (seconds of the kernel's clock), events.txt, data.sha256, engine-fds.txt
 # Variables of a boot:
@@ -30,14 +32,18 @@
 #   START_SPLASH=<folder>  64-bit models with START_KMS: the unpacked file system of the boot image (its az0x-splash shows the start picture first, as on a unit)
 #   START_CPU=<percent>  the whole unit gets that much of one core: this host is many times faster than a unit, and what the official Engine
 #                      has reached when it is asked to stop depends on that. At 25 the times are about those of a real SC LIVE 4
+#   START_HOLD=1       the first start of engine.service waits for /tmp/sandbox-go (something has to be there first, a drive for example)
 #   START_INSIDE=<script>  run inside the unit's name spaces from the start on, with $R the unit's root
 set -euo pipefail
 W=$(realpath -m "${1:?work directory required}") WHAT=${2:?prepare or boot}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
+GEN1=
 board_of() {
     case $1 in
         JP21) EXT=${START_ROOTFS:-} IMG_REL=fw-5.4.0/SCLIVE4-5.4.0-Update.img CC=arm-linux-gnueabihf-gcc SOC=rk3288 ;;
+        NH10) EXT=${START_ROOTFS:-} IMG_REL=fw-5.4.0/SCLIVE4-5.4.0-Update.img CC=arm-linux-gnueabihf-gcc SOC=rk3288 ;; # the six share it
+        JP07) EXT=${START_ROOTFS:-} IMG_REL= CC=arm-linux-gnueabihf-gcc SOC=rk3288 GEN1=1 ;;
         JC11S) EXT=${START_ROOTFS:-} IMG_REL=fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img CC=arm-linux-gnueabihf-gcc SOC=rk3288 ;;
         JP24) EXT=${START_ROOTFS:-} IMG_REL=fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img CC=gcc SOC=rk3588 ;;
         RMZ2) EXT=${START_ROOTFS:-} IMG_REL=fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img CC=gcc SOC=rk3588 ;;
@@ -66,6 +72,12 @@ unit_root() {
     mount -t tmpfs tmpfs "$R/sys"
     mkdir -p "$R/sys/fs/cgroup" "$R/sys/firmware/devicetree/base/chosen"
     for n in class devices bus; do mkdir "$R/sys/$n"; mount --bind "/sys/$n" "$R/sys/$n"; mount -o remount,bind,ro "$R/sys/$n"; done
+    if [ "$BOARD" = NH10 ]; then # it has a battery, and without one its Engine switches the unit off (as fx-led-sandbox.sh)
+        mount -t tmpfs tmpfs "$R/sys/class/power_supply"
+        n=$R/sys/class/power_supply; mkdir "$n/az01-ac-power" "$n/sbs-3-000b"
+        echo Mains > "$n/az01-ac-power/type"; echo 1 > "$n/az01-ac-power/online"
+        echo Battery > "$n/sbs-3-000b/type"; echo Full > "$n/sbs-3-000b/status"; echo 1 > "$n/sbs-3-000b/present"; echo 100 > "$n/sbs-3-000b/capacity"
+    fi
     printf '%s' "$BOARD" > "$R/sys/firmware/devicetree/base/inmusic,product-code"
     printf 'inmusic,%s\0rockchip,%s\0' "${BOARD,,}" "$SOC" > "$R/sys/firmware/devicetree/base/compatible"
     printf 'enginex-start\n' > "$R/sys/firmware/devicetree/base/serial-number"
@@ -91,8 +103,10 @@ unit_root() {
     mount -o loop "$data" "$R/data"
     mkdir -p "$R/data/$VARLIB"
     mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/az01-internal"
-    install -m 0755 "$W/identity.so" "$R/usr/lib/enginex-sandbox-identity.so"
-    echo /usr/lib/enginex-sandbox-identity.so > "$R/etc/ld.so.preload"
+    if [ -z "$GEN1" ]; then # the first generation's Engine does not ask for the chip
+        install -m 0755 "$W/identity.so" "$R/usr/lib/enginex-sandbox-identity.so"
+        echo /usr/lib/enginex-sandbox-identity.so > "$R/etc/ld.so.preload"
+    fi
     if [ -n "${START_KMS:-}" ]; then
         "$CC" -O2 -shared -fPIC -Wall -Wextra -o "$D/screen-format.so" "$HERE/cc-screen-format.c" -ldl
         install -m 0755 "$D/screen-format.so" "$R/usr/lib/enginex-sandbox-screen-format.so"
@@ -107,8 +121,9 @@ unit_root() {
 }
 case $WHAT in
 prepare)
-    BOARD=${3:?board required} IMG=$(realpath "${4:?second-generation Update.img required}")
+    BOARD=${3:?board required}
     mkdir -p "$W"; board_of "$BOARD"
+    if [ -n "$GEN1" ]; then : "${EXT:?START_ROOTFS required}"; IMG=; else IMG=$(realpath "${4:?second-generation Update.img required}"); fi
     echo "$BOARD" > "$W/board"
     if [ -z "$EXT" ]; then
         EXT=$W/rootfs.ext
@@ -118,6 +133,7 @@ prepare)
     "$CC" -O2 -shared -fPIC -Wall -Wextra -o "$W/identity.so" "$HERE/cc-fit-identity.c" -ldl
     rm -f "$W/data.img"; truncate -s 1500M "$W/data.img"; mkfs.ext4 -F -q -O encrypt -L data "$W/data.img"
     export BOARD EXT SOC IMG
+    [ -z "$GEN1" ] || exit 0
     exec unshare -m bash "$0" "$W" --install
     ;;
 --install)
@@ -150,8 +166,9 @@ if [ "$WHAT" = boot ]; then
     if [ -n "${FROM:-}" ]; then cp --sparse=always "$W/$FROM/data.img" "$D/data.img"; else cp --sparse=always "$W/data.img" "$D/data.img"; fi
     mkdir "$D/mnt"; mount -o loop "$D/data.img" "$D/mnt"
     B=$D/mnt/enginex/bundle
+    [ -z "$GEN1" ] || mkdir -p "$D/mnt/enginex/ui"
     [ -z "${START_HOOK:-}" ] || install -m 0755 "$START_HOOK" "$B/lib/libengine-ui-hook.so"
-    if [ -n "${START_REPO:-}" ]; then
+    if [ -n "${START_REPO:-}" ] && [ -z "$GEN1" ]; then
         python3 -I "$HERE/gen2_start_tool.py" activate "$START_REPO" > "$D/boot-activate.sh"
         install -m 0755 "$D/boot-activate.sh" "$B/boot-activate.sh"
     fi
@@ -201,6 +218,7 @@ mount --make-rprivate /
 ip link set lo up
 unit_root "$D/data.img"
 mount -t cgroup2 none "$R/sys/fs/cgroup"
+if [ -n "$GEN1" ] && [ -n "${START_REPO:-}" ]; then install -m 0755 "$START_REPO/rootfs-overlay/etc/enginex/engine-ui-guard" "$R/etc/enginex/engine-ui-guard"; fi
 mkdir -p "$R/run/systemd"; echo enginex-sandbox > "$R/run/systemd/container"
 python3 -I -c 'import uuid; print(uuid.uuid4())' > "$D/boot-id"
 mount --bind "$D/boot-id" "$R/proc/sys/kernel/random/boot_id"
@@ -235,6 +253,7 @@ printf '[Journal]\nStorage=volatile\nRateLimitIntervalSec=0\nRuntimeMaxUse=64M\n
   else
       echo 'Environment=QT_QPA_PLATFORM=offscreen'
   fi
+  [ -z "${START_HOLD:-}" ] || echo "ExecStartPre=/bin/sh -c 'until [ -e /tmp/sandbox-go ]; do sleep .05; done'"
   [ -z "${START_ENV:-}" ] || echo "Environment=$START_ENV"; } > "$E/engine.service.d/zz-sandbox.conf"
 if [ -n "${START_SPLASH:-}" ]; then
     mkdir -p "$D/splash" "$D/upper/splash-up" "$D/upper/splash-work"

@@ -361,6 +361,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tSoundSwitchQuickAccess"></b><span class="sub" data-i18n="sSoundSwitchQuickAccess"></span></div><label class="sw"><input type="checkbox" data-toggle="soundSwitchQuickAccess"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPauseHiddenWaveforms"></b><span class="sub" data-i18n="sPauseHiddenWaveforms"></span></div><label class="sw"><input type="checkbox" data-toggle="pauseHiddenWaveforms"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tBootFilm"></b><span class="sub" data-i18n="sBootFilm"></span></div><label class="sw"><input type="checkbox" data-toggle="bootFilm"><span></span></label></div>
+  <div class="setting" id="computerModeStartRow" hidden><div class="txt"><b data-i18n="tComputerModeStart"></b><span class="sub" data-i18n="sComputerModeStart"></span></div><select id="computerModeStart" data-i18n-aria="tComputerModeStart"><option value="off" data-i18n="cmStartOff"></option><option value="next" data-i18n="cmStartNext"></option><option value="always" data-i18n="cmStartAlways"></option><option value="button" data-i18n="cmStartButton"></option></select></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="drives" data-t="nDrives"><h2 class="pt" data-i18n="nDrives"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><select id="readOnlyMedia" data-i18n-aria="tReadOnlyMedia"><option value="ask" data-i18n="roAsk"></option><option value="always" data-i18n="roAlways"></option><option value="normal" data-i18n="roNormal"></option></select></div>
@@ -787,6 +788,12 @@ tTrackArrows:['Previous / next arrows beside the track name','曲名旁的上一
 sTrackArrows:['One tap loads the previous or next track of your list. They show while the deck is stopped. Off: the whole line is for the name.','点一下即可载入列表中的上一首或下一首，在碟轨停止时显示。关闭后整行都用来显示曲名。','點一下即可載入清單中的上一首或下一首，在碟軌停止時顯示。關閉後整行都用來顯示曲名。','Un toque carga la pista anterior o siguiente de tu lista. Se muestran con el deck parado. Desactivado: toda la línea es para el nombre.'],
 tBootFilm:['Start-up film','开机动画','開機動畫','Animación de arranque'],
 sBootFilm:['Off: a still picture. Counts from the next start.','关闭后只显示静态开机画面。下次启动起生效。','關閉後只顯示靜態開機畫面。下次啟動起生效。','Desactivada: imagen fija. Desde el próximo arranque.'],
+tComputerModeStart:['Start in Computer Mode','开机进入电脑模式','開機進入電腦模式','Arrancar en modo ordenador'],
+sComputerModeStart:['Straight to the official Computer Mode when the unit is switched on; "Standalone" there brings the DJ software. With VIEW: only when you press VIEW a few times during the start (3 seconds longer). No way out? Switch off within the first minute, and the next start is the DJ software.','开机直接进入官方的电脑模式，点其中的“Standalone”回到 DJ 软件。按 VIEW：开机过程中按几下 VIEW 才进入（开机多 3 秒）。退不出来时，在第一分钟内关机，下次开机就是 DJ 软件。','開機直接進入官方的電腦模式，點其中的「Standalone」回到 DJ 軟體。按 VIEW：開機過程中按幾下 VIEW 才進入（開機多 3 秒）。退不出來時，在第一分鐘內關機，下次開機就是 DJ 軟體。','Al encender, directamente al modo ordenador oficial; allí, «Standalone» arranca el software de DJ. Con VIEW: solo si pulsas VIEW varias veces durante el arranque (3 segundos más). ¿No puedes salir? Apaga durante el primer minuto y el siguiente arranque será el software de DJ.'],
+cmStartOff:['Off','关闭','關閉','No'],
+cmStartNext:['Next start only','仅下次开机','僅下次開機','Solo el próximo arranque'],
+cmStartAlways:['Always','始终','一律','Siempre'],
+cmStartButton:['With VIEW','按 VIEW','按 VIEW','Con VIEW'],
 tDriveProtect:['Drive Removal Protection','设备拔出保护','儲存裝置拔除保護','Protección al extraer unidad'],
 tPauseHiddenWaveforms:['Rest the screen while the deck view is hidden (test)','碟机画面被盖住时让屏幕休息（测试）','碟機畫面被蓋住時讓螢幕休息（測試）','Pantalla en reposo con la vista de decks oculta (prueba)'],
 sPauseHiddenWaveforms:['While the browser or the Control Center covers the deck view, the waveforms behind it rest if their deck stands still, and so does the screen. They go on the moment you see them again. Off: as stock.','浏览器或控制中心盖住碟机画面时，后面静止碟轨的波形会暂停刷新，屏幕也随之休息；重新露出时立即恢复。关闭：与原厂相同。','瀏覽器或控制中心蓋住碟機畫面時，後面靜止碟軌的波形會暫停更新，螢幕也隨之休息；重新露出時立即恢復。關閉：與原廠相同。','Mientras el navegador o el Centro de control tapan la vista de los decks, las ondas de los decks detenidos descansan, y la pantalla también. Siguen en cuanto vuelves a verlas. Desactivado: como de fábrica.'],
@@ -1437,6 +1444,7 @@ async function tgBackfillRefresh(){const active=tgBackfillShow(await api('trackg
 $('tgBackfillBtn').onclick=()=>action(async()=>{const active=$('tgBackfillBtn').dataset.active==='1';tgBackfillShow(await api('trackgain/backfill',{method:active?'DELETE':'POST'}));await tgBackfillRefresh()});
 $('stemsTarget').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsTarget:$('stemsTarget').value}),{method:'POST'}))});
 $('stemsEqPast').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsEqPast:$('stemsEqPast').value}),{method:'POST'}))});
+$('computerModeStart').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({computerModeStart:$('computerModeStart').value}),{method:'POST'}))}); // #571
 $('stemsHome').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsHome:$('stemsHome').value}),{method:'POST'}))});
 $('stemsQuality').onchange=()=>action(async()=>{showUI(await api('ui?'+new URLSearchParams({stemsQuality:$('stemsQuality').value}),{method:'POST'}))});
 $('instantStems').onchange=()=>{const el=$('instantStems'),next=el.checked;el.disabled=true;action(async()=>{try{await setInstantStems(next)}finally{await refreshInstantStems().catch(()=>{})}})};
@@ -1643,6 +1651,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  $('stemsQualityRow').hidden=caps.remoteStems===false||v.stemsTarget==='local';
  $('instantStemsRow').hidden=caps.remoteStems===false;
  $('stemsHome').closest('.setting').hidden=off.includes('stems');
+ $('computerModeStartRow').hidden=caps.computerMode!==true;setVal('computerModeStart',v.computerModeStart||'off');
  $('stemsEqPastRow').hidden=caps.stemsEq===false||off.includes('stems-eq')||off.includes('stems'); // #541: channels whose EQ knobs can be on the Stems
  if(!quiet)refreshInstantStems().catch(()=>{});
  tg('fxOffOnLoad').closest('.setting').hidden=caps.mixer===false||caps.channelFx===false||!!v.player;

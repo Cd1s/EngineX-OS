@@ -115,6 +115,8 @@ type uiCapabilities struct {
 	FaderFXKeys bool `json:"faderFxKeys"`
 	// ChannelFX: every channel has its own effect, which FX Off on Track Load switches off (#468). The other mixers share two effect units.
 	ChannelFX bool `json:"channelFx"`
+	// ComputerMode: Engine's own Computer Mode, which the unit can start in (#571).
+	ComputerMode bool `json:"computerMode"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
@@ -166,6 +168,7 @@ func boardCapabilities(board string) uiCapabilities {
 		StemsFX:          !isAZ04,
 		FaderFXKeys:      isAZ04,
 		ChannelFX:        !isPlayer && !sharedFXBoards[board],
+		ComputerMode:     computerModeBoard(board),
 	}
 }
 
@@ -726,6 +729,9 @@ type uiSettings struct {
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
+
+	// ComputerModeStart (#571): off, next, always or button; a file of its own, not settings.conf (computer_mode.go). Never copied.
+	ComputerModeStart string `json:"computerModeStart"`
 
 	// Status only: SC LIVE 4's second input is AUX, so there is no second microphone to set.
 	Mic2Aux bool `json:"mic2Aux,omitempty"`
@@ -2052,6 +2058,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		v.TimeZone = s.loadSavedTimeZoneLocked()
+		v.ComputerModeStart = s.computerModeStart()
 		s.uiMu.Unlock()
 		v.AmHelperConfigured = s.appleMusic != nil && s.appleMusic.HelperConfig().URL != ""
 		v.TidalLoggedIn = s.tidal != nil && s.tidal.hasRealAuth()
@@ -2329,6 +2336,14 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("timezone") && len(q) == 1 {
 		s.timezoneUpdate(w, q.Get("timezone"))
+		return
+	}
+	if q.Has("computerModeStart") { // #571
+		if len(q) != 1 {
+			s.failUI(w, 400, errors.New("computerModeStart is set alone"))
+			return
+		}
+		s.computerModeStartUpdate(w, r, q.Get("computerModeStart"))
 		return
 	}
 	// #509: the deck's UI pack reports the board's Beat FX list; never from the LAN console API.
