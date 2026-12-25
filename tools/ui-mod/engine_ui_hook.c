@@ -1376,8 +1376,8 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
     else if (moved) dvs_pairs_keep(home, mask, dvs_pair_now);
     /* Pairs first: the RT tap reads them after it sees a deck's active bit. */
     dvs_pairs_publish();
+    __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE); /* with the lock: the worker lets go of an input only when a deck that is active keeps it silent */
     pthread_mutex_unlock(&dvs_pair_mu);
-    __atomic_store_n(&dvs_ring.active_mask, mask, __ATOMIC_RELEASE);
     __atomic_store_n(&mi_wanted, prime4 && (mask & 7u) != 0u, __ATOMIC_RELEASE);
     dvs_publish_deck_refusals();
 }

@@ -25,6 +25,18 @@
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
+/* The settings change at any place inside a block, and the worker's turn comes right after the lock was given back. */
+static void (*at_step)(int);
+#define DVS_RT_STEP(n) do { if (at_step) at_step(n); } while (0)
+#include <pthread.h>
+static void (*after_unlock)(void);
+static int step_unlock(pthread_mutex_t *m) {
+    const int rc = pthread_mutex_unlock(m);
+    void (*then)(void) = after_unlock;
+    if (then) { after_unlock = NULL; then(); }
+    return rc;
+}
+#define pthread_mutex_unlock step_unlock
 #include "engine_ui_hook.c"
 
 #include <assert.h>
@@ -794,6 +806,45 @@ static void test_system_one(int sc_live4) {
     dvs_clock = mono_ms_now;
 }
 
+/* Every change of the decks at every place inside a block, long after the last one, when a deck keeps its input silent by itself. */
+static uint32_t step_to;
+static double step_mics; /* 0: Deck 2 alone has its record on AUX, and the microphones are the DJ's */
+static int step_at;
+static void step_change(int n) {
+    if (n != step_at) return;
+    at_step = NULL;
+    one_decks(step_to);
+}
+static void step_worker(void) { /* the settings thread stands still for two seconds, the worker does not */
+    fake_ms += 2000u;
+    dvs_hush_tick(3u, fake_ms);
+    one_play(1.0, step_mics, 0); assert(!one_heard());
+}
+static void test_no_block_between(void) {
+    dvs_clock = one_clock;
+    for (int on_aux = 0; on_aux < 2; on_aux++)
+        for (uint32_t from = 0u; from < 4u; from++)
+            for (uint32_t to = 0u; to < 4u; to++)
+                for (int step = 1; step <= 4; step++) {
+                    if (on_aux && from != 2u) continue;
+                    step_mics = on_aux ? 0.0 : 1.0;
+                    if (!on_aux) { one_decks(3u); one_run(400, 1.0, 1.0, 0, 0u); }
+                    else { one_decks(0u); one_run(500, 0.0, 0.0, 0, 3u); }
+                    one_decks(from); one_run(400, 1.0, step_mics, 0, 0u);
+                    if (on_aux) assert(dvs_rt_deck_pair(&dvs_ring, 1) == one_aux && !dvs_ring.hush);
+                    step_to = to; step_at = step; at_step = step_change;
+                    one_play(1.0, step_mics, 0); assert(!one_heard()); one_turn(3u);
+                    at_step = NULL;
+                    one_run(20, 1.0, step_mics, 0, 0u);
+                    one_decks(on_aux ? 0u : 3u); one_run(400, 1.0, step_mics, 0, 0u);
+                    after_unlock = step_worker;
+                    one_decks(to); one_run(20, 1.0, step_mics, 0, 0u);
+                    after_unlock = NULL;
+                }
+    one_decks(0u); one_run(500, 0.0, 0.0, 0, 3u); assert(!dvs_ring.hush);
+    dvs_clock = mono_ms_now;
+}
+
 /* The same against the clock: the sound card's thread takes block after block while the settings change over in others. */
 static int race_over;
 static void *race_worker(void *arg) {
@@ -853,6 +904,7 @@ int main(void) {
     test_mmap_single_tap(dir);
     for (int k = 0; k < 2; k++) {
         test_system_one(k);
+        test_no_block_between();
         test_system_one_race();
         one_decks(0u);
         __atomic_store_n(&dvs_ring.hush, 0u, __ATOMIC_RELEASE);

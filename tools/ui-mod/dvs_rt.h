@@ -61,6 +61,10 @@ enum {
     DVS_ALSA_FMT_S24_3LE = 32
 };
 
+#ifndef DVS_RT_STEP
+#define DVS_RT_STEP(n) ((void)0) /* a test changes the settings here, in the middle of a block (test_dvs_route.c) */
+#endif
+
 struct dvs_rt_slot {
     uint32_t at;           /* captured frames before this block, lost ones included: shows a gap */
     uint32_t frames;
@@ -358,10 +362,13 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
                                               unsigned frame_bytes,
                                               unsigned rate) {
     if (!ring || !buffer || !frames) return 0;
-    /* Read before and after the decks: whoever changes them raises it first and lowers it last, so no block falls in between. */
+    /* Read before and after the decks, and once more after their pairs: whoever changes them raises it first and lowers it last, so no block falls in between. */
     uint32_t hush = __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE);
+    DVS_RT_STEP(1);
     uint32_t active = __atomic_load_n(&ring->active_mask, __ATOMIC_ACQUIRE);
+    DVS_RT_STEP(2);
     hush |= __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE);
+    DVS_RT_STEP(3);
     if (!(active | hush)) return 0;
 
     unsigned bps = dvs_rt_sample_bytes(format);
@@ -376,7 +383,9 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         if (p >= 4u || !(active & (UINT32_C(1) << d))) continue;
         placed |= UINT32_C(1) << d;
         quiet |= UINT32_C(1) << p;
+        DVS_RT_STEP(4);
     }
+    quiet |= __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE); /* a deck that was just sent to another input left its old one silent */
     unsigned nch = packed ? 4u : channels < DVS_RT_MAX_CHANNELS ? channels : DVS_RT_MAX_CHANNELS;
     const unsigned sounds = __atomic_load_n(&ring->sounds, __ATOMIC_RELAXED);
     if (sounds && sounds < nch) nch = sounds;
