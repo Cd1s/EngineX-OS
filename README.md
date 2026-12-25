@@ -36,8 +36,8 @@ Connect your own turntables, put on a timecode record, and the track in the unit
 > <sub>A PRIME 4 owner, two turntables</sub>
 
 - Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output.
-- Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4). One on SC LIVE 4 and SYSTEM ONE (AUX, with a phono preamp).
-- Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 only on SC LIVE 4 and SYSTEM ONE).
+- Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs).
+- Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE).
 
 Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or SYSTEM ONE on a real unit yet. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
 
@@ -316,27 +316,49 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r7
+## New in 5.4.0.5 r8
+
+- **A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card.
+- **Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours.
+- **Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author.
+- **Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs.
+
+### New in 5.4.0.5 and r2 to r7
 
 - **SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record.
 - **Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card.
 - **The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone.
 - **PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads.
-
-### New in 5.4.0.5 and r2 to r6
-
 - **Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable.
 - **Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time.
 - **A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone.
 - **Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first.
-- **Big folders open in seconds**: on a card with many folders, opening a big one for the first time after a start could take almost two minutes. Now the unit reads the folders ahead when you put the drive in.
-- **A CDJ, a NAS or your own server works without internet**: they open and play with nothing but a cable, and their WAV, AIFF, ALAC and Ogg songs load now, too.
-- **Turntables**: a fast backspin no longer makes the song jump, the waveform glides when you move the pitch slider, and the BPM goes down with the record to 0.
-- **Stems made by your computer**: short songs are complete now, the computer stays awake while it works, and a list of songs waits for it when it is away.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r8
+
+New functions and repairs after r7. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r8 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r8: written by one list for the guide and the READMEs -->
+- **A CDJ-3000 opens the drive in your unit**: it used to show `Waiting..` for ever, because it introduces itself a little differently from older players and the unit hung up on it. Playlists, folders, artists, albums, sorting and the search work now, for a rekordbox stick and for a drive with an Engine library.
+- **A CDJ shows what your unit plays**: title, cover, waveform, beat grid, cues, tempo, beat and MASTER, in every layout and on every model. Before, only the `4 Decks` layout of the players said anything at all. The beat arrives when you hear it, and MASTER stays where you gave it.
+- **Your streaming songs play on a CDJ**: they stand on the CDJ as an SD card of your unit, "EngineX Streaming", with title, cover, waveforms and beat grid. One list has everything that is on the unit already (saved for offline, or played there before), and each service has a list of its own. The lists of SoundCloud, NetEase and your own music servers (WebDAV, SMB) are complete there: a song that isn't on the unit yet is fetched when the CDJ loads it and plays while it comes in; load it once more a few seconds later, and its waveform and beat grid are there too. A SoundCloud song has to come in completely first: if the CDJ says that it can't be loaded, wait a moment and press LOAD again.
+- **A CDJ's library on your unit**: the sort menu has `Date Added`, `Genre`, `Comment` and `Year` too, and the search finds songs there by title, artist, album, label and genre, in any order and without capitals and accents. With rekordbox on a computer both work as well, except for the year.
+- **Auto Mix**: `Continue` in the Control Center has a third choice now. The next song of your list comes in on a free deck while the last one ends, over 2, 4 or 8 bars. In time it takes the tempo of the song that plays, comes in on the first beat of a bar and glides back to its own BPM afterwards; both can be switched off. Touch a fader, a knob, the jog wheel, a pad, PLAY, SYNC or LOAD, and it lets go at once: both decks are at their full level and nothing stops. It needs a free deck with its fader up, and a song you loaded yourself stays where it is. Off until you choose it. Thanks to Loris Linic, whose Automix DJ for the PRIME GO showed how well this works.
+- **Mods survive an update**: the unit knows the screens of every version we ever released, sees what the author of a Mod changed, and lays what is new in EngineX into it. Until now a theme made for an older version took new things away again, or the unit did not come up with it. Two Mods can change the same screen; where both want the same place one of them wins, and the Web Console says so. The first start after an update takes a few seconds more when such a Mod is on.
+- **Two turntables on SYSTEM ONE and SC LIVE 4**: `DVS Deck 2` is there now. Deck 1's turntable goes to AUX as before, Deck 2's to the two microphone inputs: left to MIC 1, right to MIC 2, straight from the turntable, without a phono preamp. While Deck 2 uses DVS both microphones are silent everywhere; switch it off, and they are microphones again. Two different records play independently of each other, with Key Lock, SLIP, loop rolls and scratches. Nobody has checked yet on a real SC LIVE 4 whether its MIC 2 / AUX switch cuts one of the two inputs; if it does, the screen tells you where to put it.
+- **DVS: a fast backspin ends where your hand let go**: a real needle leaves the groove when the record spins back three to four times as fast as normal. The deck now goes on at the speed it had, and no longer jumps by several bars afterwards. A very loud record is recognised as well: above 99 % of what the input takes, the unit read nothing at all.
+- **`Track start` does what its name says**, on every model with DVS: the track begins where the record is 5, 10, 20 or 30 seconds in, and waits at its beginning when the needle is nearer to the edge. Until now every choice started it at once there. PLAY or a hot cue starts it without waiting. If you never chose anything it stands at 10 seconds; set it to 0 if the track should start as soon as the needle is down.
+- **PRIME 4 and PRIME 4+**: with `DVS Deck 3` on, the mix stays clean when you turn the gain up; it was distorted from about 2 o'clock on. The CUE light of a channel on LINE goes with what you hear. `Track Sound` no longer goes back and forth. And on every model a deck with a record and Key Lock on stays clean in the highs.
+- **`Waveform Style` has a fourth look, `Blue`**: the classic colours of Pioneer players, bass in deep blue, highs nearly white. The large waveforms, the overviews, the lists and linked players change together. Choose it in the Control Center or under `Profile → Display → Waveform Style`.
+- **Sharper covers from a rekordbox stick**: the unit shows the larger of the two pictures rekordbox saves, on the deck, in the lists and on the jog wheels. Nothing to set, and no new export.
+- **Glide to Original Tempo**: hold the pitch % of a deck for about a second, and it glides back to its own tempo, at 0.5, 1, 2 or 5 BPM per bar. Sync lets go first. A tap, the pitch fader or another song stops it where it is, and a deck that others follow stays where it is. `Profile → Playback → Glide to Original Tempo`, off until you switch it on. Built by sklempert, thank you!
+- **A Mod can play into your headphones, and only there**: listen to a track in a browser or player Mod before you look for it. Main, Booth, Zone, the recording and the live stream do not have it. It is off until you allow it: one switch and one level on the Mod's card in the Web Console, and it follows the headphone knob. Players have no headphone output. Thanks to Djpd66 for the idea.
+- **Your computer at home makes the Stems while you play somewhere else**: the `stems` helper in this version's installer package has a choice for it, on Windows, Mac and Linux. Its window shows an address and a password; enter both in the Web Console and choose `Server`. The unit only needs internet, and a phone's hotspot is enough. `Instant Stems` and `Stems Quality` work with `Server` now, too, and a computer that is switched off is no longer shown as online.
+- **Smaller things**: hold a track in the list, and `Delete Stems` stands beside its stars; it asks first, and refuses a track that is on a deck. With High installed on the computer, the Stems helper makes High Stems for a stick or card, too; until now a drive always got Standard ones. On a slow Mac it tries a song again in smaller pieces. With `Stems FX Pads` on, only the pad you press blinks on the screen. The screen of the DJM-450 Mod opens again (USB 4-Channel Mixer 1.2.1).
 
 ### 5.4.0.5 r7
 
