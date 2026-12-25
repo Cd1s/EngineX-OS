@@ -15,6 +15,8 @@ static char test_prepare_state[PATH_MAX];
 #define LEGACY_LIB_ROOT test_legacy_library
 #define RUN_ROOT test_runtime
 #define EJECT_MARK_DIR test_runtime
+static char test_proc[PATH_MAX]; // empty: nobody is looked for when an unmount is refused
+#define HOLDER_PROC test_proc
 #define UTAB_DIR test_utab
 static char test_sys_block[PATH_MAX];
 #define SYS_BLOCK_DIR test_sys_block
@@ -767,6 +769,49 @@ static void test_only_an_eject_marks_the_stick(const char *root) {
     assert(access(ejecting,F_OK)==-1&&errno==ENOENT);
     puts("#301: only a completed Eject marks the stick, failed unmount leaves none, re-mount clears it: PASS");
     puts("rc5: every Eject attempt marks the stick ejecting until the next mount: PASS");
+}
+// 554: an Eject that fails with "target is busy" names the program and the file, so that the next report answers itself.
+static void a_process(const char *pid,const char *name,const char *fd,const char *path) {
+    char d[PATH_MAX],p[PATH_MAX];join(d,test_proc,pid);join(p,d,"fd");assert(!make_dirs(p));
+    join(p,d,"comm");write_file(p,name);
+    if(fd){char f[PATH_MAX];join(f,d,"fd");join(p,f,fd);unlink(p);assert(!symlink(path,p));}
+}
+static char refused_text[4096];
+static const char *refuse(const char *vol,int lazy,int fail,const char *log) {
+    fflush(stderr);int was=dup(2),to=open(log,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600);assert(was>=0&&to>=0&&dup2(to,2)==2);
+    struct libmnt_context c={.target=vol};if(lazy)assert(!mnt_context_enable_lazy(&c,1));
+    int rc=unmount_dispatch(&c,fail?unmount_busy:no_unmount);
+    fflush(stderr);assert(dup2(was,2)==2);close(was);assert(fail?rc==-EBUSY:!rc);
+    ssize_t n=pread(to,refused_text,sizeof refused_text-1,0);assert(n>=0);refused_text[n]=0;close(to);
+    return refused_text;
+}
+static void test_refused_eject_names_who_holds_the_drive(const char *root) {
+    char vol[PATH_MAX],song[PATH_MAX],other[PATH_MAX],log[PATH_MAX],p[PATH_MAX],want[PATH_MAX*2];
+    join(vol,MEDIA_ROOT,"HELD");assert(!make_dirs(vol));join(song,vol,"Music/A Song.m4a");join(log,root,"refused.log");
+    join(test_proc,root,"proc");
+    snprintf(other,sizeof other,"%s2/Music/B.mp3",vol); // a drive whose name begins alike
+    a_process("101","Engine\n","33",song);join(p,vol,"Engine Library/Database2/m.db");a_process("101","Engine\n","34",p);
+    a_process("102","stream-sync\n","5",vol);
+    a_process("103","rb-bridge\n","5",other);
+    a_process("self","nobody\n","5",song);
+    const char *said=refuse(vol,0,1,log);
+    snprintf(want,sizeof want,"edisksd-hook: %s is still in use after 0 s: stream-sync (102) has open: its folder\n",vol);assert(strstr(said,want));
+    snprintf(want,sizeof want,"edisksd-hook: %s is still in use after 0 s: Engine (101) has open: ",vol);assert(strstr(said,want));
+    assert((strstr(said,": Music/A Song.m4a and 1 more\n")||strstr(said,": Engine Library/Database2/m.db and 1 more\n"))&&!strstr(said,"rb-bridge")&&!strstr(said,"nobody"));
+    // Engine tries again every second: the same again is not worth a line, another file is.
+    assert(!*refuse(vol,0,1,log));
+    join(p,test_proc,"102/fd/5");assert(!unlink(p));
+    said=refuse(vol,0,1,log);assert(strstr(said,"Engine (101)")&&!strstr(said,"stream-sync"));
+    // Only mapped: a file can be closed and still be held.
+    join(p,test_proc,"101/fd/33");assert(!unlink(p));join(p,test_proc,"101/fd/34");assert(!unlink(p));
+    join(p,test_proc,"103/maps");snprintf(want,sizeof want,"b6f00000-b6f10000 r--s 00000000 07:00 12 /usr/lib/x.so\nb6f10000-b6f20000 r--s 00000000 07:00 12                         %s\n",song);write_file(p,want);
+    said=refuse(vol,0,1,log);assert(strstr(said,"rb-bridge (103) has open: Music/A Song.m4a\n"));
+    assert(!unlink(p));
+    said=refuse(vol,0,1,log);assert(strstr(said,": no program has a file of it open\n"));
+    // An Eject that works and a drive that was pulled say nothing.
+    a_process("101","Engine\n","33",song);assert(!*refuse(vol,0,0,log)&&!*refuse(vol,1,0,log));
+    test_proc[0]=0;
+    puts("554: a refused Eject names who holds the drive, once per program and file: PASS");
 }
 // 2026-11-29: a pulled stick's folder stayed under /media, so edisksd mounted the stick again as
 // "<label>1" ("/media/KDATA KF3281", "/media/enginex-hfs1"). An old empty folder that is no mount
@@ -4776,7 +4821,7 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_fat_flush_error_on_eject();test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_fat_flush_error_on_eject();test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_refused_eject_names_who_holds_the_drive(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_removable_bdi_tuning(root);
     if(argc>1&&!strcmp(argv[1],"--media-ro")){test_read_only_mount();test_read_only_answer_is_kept();test_read_only_one_question_for_one_plug();}
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
