@@ -1916,6 +1916,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         const int now = mi.now, rising = mi.rising, lower = mi.lower;
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
+        const struct sc_room room[2] = {mi.room[0], mi.room[1]};
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
         const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
         const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
@@ -1925,6 +1926,8 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
             MI_SET(mi.lower, lower);
             mi.lim[0] = lim[0];
             mi.lim[1] = lim[1];
+            mi.room[0] = room[0];
+            mi.room[1] = room[1];
             MI_SET(mi.rising, rising);
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);

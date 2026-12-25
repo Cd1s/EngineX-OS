@@ -22,6 +22,8 @@
  * 10. Auto-Gain does not press the raised master into the limiter.
  * 11. A deck keeps its record when CH3 comes for another deck, and when it goes.
  * 12. When CH3 is wanted and cannot be asked for, the status and the journal say why.
+ * 13. A mix that is too loud for the second way is turned down as a whole and stays so from beat to beat: it is still the song, and it does not come back
+ *     louder than it was.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -820,10 +822,11 @@ static void test_comes_up_slowly(const char *dir) {
 }
 
 /* Auto-Gain brings the master up to -4.4 dBFS. On top of that the raised level would sit in the limiter all the time. */
+static double two_decks = .25; /* -12 dBFS: together 2 dB more than there is room for in the second way */
 static uint32_t quiet_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
     static long t;
     (void)host; (void)context; (void)ic; (void)in;
-    for (int i = 0; i < frames; i++, t++) for (int c = 0; c < oc; c++) o[c][i] = (float)(.25 * sin(TURN * 97.0 * (double)t / FS)); /* -12 dBFS: two decks */
+    for (int i = 0; i < frames; i++, t++) for (int c = 0; c < oc; c++) o[c][i] = (float)(two_decks * sin(TURN * 97.0 * (double)t / FS));
     return (uint32_t)oc;
 }
 static void test_auto_gain(const char *dir) {
@@ -834,8 +837,10 @@ static void test_auto_gain(const char *dir) {
     start(dir, "JC11");
     dsp_originals[DSP_MASTER] = (void *)quiet_master;
     gain_enabled = 1;
-    for (int way = 1; way <= 3; way++) { /* Engine's way, with CH3, and back */
-        mi.armed = 1; mi.sound = 1; mi.want = mi.now = way == 2; mi.level = 1.0f; mi.first = 0;
+    for (int way = 1; way <= 4; way++) { /* Engine's way, with CH3, and back; and with CH3 what fits in there */
+        two_decks = way == 4 ? .19 : .25;
+        const double room = way == 2 ? SC_ROOM_TOP / (.25 * MI_GAIN) : 1.0; /* what does not fit is turned down as a whole, by this and no more */
+        mi.armed = 1; mi.sound = 1; mi.want = mi.now = way % 2 == 0; mi.level = 1.0f; mi.first = 0;
         double top = 0, limited = 0, straight = 0;
         for (int k = 0; k < 1500; k++) {
             assert(hook_master_output(NULL, NULL, 0, NULL, MI_CH, o, N) == MI_CH);
@@ -844,16 +849,102 @@ static void test_auto_gain(const char *dir) {
             mi_play(&mi, made, sent, N, FS);
             for (int i = 0; i < N && k > 1400; i++) {
                 if (fabs(ch[0][i]) > top) top = fabs(ch[0][i]);
-                const double should = way == 2 ? ch[0][i] * MI_GAIN : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
+                const double should = way % 2 == 0 ? ch[0][i] * MI_GAIN * room : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
                 if (fabs(should) < .5) { if (fabs(is - should) > limited) limited = fabs(is - should); straight++; }
             }
         }
         assert(straight > 1000);
-        if (way == 2) assert(top < .2501 && limited < .001); /* the DJ's own level, and below the limiter's knee nothing is bent or turned down */
+        if (way % 2 == 0) assert(top < two_decks + .0001 && limited < .001); /* the DJ's own level, and below the limiter's knee nothing is bent or turned down */
         else assert(top > .55 && top < .65);
     }
     gain_enabled = 0;
+    two_decks = .25;
     stop();
+}
+
+/* A PRIME 4 owner (#506): with the channel's gain at 2 o'clock, two turntables distort at the master and in the headphones. A song with a kick on every beat,
+ * its peaks `db` above a song at full level, for 20 s. At the sockets: how much of it is not the song, and how much its loudness moves within a beat. */
+static double beat_at(long t) {
+    const double s = (double)t / FS, at = fmod(s, .484);
+    return .126 * tanh(2.2 * (sin(TURN * (48 * at + 5 * (1 - exp(-at * 45)))) * exp(-at * 9) + .3 * sin(TURN * 110 * s) + .2 * sin(TURN * 1320 * s))) / .985;
+}
+static int32_t plug[1024 * MI_CH];
+static unsigned long plug_n, plug_takes;
+static long to_plug(void *pcm, const void *b, unsigned long n) {
+    (void)pcm;
+    if (n > plug_takes) n = plug_takes;
+    assert(plug_n + n <= 1024);
+    memcpy(plug + plug_n * MI_CH, b, n * MI_CH * 4u);
+    plug_n += n;
+    return (long)n;
+}
+struct heard { double bent, moves, loud, top; };
+static struct heard play_beats(double db, double seconds, long *t, int skip) { /* channel 0 is the master, 2 the headphones in the second way */
+    static int32_t made[N * MI_CH];
+    const double gain = pow(10.0, db / 20.0);
+    const int hop = FS * 484 / 1000 / N; /* blocks a beat */
+    struct heard h = {0};
+    double xy = 0, xx = 0, yy = 0, low = 1e9, high = 0, all_xx = 0, all_yy = 0, left = 0;
+    for (int k = 0; k < (int)(seconds * FS / N); k++) {
+        double x[N];
+        for (int i = 0; i < N; i++, ++*t) {
+            x[i] = gain * beat_at(*t);
+            for (int c = 0; c < MI_CH; c++) made[i * MI_CH + c] = s32(x[i]);
+        }
+        mi.unheard = 0; mi.first = 0; plug_n = 0;
+        for (unsigned long done = 0; done < N;) done += (unsigned long)mi_writei(&out_pcm, made + done * MI_CH, N - done, FS, to_plug, fake_state, fake_prepare);
+        if (k < skip) continue;
+        double bxy = 0, bxx = 0, byy = 0;
+        for (int i = 0; i < N; i++) {
+            const double y = plug[i * MI_CH] / 2147483647.0 * (mi.now ? .1 : 1.0);
+            if (mi.now) assert(plug[i * MI_CH + 2] == plug[i * MI_CH] && plug[i * MI_CH + 1] == plug[i * MI_CH + 3]);
+            if (fabs(plug[i * MI_CH] / 2147483647.0) > h.top) h.top = fabs(plug[i * MI_CH] / 2147483647.0);
+            bxy += x[i] * y; bxx += x[i] * x[i]; byy += y * y;
+        }
+        const double g = bxy / bxx;
+        left += byy - g * bxy; /* what is left when the song is taken away, with this block's own loudness */
+        xy += bxy; xx += bxx; yy += byy; all_xx += bxx; all_yy += byy;
+        if (g < low) low = g;
+        if (g > high) high = g;
+        if ((k - skip) % hop == hop - 1) { if (high / low > h.moves) h.moves = high / low; low = 1e9; high = 0; }
+    }
+    h.bent = 10 * log10(left / all_yy + 1e-15);
+    h.moves = 20 * log10(h.moves);
+    h.loud = 10 * log10(all_yy / all_xx);
+    return h;
+}
+static void test_loud_mix(const char *dir) {
+    long t = 0;
+    for (int part = 0; part < 2; part++) {
+        plug_takes = part ? 100 : 1024; /* the device takes part of every block: nothing is turned down twice */
+        for (int db = 0; db <= 12; db += 3) {
+            start(dir, "JC11");
+            mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
+            const struct heard h = play_beats(db, 12.0, &t, 260); /* after the first beats, 1.5 s */
+            printf("a song at %+3d dB, the device takes %4lu: not the song %6.1f dB, moves %.2f dB in a beat, %5.1f dB against Engine's, top %.3f\n", db, plug_takes, h.bent, h.moves, h.loud, h.top);
+            assert(h.bent < -40 && h.moves < .3 && h.top < .9881);
+            if (db <= 3) assert(fabs(h.loud + 6.0) < .1); /* the level below that point is what it always was */
+            else assert(h.loud < -6.4 && h.loud > -6.0 - db); /* quieter, and never quieter than the song at its usual level */
+        }
+        /* the gain is turned back: in some seconds it is as loud as ever, to the last bit */
+        (void)play_beats(0, 4.5 + 5.0, &t, 0);
+        static int32_t in[N * MI_CH], o[N * MI_CH];
+        for (int i = 0; i < N * MI_CH; i++) in[i] = s32(.15 * sin(i));
+        mi_play(&mi, in, o, N, FS);
+        for (int i = 0; i < N; i++) assert(o[i * MI_CH] == mi_round((float)in[i * MI_CH] * (MI_GAIN / 2147483648.0f)));
+        /* and DVS off in the middle of a loud mix: the decks return as quiet as they were, not 6 dB down from their full level */
+        const struct heard was = play_beats(12, 6.0, &t, 200);
+        mi.want = 0; mi.sound = 0;
+        (void)play_beats(12, .05, &t, 0);
+        assert(!mi.now && mi.rising);
+        mi.sound = 1;
+        const struct heard is = play_beats(12, .1, &t, 4);
+        printf("DVS off: %.1f dB, then %.1f dB\n", was.loud, is.loud);
+        assert(is.loud < was.loud + 1.0 && is.loud > was.loud - 1.0);
+        (void)play_beats(12, 9.0, &t, 0);
+        assert(!mi.rising && fabs(play_beats(12, 1.0, &t, 0).loud) < .001);
+        stop();
+    }
 }
 
 /* Who reads which turntable, for every choice of decks. */
@@ -919,6 +1010,7 @@ int main(void) {
     test_comes_up_slowly(dir);
     test_says_why(dir);
     test_auto_gain(dir);
+    test_loud_mix(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
