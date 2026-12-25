@@ -6660,6 +6660,13 @@ SERVICES_MAIN = """
 		const p = scStemsFxOutProp(deck)
 		if (p && scStemsFxIsOut(deck, part)) p.value = (Math.round(p.value * 16) & ~(1 << (part - 1))) / 16
 	}
+	// Which FX pad was pressed last, so that its tile flashes and not that of the plain pad: /GUI/Scripted/EngineXStemsFxTap<deck>, the part in
+	// sixteenths, and eight more at every second press. The number here has the deck in it: a tile that comes to show another deck was not pressed.
+	readonly property var scStemsFxTapPropRefs: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXStemsFxTap" + n, 0.0, 0))
+	function scStemsFxTap(deck) {
+		const p = scStemsFxTapPropRefs[deck - 1] && Planck.getProperty("/GUI/Scripted/EngineXStemsFxTap" + deck)
+		return p && p.translator ? deck * 32 + 16 + Math.round(p.translator.value * 16) : 0
+	}
 	Timer {
 		interval: 250; running: !root.scStemsFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncStemsFx()
@@ -21463,6 +21470,8 @@ def edits(dev: bool):
                             || scFxOut && pads.padViewDeckModeSelect.padViews.length <= 4 // ... four tiles are both: "Vocal FX" while its part is out that way
                         scFxOut: padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn && root.scStemsFxIsOut(pads.deckIndex, index % 4 + 1)
                         readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[scFxTile && index > 3 ? index - 4 : index]
+                        scFxTap: pads.padViewDeckModeSelect.padViews.length > 4 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn
+                            ? root.scStemsFxTap(pads.deckIndex) : 0
                         model: view.model
                         padStyle: view.padStyle
                         scDeckIndex: pads.deckIndex
@@ -21799,6 +21808,11 @@ def edits(dev: bool):
         '    function scStemsFxMask(deckPath) {\n'
         '        const p = pStemsFxOut[[2, 4, 8, 16].indexOf(scBeatJumpBit(deckPath))]\n'
         '        return p && p.translator ? p.translator : null\n'
+        '    }\n'
+        '    property var pStemsFxTap: [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXStemsFxTap" + n))\n'
+        '    function scStemsFxTap(deckPath, part) { // before a press on the FX pad: scStemsFxTap in main.qml\n'
+        '        const p = pStemsFxTap[[2, 4, 8, 16].indexOf(scBeatJumpBit(deckPath))], t = p && p.translator\n'
+        '        if (t) t.value = (part + (Math.round(t.value * 16) < 8 ? 8 : 0)) / 16\n'
         '    }\n'
         '    function scStemsFxPadPart(deck, index, job) { // the part of an FX pad, 0: it is another pad\n'
         '        if (job) return job.fx ? job.part : 0\n'
@@ -22207,6 +22221,8 @@ def edits(dev: bool):
         '            scGlobalConfig.pStemsFx = Planck.getProperty("/GUI/Scripted/EngineXStemsFx")\n'
         '        if (scGlobalConfig.scStemsFx && !scGlobalConfig.pStemsFxOut.every(p => p && p.translator))\n'
         '            scGlobalConfig.pStemsFxOut = [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXStemsFxOut" + n))\n'
+        '        if (scGlobalConfig.scStemsFx && !scGlobalConfig.pStemsFxTap.every(p => p && p.translator))\n'
+        '            scGlobalConfig.pStemsFxTap = [1, 2, 3, 4].map(n => Planck.getProperty("/GUI/Scripted/EngineXStemsFxTap" + n))\n'
         '        if (!scGlobalConfig.pRestoreBpm || !scGlobalConfig.pRestoreBpm.translator)\n'
         '            scGlobalConfig.pRestoreBpm = Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '        const ready = !!(scGlobalConfig.pReverseJogReady && scGlobalConfig.pReverseJogReady.translator && scGlobalConfig.pReverseJogReady.translator.state)\n'
@@ -22837,6 +22853,7 @@ def edits(dev: bool):
         "        const pad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + part + \"/Action\")\n"
         "        if (!arm || !arm.translator || !pad || !pad.translator) return\n"
         "        const played = globalConfig.scStemsFxPlays(deckConfig.activeDeckPath, part)\n"
+        "        globalConfig.scStemsFxTap(deckConfig.activeDeckPath, part)\n"
         "        arm.translator.state = true // as stock's ActionOutput presses an action\n"
         "        pad.translator.state = true\n"
         "        globalConfig.scStemsFxWent(deckConfig.activeDeckPath, part, played)\n"
@@ -24822,6 +24839,20 @@ def edits(dev: bool):
          "    property int scSlotIndex: -1\n"
          "    property bool scFxTile: false // #511: a tile of EngineX's Stems FX, in the colour of Engine's own; scFxOut: its part is out through it\n"
          "    property bool scFxOut: false\n"
+         "    // The tiles of an FX pad and of the plain pad of the same part have one model, and it flashes for a press on either. Each shows its own.\n"
+         "    property int scFxTap: 0 // the last press on an FX pad (scStemsFxTap in main.qml); 0: no tiles of their own here\n"
+         "    property int scFxTapSeen: 0\n"
+         "    property bool scFxTapped: false\n"
+         "    signal scFxFlash\n"
+         "    onScFxTapChanged: {\n"
+         "        const was = scFxTapSeen\n"
+         "        scFxTapSeen = scFxTap\n"
+         "        if (was >> 4 !== scFxTap >> 4 || (scFxTap & 7) !== scSlotIndex % 4 + 1) return\n"
+         "        scFxTapped = true\n"
+         "        scFxTapRest.restart()\n"
+         "        if (scFxTile) scFxFlash()\n"
+         "    }\n"
+         "    Timer { id: scFxTapRest; interval: 600; onTriggered: pad.scFxTapped = false }\n"
          "    readonly property var pScPadOffset: scDeckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Pads/IndexOffset\") : null\n"
          "    readonly property int scRealSlot: scSlotIndex >= 0 ? (scSlotIndex + 1 + (pScPadOffset && pScPadOffset.translator ? Math.round(pScPadOffset.translator.unnormalized) : 0)) : 0\n"
          "    readonly property var pScQcExists: pad.visible && scPadMode === \"CUES\" && scDeckIndex > 0 && scRealSlot >= 1 && scRealSlot <= 8\n"
@@ -24845,7 +24876,10 @@ def edits(dev: bool):
         ("                property bool shouldFlash: model.flash &&\n",
          "                readonly property bool scPadVisible: pad.visible\n"
          "                onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }\n"
-         "                property bool shouldFlash: pad.visible && model.flash &&\n"),
+         "                Connections { target: pad; function onScFxFlash() { if (pad.visible) flashAnimation.restart() } }\n"
+         "                property bool shouldFlash: false\n"
+         "                onScFlashChanged: shouldFlash = scFlash && !(pad.scFxTap && (pad.scFxTile || pad.scFxTapped))\n"
+         "                readonly property bool scFlash: pad.visible && model.flash &&\n"),
         ("                    from: 1\n                    to: 0.3\n                }\n\n                Behavior on color {\n",
          "                    from: 1\n                    to: 0.3\n                }\n\n                Behavior on color {\n                    enabled: pad.visible\n"),
         ("                visible: model.activeSymbol\n",

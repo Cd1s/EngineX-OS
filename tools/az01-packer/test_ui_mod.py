@@ -21969,7 +21969,7 @@ assert.equal(jp11WithStems.state().view, 'CUES');
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-STEMS_FX = ("scStemsFxMask", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
+STEMS_FX = ("scStemsFxMask", "scStemsFxTap", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the generated handlers")
@@ -22090,7 +22090,10 @@ const ctx = { Planck, Config, device, deckConfig, LedType: { None: 0, Simple: 1,
 
 // GlobalAssignmentConfig, as generated: its Beat Jump part and the palette of the stock file.
 const G = @GLOBAL@;
-const globalConfig = { get shift() { return device.shift }, get leftParameter() { return device.leftParameter },
+const tapped = []; // presses on the FX pads, told to the screen: deck, value, and how much had been pressed before it
+const tapProps = [1, 2, 3, 4].map(n => { const p = Planck.getProperty('/GUI/Scripted/EngineXStemsFxTap' + n);
+    Object.defineProperty(p.translator, 'value', { get() { return this._v }, set(v) { this._v = v; tapped.push([n, v, writes.length]) } }); return p });
+const globalConfig = { get shift() { return device.shift }, get leftParameter() { return device.leftParameter }, pStemsFxTap: tapProps,
     scStemsFx: false, scStemsFxColor: eval(G.fxColor), pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty('/GUI/Scripted/EngineXStemsFxOut' + n)),
     scBeatJumpPadsState: eval(G.state), scBeatJumpPadsPolled: eval(G.polled), scBeatJumpDecks: 0, pBeatJumpPads: Planck.getProperty('/GUI/Scripted/EngineXBeatJumpPads') };
 for (const [k, v] of Object.entries(G.palette)) globalConfig[k] = v;
@@ -23035,6 +23038,68 @@ console.log('ok');
 """.replace("@MAIN@", json.dumps({"functions": [self.function(main, n) for n in ("scStemsFxOutProp", "scStemsFxIsOut", "scStemsFxBack")],
                                   "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged"),
                                   "gone": self.binding(watch, "onScThereChanged")})))
+        self.assertIn("ok", out)
+
+    def test_the_press_is_told_to_the_screen_before_it_happens(self):
+        self.assertIn("ok", self.run_pads(r"""
+globalConfig.scStemsFx = true; stems(true);
+const told = n => { tapped.length = 0; taps(n); return tapped.map(([deck, v, before]) => [deck, v * 16, before]) };
+assert.deepEqual([told(5), told(5), told(6), told(8)], [[[1, 9, 0]], [[1, 1, 0]], [[1, 10, 0]], [[1, 4, 0]]], 'the part, eight more at every second press, and before the pad');
+assert.deepEqual([1, 2, 3, 4].flatMap(told), [], 'a plain pad');
+deckConfig.activeDeckPath = '/Engine/Deck3/'; assert.deepEqual(told(7), [[3, 11, 0]], 'the deck of the active layer');
+globalConfig.scStemsFx = false; assert.deepEqual([5, 6, 7, 8].flatMap(told), [], 'switched off');
+console.log('ok');
+"""))
+
+    def test_only_the_tile_of_the_pressed_pad_flashes(self):
+        """The film of a real SC LIVE 4 (discussion 554): a press on the plain Vocal pad lit "Vocal" and "Vocal FX" for half a second. Both tiles have
+        Engine's one model of that pad, and it flashes for a press on either."""
+        packs = Path(self._tmp) / "packs/en/Skins"
+        tiles, tile = (packs / "Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8"), (packs / "EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8")
+        delegate = tiles[tiles.index('objectName: "Deck_Pad"'):]
+        self.assertIn("visible: parent.scLit || shouldFlash || flashAnimation.running", tile)
+        self.assertRegex(tile, r"onShouldFlashChanged: \{\s*if \(shouldFlash\) \{\s*flashAnimation\.restart\(\)")
+        self.assertIn("function onScFxFlash() { if (pad.visible) flashAnimation.restart() }", tile)
+        out = self.node(r"""
+const T = @T@, root = { scStemsFxOn: true, scStemsFxTapPropRefs: [1, 1, 1, 1] };
+root.scStemsFxTap = fn([root, { Planck }], T.tap);
+const pads = { deckIndex: 1, padViewDeckModeSelect: { padViews: Array(8).fill(0) } }, padsLayout = { padViewMode: 'STEMS' };
+const models = Array.from({ length: 8 }, () => ({ flash: false }));
+let flashed = [], resting = [];
+function make(i) {
+    const pad = { scSlotIndex: i, visible: true, padStyle: 1, scFxTapSeen: 0, scFxTapped: false }, cell = { shouldFlash: false }, look = [cell, { pad, PadViewInterface: { Verbal: 1, Iconographic: 2 }, get model() { return models[pad.scFxTile ? i - 4 : i] } }];
+    Object.defineProperty(pad, 'scFxTile', { get: () => i > 3 && padsLayout.padViewMode === 'STEMS' && root.scStemsFxOn });
+    getter(pad, 'scFxTap', [pad, { pads, padsLayout, root }], T.row);
+    getter(cell, 'scFlash', look, T.flash);
+    pad.scFxFlash = () => flashed.push(i);
+    const tapChanged = fn([pad, { pad, scFxTapRest: { restart() { resting.push(pad) } } }], 'function () ' + T.changed), flashChanged = fn(look, 'function () { ' + T.start + ' }');
+    let tap = 0, flash = false;
+    return () => { // what QML does when something has changed
+        if (pad.scFxTap !== tap) { tap = pad.scFxTap; tapChanged() }
+        if (cell.scFlash !== flash) { const was = cell.shouldFlash; flash = cell.scFlash; flashChanged(); if (cell.shouldFlash && !was) flashed.push(i) }
+    };
+}
+let row = [0, 1, 2, 3, 4, 5, 6, 7].map(make);
+const settle = () => { row.forEach(f => f()); const was = flashed; flashed = []; return was.sort() };
+const plain = i => { models[i].flash = true; const seen = settle(); models[i].flash = false; settle(); return seen };
+const fx = (part, deck = 1) => { globalConfig.scStemsFxTap('/Engine/Deck' + deck + '/', part); models[part - 1].flash = true; const seen = settle();
+    resting.forEach(pad => { pad.scFxTapped = false }); resting = []; seen.push(...settle().map(i => 'late ' + i)); models[part - 1].flash = false; settle(); return seen };
+assert.deepEqual(settle(), []);
+assert.deepEqual([plain(0), plain(3)], [[0], [3]], 'the plain pads');
+assert.deepEqual([fx(1), fx(1), fx(1), fx(4)], [[4], [4], [4], [7]], 'the FX pads, also while the pad is held');
+assert.deepEqual([plain(0), fx(2), plain(1)], [[0], [5], [1]]);
+globalConfig.scStemsFxTap('/Engine/Deck3/', 3); assert.deepEqual(settle(), [], 'a deck that is not shown');
+pads.deckIndex = 3; assert.deepEqual(settle(), [], 'and that comes to be shown');
+assert.deepEqual([fx(3, 3), plain(2)], [[6], [2]]);
+padsLayout.padViewMode = 'CUES'; assert.deepEqual(settle(), []); assert.deepEqual([plain(0), plain(6)], [[0], [6]], 'another pad mode: every tile has a model of its own');
+padsLayout.padViewMode = 'STEMS'; assert.deepEqual(settle(), []);
+root.scStemsFxOn = false; settle(); assert.deepEqual([plain(0), plain(5)], [[0], [5]], 'switched off');
+// Four tiles are both pads: they flash as they always did.
+root.scStemsFxOn = true; pads.padViewDeckModeSelect.padViews = Array(4).fill(0); row = [0, 1, 2, 3].map(make); settle();
+assert.deepEqual([plain(1), fx(2, 3)], [[1], [1]]);
+console.log('ok');
+""", GLOBAL=self.global_parts(), T={"tap": self.function(self.main, "scStemsFxTap"), "row": self.binding(delegate, "scFxTap"), "flash": self.binding(tile, "scFlash"),
+                                    "changed": self.binding(tile, "onScFxTapChanged"), "start": self.binding(tile, "onScFlashChanged")})
         self.assertIn("ok", out)
 
     def test_the_tiles_have_the_colours_of_the_pads(self):
