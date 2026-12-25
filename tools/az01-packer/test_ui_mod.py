@@ -21347,7 +21347,8 @@ assert.equal(scGlideTick(1, 150), false, 'Sync pressed again after it went off')
     @needs_stock_qml
     def test_no_other_official_page_draws_a_pitch_value(self):
         qrc = LAB / "5.4.0/qrc"
-        self.assertEqual({p.relative_to(qrc).as_posix() for p in qrc.rglob("*.qml") if "Deck_SpeedInfo_PitchValue" in p.read_text(encoding="utf-8")}, set(self.PITCH))
+        flashes_up = "Skins/Embedded/Items/SpeedInfo.qml"  # in the bar under the list, for a moment after each change of the tempo: nothing to hold
+        self.assertEqual({p.relative_to(qrc).as_posix() for p in qrc.rglob("*.qml") if "Deck_SpeedInfo_PitchValue" in p.read_text(encoding="utf-8")}, {*self.PITCH, flashes_up})
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the shown value")
     def test_the_upright_header_shows_the_speed_of_a_control_record(self):
