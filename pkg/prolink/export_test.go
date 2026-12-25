@@ -361,8 +361,8 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	tx := uint32(0)
 	query := func(kind uint16, args ...uint32) []dbMessage { t.Helper(); return dbMenu(t, c, &tx, kind, args...) }
 	items := query(0x1000, 0, 0x00ffffff)
-	if len(items) != 2 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 {
-		t.Fatal("root menu must offer playlists and tracks")
+	if len(items) != 5 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 || items[2].args[6].n != 0x81 || items[3].args[6].n != 0x82 || items[4].args[6].n != 0x91 {
+		t.Fatal("root menu must offer playlists, tracks, artists, albums and the search")
 	}
 	items = query(0x1105, 0, 0, 1)
 	if len(items) != 2 || items[0].args[1].n != 10 || items[1].args[1].n != 13 {
@@ -383,8 +383,9 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if items = query(0x1004, 0); len(items) != 5 {
 		t.Fatal("track list")
 	}
-	if len(items[0].args) != 16 || items[0].args[7].n != 0x01000000 || items[0].args[15].n == 0 {
-		t.Fatalf("CDJ-3000 track row: %+v", items[0].args)
+	// Twelve fields in the dialect of the CDJ-2000 series (S05); a CDJ-3000 gets sixteen (cdj3000_session_test.go).
+	if len(items[0].args) != 12 || items[0].args[7].n != 0x01000000 {
+		t.Fatalf("track row: %+v", items[0].args)
 	}
 	items = query(0x2102, 1)
 	// Six rows, as two CDJ-2000nexus answer each other (S06, S13): title, length, tempo, comment, the audio file, 0x2f.

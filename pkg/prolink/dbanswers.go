@@ -8,6 +8,7 @@ package prolink
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -15,6 +16,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -32,20 +34,26 @@ type trackAnalysis struct {
 
 const maxAnalysisFile = 32 << 20 // a song of 12 hours has 26 MB of colour waveform
 
-// splitANLZ files the sections of one analysis file under its suffix.
-func (a *trackAnalysis) add(ext string, b []byte) {
+// eachSection goes through the sections of an analysis file as far as they are whole.
+func eachSection(b []byte, take func(name string, section []byte)) {
 	if len(b) < 12 || string(b[:4]) != "PMAI" {
 		return
 	}
 	for p := uint64(binary.BigEndian.Uint32(b[4:])); p+12 <= uint64(len(b)); {
 		n := uint64(binary.BigEndian.Uint32(b[p+8:]))
 		if n < 12 || n > uint64(len(b))-p {
-			break
+			return
 		}
-		key := ext + "/" + string(b[p:p+4])
-		a.sections[key] = append(a.sections[key], b[p:p+n:p+n])
+		take(string(b[p:p+4]), b[p:p+n:p+n])
 		p += n
 	}
+}
+
+// add takes the sections of one analysis file, named after its suffix.
+func (a *trackAnalysis) add(ext string, b []byte) {
+	eachSection(b, func(name string, section []byte) {
+		a.sections[ext+"/"+name] = append(a.sections[ext+"/"+name], section)
+	})
 	if one, err := rekordbox.ParseAnalysis(b); err == nil {
 		a.Merge(one)
 	}
@@ -180,8 +188,7 @@ func monoDetail(w rekordbox.Waveform) []byte {
 	return out
 }
 
-// detail answers 0x2904: the count, 1 byte a column, the count again, 150 columns a second, four bytes nobody knows,
-// then the columns.
+// detail answers 0x2904: the count, 1 byte a column, the count again, 150 columns a second, a 1, then the columns.
 func (a *trackAnalysis) detail() []byte {
 	var data []byte
 	if w := a.waveform("PWV3"); w != nil {
@@ -197,6 +204,7 @@ func (a *trackAnalysis) detail() []byte {
 	binary.LittleEndian.PutUint32(out[4:], 1)
 	binary.LittleEndian.PutUint32(out[8:], uint32(len(data)))
 	binary.LittleEndian.PutUint32(out[12:], 150)
+	binary.LittleEndian.PutUint32(out[16:], 1)
 	return append(out, data...)
 }
 
@@ -210,6 +218,7 @@ func (a *trackAnalysis) grid() []byte {
 	binary.LittleEndian.PutUint32(out[4:], uint32(len(a.Beats)))
 	binary.LittleEndian.PutUint32(out[8:], uint32(16*len(a.Beats)))
 	binary.LittleEndian.PutUint32(out[12:], 1)
+	binary.LittleEndian.PutUint32(out[16:], 1)
 	for _, beat := range a.Beats {
 		e := [16]byte{8: 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 		binary.LittleEndian.PutUint16(e[:], beat.Number)
@@ -258,37 +267,71 @@ func (a *trackAnalysis) cueArgs() []dbField {
 		dbNumber(uint32(len(times))), {tag: 0x14, data: times}}
 }
 
-// cueArgsColor answers 0x2b04: the cues of a player from the NXS2 on, with names and colours, places in ms.
+// cueArgsColor answers 0x2b04: the cues for a player from the NXS2 on, with names and colours. An entry is rekordbox's own, as a CDJ-3000
+// got it (testdata/cdj3000-session.json): the unit of time at 0x0a (1000 a second), the places in the list of memory cues before and
+// behind it at 0x20 and 0x22, what follows the first 0x38 bytes at 0x34, the name at 0x48, then the colour. Hot cues come first.
 func (a *trackAnalysis) cueArgsColor() []dbField {
-	var list []byte
-	var count uint32
+	var hot, memory []rekordbox.Cue
 	for _, c := range a.Cues {
+		switch {
+		case c.HotCue > 8:
+		case c.HotCue > 0:
+			hot = append(hot, c)
+		default:
+			memory = append(memory, c)
+		}
+	}
+	slices.SortStableFunc(hot, func(a, b rekordbox.Cue) int { return int(a.HotCue) - int(b.HotCue) })
+	slices.SortStableFunc(memory, func(a, b rekordbox.Cue) int { return cmp.Compare(a.TimeMS, b.TimeMS) })
+	var list []byte
+	for i, c := range append(hot, memory...) {
 		var name []byte
 		if c.Name != "" {
 			for _, u := range utf16.Encode([]rune(c.Name + "\x00")) {
 				name = binary.LittleEndian.AppendUint16(name, u)
 			}
 		}
-		e := make([]byte, 0x4e+len(name)+4+0x10)
-		binary.LittleEndian.PutUint32(e, uint32(len(e)))
-		e[4], e[6], e[0x22] = byte(c.HotCue), 1, c.ColorID
+		const tail = 0x2c // the colour and what else a hot cue has
+		n := 0x4a + len(name) + 4 + tail
+		e := make([]byte, (n+3)&^3)
+		le := binary.LittleEndian
+		le.PutUint32(e, uint32(len(e)))
+		e[4], e[6] = byte(c.HotCue), 1
+		le.PutUint16(e[0x0a:], 1000)
 		end := cueEnd(c)
 		if end != 0xffffffff {
 			e[6] = 2
+			le.PutUint16(e[0x42:], c.LoopNumerator)
+			le.PutUint16(e[0x44:], c.LoopDenominator)
 		}
-		binary.LittleEndian.PutUint32(e[0x0c:], c.TimeMS)
-		binary.LittleEndian.PutUint32(e[0x10:], end)
-		binary.LittleEndian.PutUint16(e[0x48:], uint16(len(name)))
+		le.PutUint32(e[0x0c:], c.TimeMS)
+		le.PutUint32(e[0x10:], end)
+		before, behind := uint16(0xffff), uint16(0xffff)
+		if k := i - len(hot); k >= 0 {
+			if k > 0 {
+				before = uint16(k - 1)
+			}
+			if k+1 < len(memory) {
+				behind = uint16(k + 1)
+			}
+			if c.ColorID > 0 {
+				e[0x3a] = c.ColorID
+			}
+		}
+		le.PutUint16(e[0x20:], before)
+		le.PutUint16(e[0x22:], behind)
+		le.PutUint32(e[0x34:], uint32(n-0x38))
+		le.PutUint16(e[0x48:], uint16(len(name)))
 		copy(e[0x4a:], name)
+		at := 0x4a + len(name)
+		le.PutUint32(e[at:], tail)
 		if c.HotCue > 0 {
-			at := 0x4e + len(name)
-			e[at] = enginePioneerCueColor(c)
-			copy(e[at+1:], c.Color[1:])
+			e[at+4] = enginePioneerCueColor(c)
+			copy(e[at+5:], c.Color[1:])
 		}
 		list = append(list, e...)
-		count++
 	}
-	return []dbField{dbNumber(uint32(len(list))), {tag: 0x14, data: list}, dbNumber(count)}
+	return []dbField{dbNumber(uint32(len(list))), {tag: 0x14, data: list}, dbNumber(uint32(len(hot) + len(memory)))}
 }
 
 // vbrIndex answers 0x2504: PVBR's 400 places and the word behind them; zeros where the song needs none.

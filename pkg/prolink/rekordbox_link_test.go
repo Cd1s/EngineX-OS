@@ -153,7 +153,7 @@ func (f *fakeRekordbox) serve(c net.Conn) {
 			start, n := m.args[1].n, m.args[2].n
 			c.Write(compactWire(m.tx, 0x4001, dbNumber(0x3000), dbNumber(n)))
 			for _, it := range pending[start : start+n] {
-				c.Write(compactWire(m.tx, 0x4101, it.fields()...))
+				c.Write(compactWire(m.tx, 0x4101, it.row(false)...))
 			}
 			c.Write(compactWire(m.tx, 0x4201, dbNumber(0x3000), dbNumber(0)))
 		case 0x2204, 0x2004, 0x2904, 0x2104, 0x2b04, 0x2c04, 0x2003:
