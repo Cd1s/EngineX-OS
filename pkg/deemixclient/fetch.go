@@ -663,6 +663,9 @@ func (c *Client) rememberActive(path string) {
 	}
 }
 
+// OpenFiles is openFilesInDir for others that clean the folder up. Taking an open file away frees nothing and leaves a player without it.
+func OpenFiles(dir string) map[string]bool { return openFilesInDir(resolvedDir(dir)) }
+
 // openFilesInDir lists the files in dir that any process holds open: this one
 // serving a deck, and Engine or a helper reading a cache file by its path.
 func openFilesInDir(dir string) map[string]bool {

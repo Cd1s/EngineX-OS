@@ -1056,6 +1056,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 		if nfs == nil {
 			nfs = &NFSServer{}
 		}
+		cfg.Streams = &streamFiles{Streams: cfg.Streams}
 		nfs.Streams = cfg.Streams
 	}
 	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac,
@@ -1477,6 +1478,9 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 		}
 		if len(b) < 0xa0 {
 			return
+		}
+		if card, ok := r.streams.(*streamFiles); ok && b[0x29] == slotSD && r.oursLocked(b[0x28]) { // where its song is from
+			card.loaded(binary.BigEndian.Uint32(b[0x2c:]))
 		}
 		r.syncMax = max(r.syncMax, binary.BigEndian.Uint32(b[0x84:]))
 		number, flags, to = b[0x21], b[0x89], b[0x9f]

@@ -260,3 +260,34 @@ func TestRestartToApplySkippedWhileSettingsAreOnlyInTheRunCopy(t *testing.T) {
 		t.Fatalf("/run copy kept after a save to /data: %v", err)
 	}
 }
+
+// A disk that is full is cleaned up, but not of the song that a deck or a CDJ on the link plays right now: the player asks for its file
+// again and again, and an open file that is taken away frees nothing.
+func TestReapRebuildableLeavesTheSongThatPlays(t *testing.T) {
+	custom := t.TempDir()
+	stream := filepath.Join(custom, "Stream")
+	if err := os.MkdirAll(stream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"soundcloud-77.mp3", "123456.flac"} {
+		if err := os.WriteFile(filepath.Join(stream, n), []byte("sound"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plays, err := os.Open(filepath.Join(stream, "soundcloud-77.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reapRebuildable(custom)
+	if _, err := os.Stat(plays.Name()); err != nil {
+		t.Fatal("the song that plays was taken away:", err)
+	}
+	if _, err := os.Stat(filepath.Join(stream, "123456.flac")); !os.IsNotExist(err) {
+		t.Fatal("a song that nobody plays stays on the full disk:", err)
+	}
+	plays.Close()
+	reapRebuildable(custom)
+	if _, err := os.Stat(plays.Name()); !os.IsNotExist(err) {
+		t.Fatal("a song that nobody plays any more stays on the full disk:", err)
+	}
+}

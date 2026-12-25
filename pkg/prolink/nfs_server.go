@@ -116,7 +116,9 @@ func (s *NFSServer) Listen(pmAddr string) error {
 	s.rootInfo = rootInfo
 	s.files, s.waiting = nil, map[string]bool{}
 	if s.Streams != nil {
-		s.files = &streamFiles{Streams: s.Streams}
+		if s.files, _ = s.Streams.(*streamFiles); s.files == nil {
+			s.files = &streamFiles{Streams: s.Streams}
+		}
 	}
 	s.streams = nil
 	for _, d := range s.StreamDirs {
@@ -509,7 +511,7 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 	switch proc {
 	case 1: // GETATTR
 		return soon(func(out *xdr, wait time.Duration) error {
-			i, st, err := s.files.stat(rel, wait)
+			i, st, err := s.files.stat(rel, false, wait)
 			if out.u32(st); st == nfsOK {
 				attr(out, rel, i)
 			}
@@ -526,7 +528,7 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 			return out.u32(nfsNoEnt).Bytes()
 		}
 		return soon(func(out *xdr, wait time.Duration) error {
-			i, st, err := s.files.stat(child, wait)
+			i, st, err := s.files.stat(child, true, wait)
 			if out.u32(st); st == nfsOK {
 				out.Write(s.fh(streamHandle + "/" + child))
 				attr(out, child, i)
@@ -542,7 +544,7 @@ func (s *NFSServer) nfsStream(proc uint32, rel string, r *reader, out *xdr, late
 			return nil
 		}
 		return soon(func(out *xdr, wait time.Duration) error {
-			i, st, err := s.files.stat(rel, wait)
+			i, st, err := s.files.stat(rel, false, wait)
 			if st == nfsOK && i.dir {
 				st = nfsAccess
 			}

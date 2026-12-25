@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -322,4 +323,110 @@ func TestTheSongsAreNotLookedForInAHalfBuiltService(t *testing.T) {
 	if b := newCDJBench(t, t.TempDir(), t.TempDir()); !b.c.open.Load() {
 		t.Fatal("New is done, and the songs are never looked for")
 	}
+}
+
+// Turn Off and an update end the service while a song is being analysed for a CDJ, and the card with the song does not answer any more.
+func TestTurnOffDoesNotWaitForACardThatDoesNotAnswer(t *testing.T) {
+	state, stream := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, offlineLibraryFile), []byte(cdjIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := newCDJBench(t, state, stream)
+	b.put("soundcloud-77.wav", clickWAV(120, 2))
+	id := b.library().Tracks[0].ID
+	song := filepath.Join(stream, "soundcloud-77.wav")
+	if err := os.Remove(song); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(song, 0o600); err != nil { // who opens it waits until somebody writes
+		t.Skip("no pipe here:", err)
+	}
+	b.c.mu.Lock()
+	b.c.looked = time.Now().Add(time.Hour)
+	b.c.mu.Unlock()
+	b.c.Loading(id)
+	time.Sleep(200 * time.Millisecond)
+	b.c.mu.Lock()
+	busy := b.c.active == id
+	b.c.mu.Unlock()
+	if !busy {
+		t.Fatal("the song is not being analysed: this test tests nothing")
+	}
+	done := make(chan struct{})
+	go func() { b.s.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the service does not end while the card does not answer")
+	}
+	if w, err := os.OpenFile(song, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+		w.Close() // and lets go of what still waits there
+	}
+	<-done
+}
+
+// What was made for a song lies on a card that takes long to answer. Every packet that a CDJ gets asks for the songs: none of them waits
+// for the card.
+func TestTheCDJsDoNotWaitForASlowCard(t *testing.T) {
+	state, stream := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, offlineLibraryFile), []byte(cdjIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := newCDJBench(t, state, stream)
+	b.put("soundcloud-77.wav", clickWAV(120, 2))
+	lib := b.library()
+	id := lib.Tracks[0].ID
+	slow := b.c.madePath(id)
+	if err := os.MkdirAll(filepath.Dir(slow), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(slow, 0o600); err != nil { // who opens it waits until somebody writes
+		t.Skip("no pipe here:", err)
+	}
+	answer := func() {
+		w, err := os.OpenFile(slow, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			w, err = os.OpenFile(slow, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		}
+		if err == nil {
+			w.Close()
+		}
+	}
+	for what, reads := range map[string]func(){
+		"a look at the songs":   func() { b.c.look() },
+		"a song that is loaded": func() { b.c.Analysis(id, 0) },
+	} {
+		b.c.mu.Lock()
+		clear(b.c.facts)
+		clear(b.c.made)
+		b.c.order, b.c.stamp, b.c.looked, b.c.looking = nil, "", time.Now(), true
+		b.c.mu.Unlock()
+		done := make(chan struct{})
+		go func() { reads(); close(done) }()
+		time.Sleep(150 * time.Millisecond) // it is at the card now
+		select {
+		case <-done:
+			t.Fatal(what, "did not ask the card: this test tests nothing")
+		default:
+		}
+		asked := make(chan *rekordbox.Library, 1)
+		go func() { asked <- b.c.Library() }()
+		select {
+		case got := <-asked:
+			if got == nil || len(got.Tracks) != 1 {
+				t.Error("the songs are gone meanwhile")
+			}
+		case <-time.After(time.Second):
+			t.Error("the CDJs wait for the card during", what)
+		}
+		for waits := true; waits; {
+			go answer()
+			select {
+			case <-done:
+				waits = false
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	}
+	_ = os.Remove(slow)
 }

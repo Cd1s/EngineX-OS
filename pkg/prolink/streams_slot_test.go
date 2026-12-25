@@ -2,9 +2,13 @@ package prolink
 
 import (
 	"bytes"
+	"encoding/binary"
+	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +115,176 @@ func (s songBytes) ReadAt(p []byte, off int64, _ time.Duration) (int, error) {
 	return s.Reader.ReadAt(p, off)
 }
 
+// store is a unit whose songs come and go while players read them. With each song that goes a new library comes.
+type store struct {
+	Streams
+	mu     sync.Mutex
+	lib    *rekordbox.Library
+	songs  map[uint32][]byte
+	closed atomic.Int32
+}
+
+func newStore(names ...string) *store {
+	s := &store{songs: map[uint32][]byte{}, lib: &rekordbox.Library{}}
+	for i, n := range names {
+		id := uint32(i + 1)
+		s.songs[id] = bytes.Repeat([]byte(n+" "), 20000)
+		s.lib.Tracks = append(s.lib.Tracks, rekordbox.Track{ID: id, Title: n, Path: "/Contents/" + n + ".mp3"})
+	}
+	return s
+}
+
+func (s *store) Library() *rekordbox.Library { s.mu.Lock(); defer s.mu.Unlock(); return s.lib }
+func (s *store) Open(id uint32) (StreamAudio, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b := s.songs[id]; b != nil {
+		return &storeFile{songBytes{bytes.NewReader(b)}, s}, nil
+	}
+	return nil, os.ErrNotExist
+}
+
+// remove deletes a song, as the DJ does on the unit or what makes room on it.
+func (s *store) remove(id uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.songs, id)
+	lib := &rekordbox.Library{}
+	for _, t := range s.lib.Tracks {
+		if t.ID != id {
+			lib.Tracks = append(lib.Tracks, t)
+		}
+	}
+	if s.lib = lib; len(lib.Tracks) == 0 {
+		s.lib = nil
+	}
+}
+
+type storeFile struct {
+	songBytes
+	of *store
+}
+
+func (f *storeFile) Close() error { f.of.closed.Add(1); return nil }
+
+// nfsPlayer is a player that has our card.
+type nfsPlayer struct {
+	*testing.T
+	host         string
+	mount, files int
+	root         []byte
+}
+
+func newNFSPlayer(t *testing.T, host string, s *NFSServer) *nfsPlayer {
+	t.Helper()
+	p := &nfsPlayer{T: t, host: host}
+	where := func(prog, vers uint32) int {
+		return int(nfsAsk(t, host, s.PortmapPort(), rpcPortmap, 2, 3, func(x *xdr) { x.u32(prog).u32(vers).u32(17).u32(0) }).u32())
+	}
+	p.mount, p.files = where(rpcMount, 1), where(rpcNFS, 2)
+	st := uint32(0)
+	if p.root, st = p.card(); st != 0 {
+		t.Fatal("mount:", st)
+	}
+	return p
+}
+
+func (p *nfsPlayer) card() ([]byte, uint32) {
+	p.Helper()
+	r := nfsAsk(p.T, p.host, p.mount, rpcMount, 1, 1, func(x *xdr) { x.opaque(pioneerName("/B/")) })
+	if st := r.u32(); st != 0 {
+		return nil, st
+	}
+	return bytes.Clone(r.b[:fhSize]), 0
+}
+
+func (p *nfsPlayer) walk(names string) (handle []byte, st uint32) {
+	p.Helper()
+	handle = p.root
+	for _, name := range strings.Split(names, "/") {
+		r := nfsAsk(p.T, p.host, p.files, rpcNFS, 2, 4, func(x *xdr) { x.Write(handle); x.opaque(pioneerName(name)) })
+		if st = r.u32(); st != 0 {
+			return nil, st
+		}
+		handle = bytes.Clone(r.b[:fhSize])
+	}
+	return handle, 0
+}
+
+func (p *nfsPlayer) size(handle []byte) (int, uint32) {
+	p.Helper()
+	r := nfsAsk(p.T, p.host, p.files, rpcNFS, 2, 1, func(x *xdr) { x.Write(handle) })
+	if st := r.u32(); st != 0 {
+		return 0, st
+	}
+	for range 5 {
+		r.u32()
+	}
+	return int(r.u32()), 0
+}
+
+func (p *nfsPlayer) read(handle []byte, off int) ([]byte, uint32) {
+	p.Helper()
+	r := nfsAsk(p.T, p.host, p.files, rpcNFS, 2, 6, func(x *xdr) { x.Write(handle); x.u32(uint32(off)).u32(8 << 10).u32(0) })
+	if st := r.u32(); st != 0 {
+		return nil, st
+	}
+	for range 17 {
+		r.u32()
+	}
+	return r.opaque(64 << 10), 0
+}
+
+// A song is deleted on the unit, or goes to make room, while a CDJ plays it: the CDJ reads on to its end. Who looks for it now does not
+// find it. That is so for the last song on the unit too: the card does not go from under the player.
+func TestASongThatIsDeletedPlaysOnOnTheCDJ(t *testing.T) {
+	const host = "127.63.0.43"
+	have := newStore("one", "two", "three")
+	s := &NFSServer{Streams: have}
+	if err := s.Listen(host + ":0"); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer s.Close()
+	p := newNFSPlayer(t, host, s)
+	for _, last := range []bool{false, true} {
+		id, name := uint32(1), "one"
+		if last {
+			id, name = 2, "two"
+			have.remove(3)
+		}
+		want := bytes.Clone(have.songs[id])
+		song, st := p.walk("Contents/" + name + ".mp3")
+		if st != 0 {
+			t.Fatal("the song:", st)
+		}
+		var got []byte
+		for len(got) < len(want) {
+			if len(got) > len(want)/3 && have.songs[id] != nil {
+				have.remove(id)
+			}
+			b, st := p.read(song, len(got))
+			if st != 0 || len(b) == 0 {
+				t.Fatalf("the song was deleted, and the CDJ that plays it stops at %d of %d: state %d (the last song: %v)", len(got), len(want), st, last)
+			}
+			got = append(got, b...)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatal("not the song")
+		}
+		if n, st := p.size(song); st != 0 || n != len(want) {
+			t.Fatalf("the song that plays has %d bytes, state %d", n, st)
+		}
+		if _, st := p.card(); st != 0 {
+			t.Fatalf("the card went from under the player: state %d", st)
+		}
+		if !last {
+			if _, st = p.walk("Contents/one.mp3"); st != nfsNoEnt {
+				t.Fatalf("a song that is gone is still found: state %d", st)
+			}
+		}
+	}
+}
+
 // One player looks for the analysis file of a song that is still being analysed, and waits for it. The song that another player reads
 // from us meanwhile does not wait with it.
 func TestAPlayingSongIsReadWhileAnAnalysisIsMade(t *testing.T) {
@@ -176,5 +350,195 @@ func TestAPlayingSongIsReadWhileAnAnalysisIsMade(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the other player waits for ever")
+	}
+}
+
+// A song stays open for a player as long as its status says that it has it loaded, however long it is paused, and is closed some time
+// after that: then the room it took on the unit is free, and the card goes when it was the last song.
+func TestASongIsLetGoWhenNoPlayerHasIt(t *testing.T) {
+	const host = "127.63.0.44"
+	have := newStore("one")
+	card := &streamFiles{Streams: have}
+	s := &NFSServer{Streams: card}
+	if err := s.Listen(host + ":0"); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer s.Close()
+	p := newNFSPlayer(t, host, s)
+	song, st := p.walk("Contents/one.mp3")
+	if st != 0 {
+		t.Fatal("the song:", st)
+	}
+	have.remove(1)
+	r := &exportRun{player: 4, players: []byte{4}, streams: card}
+	later := func() { // nobody reads for a while
+		card.mu.Lock()
+		for _, o := range card.open {
+			o.used = o.used.Add(-streamOpenKept - time.Second)
+		}
+		card.mu.Unlock()
+	}
+	status := func(from, slot byte, id uint32) { // a CDJ's status with the song it has loaded
+		b := make([]byte, 0xd4)
+		copy(b, magic)
+		b[10], b[0x21], b[0x28], b[0x29], b[0x2a] = 0x0a, 2, from, slot, 1
+		binary.BigEndian.PutUint32(b[0x2c:], id)
+		r.mu.Lock()
+		r.heardLocked(net.IPv4(127, 63, 0, 45), b)
+		r.mu.Unlock()
+	}
+	for range 5 { // the player is paused: ten minutes without a READ
+		later()
+		status(4, slotSD, 1)
+		card.letGo()
+	}
+	if b, st := p.read(song, 0); st != 0 || len(b) == 0 {
+		t.Fatalf("the song that the CDJ has loaded cannot be read any more: state %d", st)
+	}
+	if card.Library() == nil {
+		t.Fatal("the card went from under the player")
+	}
+	for _, other := range [][3]uint32{{3, slotSD, 1}, {4, slotUSB, 1}, {4, slotSD, 2}} { // the like of it, but not ours
+		later()
+		status(byte(other[0]), byte(other[1]), other[2])
+	}
+	card.letGo()
+	if have.closed.Load() != 1 {
+		t.Fatal("no player has the song any more, and it is still open")
+	}
+	if _, st := p.read(song, 0); st == 0 {
+		t.Fatal("a song that is gone is read")
+	}
+	if card.Library() != nil {
+		t.Fatal("a card without a song")
+	}
+}
+
+// slowUnit is a unit on whose card every look at a song's files takes long, whatever the time it is given, and whose analysis of a song
+// gets better while it is read.
+type slowUnit struct {
+	*store
+	slow time.Duration
+	a    atomic.Pointer[rekordbox.Analysis]
+	made atomic.Int32
+}
+
+func (u *slowUnit) Analysis(uint32, time.Duration) *rekordbox.Analysis {
+	u.made.Add(1)
+	time.Sleep(u.slow)
+	return u.a.Load()
+}
+func (u *slowUnit) Cover(uint32) []byte { time.Sleep(u.slow); return nil }
+
+func waveOf(level byte) *rekordbox.Analysis {
+	return &rekordbox.Analysis{DurationMS: 60000, Beats: []rekordbox.Beat{{Number: 1, BPM: 120}, {Number: 2, BPM: 120, TimeMS: 500}},
+		Waveforms: []rekordbox.Waveform{{Tag: "PWV7", EntryBytes: 3, Data: bytes.Repeat([]byte{level}, 27000)}}}
+}
+
+// A CDJ loads a song whose files have to be made here from a slow card; the song that another CDJ plays is read on without a stop.
+// The files that the first one reads in pieces are one and the same to their end, also when the analysis gets better meanwhile.
+func TestASongPlaysOnWhileTheFilesOfAnotherAreMade(t *testing.T) {
+	const host, base = "127.63.0.46", "PIONEER/USBANLZ/P001/00000001/ANLZ0000."
+	u := &slowUnit{store: newStore("one", "two"), slow: 300 * time.Millisecond}
+	u.a.Store(waveOf(20))
+	u.lib.Tracks[0].AnalysisPath = "/" + base + "DAT"
+	u.lib.Artwork = map[uint32]string{1: "/PIONEER/Artwork/001/00000001.jpg"}
+	s := &NFSServer{Streams: u}
+	if err := s.Listen(host + ":0"); err != nil {
+		t.Skip("no loopback network:", err)
+	}
+	defer s.Close()
+	plays, loads := newNFSPlayer(t, host, s), newNFSPlayer(t, host, s)
+	song, st := plays.walk("Contents/two.mp3")
+	if st != 0 {
+		t.Fatal("the song:", st)
+	}
+	done, longest := make(chan struct{}), make(chan time.Duration)
+	go func() {
+		most := time.Duration(0)
+		for off := 0; ; off = (off + 8<<10) % (64 << 10) {
+			select {
+			case <-done:
+				longest <- most
+				return
+			default:
+			}
+			from := time.Now()
+			if _, st := plays.read(song, off); st != 0 {
+				t.Errorf("the song that plays: state %d", st)
+			}
+			most = max(most, time.Since(from))
+		}
+	}()
+	_, _ = loads.walk("PIONEER/Artwork/001/00000001.jpg")
+	var first []byte
+	for _, ext := range []string{"DAT", "EXT", "2EX"} {
+		f, st := loads.walk(base + ext)
+		if st != 0 {
+			t.Fatalf("the %s: state %d", ext, st)
+		}
+		n, _ := loads.size(f)
+		var got []byte
+		for len(got) < n {
+			b, st := loads.read(f, len(got))
+			if st != 0 || len(b) == 0 {
+				t.Fatalf("the %s stops at %d of %d: state %d", ext, len(got), n, st)
+			}
+			if got = append(got, b...); ext == "2EX" && u.a.Load().Waveforms[0].Data[0] == 20 {
+				u.a.Store(waveOf(90)) // it got better, in the middle of a load
+			}
+		}
+		first = got
+	}
+	if bytes.Count(first, []byte{90}) > 1000 || bytes.Count(first, []byte{20}) < 27000 {
+		t.Fatal("the player got the first part of one waveform and the rest of another")
+	}
+	again, _ := loads.walk(base + "2EX")
+	if b, st := loads.read(again, 4096); st != 0 || bytes.Count(b, []byte{90}) < 8000 {
+		t.Fatalf("the next one who loads the song gets the old waveform: state %d", st)
+	}
+	close(done)
+	if most := <-longest; most > 200*time.Millisecond {
+		t.Fatalf("the song that plays waited %v for the files of another one", most)
+	}
+}
+
+// Many ask for the files of one song at the same time: they are made once.
+func TestTheFilesOfASongAreMadeOnce(t *testing.T) {
+	f := &streamFiles{Streams: newStore("one")}
+	t.Cleanup(f.release)
+	var made atomic.Int32
+	from := waveOf(1)
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, err := f.build("a.EXT", from, func() (map[string][]byte, error) {
+				made.Add(1)
+				time.Sleep(50 * time.Millisecond)
+				return map[string][]byte{"a.EXT": []byte("e"), "a.DAT": []byte("d")}, nil
+			})
+			if err != nil || string(m.b) != "e" {
+				t.Error("not the file:", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := made.Load(); n != 1 {
+		t.Fatalf("the files were made %d times", n)
+	}
+	// What is kept for the pieces has an end.
+	for i := range 40 {
+		_, _ = f.build("b", i, func() (map[string][]byte, error) {
+			return map[string][]byte{fmt.Sprint("b", i): make([]byte, 1<<20)}, nil
+		})
+	}
+	size := 0
+	for _, m := range f.made {
+		size += len(m.b)
+	}
+	if size > streamMadeBytes {
+		t.Fatalf("%d MB are kept", size>>20)
 	}
 }
