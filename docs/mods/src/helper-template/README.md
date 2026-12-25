@@ -77,6 +77,32 @@ What to know:
 - Tiles are shown in the Standard performance mode only, like the screens of Mods.
 - **Keys.** Write them exactly as here: `controlCenterTiles`, `file`, `order`, `wide`. Other letters (`Order`) are refused.
 
+## A screen of Engine that you change
+
+A Mod can replace a screen: put your changed copy into the package and name its place in `qmlFiles`, for example
+`"BrowseView.qml": "Skins/Embedded/Views/Browse/BrowseView.qml"`. Take the copy from a unit that runs a released version; its screens
+lie in `/data/enginex/ui/packs/en` on it.
+
+**You build it once.** From EngineX OS 5.4.0.5 r8 on, a copy that was made for an older version keeps working in every later one:
+
+- The unit knows its screens of every released version since 5.4.0.1. It finds the one your copy was made of and sees what you changed in it.
+- What EngineX has changed on that screen since then is laid into your copy. What you changed stays as you wrote it.
+- Where both changed the same thing, yours stays. EngineX's part of it is missing then, and the Web Console says how many places that are.
+- Two Mods that change different things on one screen work together. Where they change the same thing, the Mod whose `id` comes later
+  in the alphabet wins; it is the same after every start.
+- It is made when the Mod is switched on and once after an update of EngineX, on the unit. Your package is never changed.
+
+To make it easy for the unit (none of it is a must):
+
+- Begin with the untouched copy of one version, and do not mix pieces of two versions in one file.
+- Keep the names (`id`) and the functions that are there; add your own beside them. Layout, line breaks and comments do not matter.
+- Put what is new into objects of its own instead of rewriting a long one that is there.
+- Change as few screens as you can. For a button of your own take a tile (above), not a copy of `ControlCenterTab.qml`.
+- The file must be right: with one missing bracket the unit cannot read it and shows it exactly as you wrote it, as older versions of
+  EngineX do. The packer on the website and `qmllint` find such a mistake.
+
+In the Web Console, Mods, your Mod then says for which version its screens were made and what this version added to them.
+
 For every Mod, with tiles or without: at most 512 files in `qmlFiles` and `assets` together, 8 MiB of QML and 16 MiB of assets. On a USB
 drive the deck reads up to 32 MiB of Mods.
 

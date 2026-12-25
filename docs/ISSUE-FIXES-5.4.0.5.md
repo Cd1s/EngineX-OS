@@ -175,6 +175,13 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r7: #579 A list sorted at its top stays there** | `tools/ui-mod/build_packs.py` (`list_top`: `TrackList.qml`, `ContentListPane.qml`, `scListSorts`) | 1243 | `c5718b02c`, `0a6e5c10d` | a playlist of some thousand songs on a real unit |
 | **r7: #579, #438 Lists of services and of a CDJ are loaded again at the first tap in the sort menu** | `scReloadStreamList`, `scSortAgain` in `EmbeddedMain.qml` | 1244 | `ca494d3df`, `2b8e0f3e3` | a CDJ-3000 with a real stick, a long TIDAL and Deezer list |
 | **r7: discussion 554, "Loading…" for sticks and cards** | `scUsbLoadingText` in `tools/ui-mod/build_packs.py`, `i18n.tsv` | 1245 | `49802ee53` | an SC LIVE 4 with a card |
+| **r8: #333, no jump after a fast backspin** | `tools/ui-mod/dvs_motion.h`, `tools/dvs/dvs_decoder.c`, `dvs_tempo.h` | 1246 | `c1be579ba` | the reporter's turntable, the log lines of `enginex-dvsd` |
+| **r8: #545, Delete Stems on the held track's screen** | `tools/ui-mod/build_packs.py` | 1247 | `a1484f1df` | a finger on the SC LIVE 4 |
+| **r8: the Stems helper on a slow Mac** | `tools/stems/worker.py` | 1248 | `46831869a` | an M1 with 8 GB |
+| **r8: discussion 567, the larger covers of a rekordbox stick** | `tools/ui-mod/rekordbox_browse.h`, `rbstate.LargeCoverPath`, `pkg/webui` | 1249 | `7ed92de66` | the jog wheels of a unit |
+| **r8: discussion 567, Waveform Style Blue** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go`, `views.go`, `settings_copy_extras.go` | 1250 | `287da4c7b` | daylight, a real panel |
+| **r8: a Mod made for an older version keeps working in every later one, two Mods share a screen** | `internal/qmlpage`, `pkg/mods/carry.go`, `internal/cli/mods_overlay.go`, `engine-ui-guard`, `tools/ui-mod/page_history.py`, `build_packs.py --history`, `build-release.sh` (`PAGE_HISTORY`) | 1251-1254 | `4c367a1a6`, `0208329f4`, `b8844d80d` | a unit with a theme Mod through an update |
+| **r8: `usb-4ch-mixer` 1.2.1, its page opens again** | `docs/mods/src/usb-4ch-mixer/Panel.qml` | 1255 | `89edf53b9`, `daa8ea63e` | the panel on a unit |
 
 ## 1b. Deferred to the next update
 
