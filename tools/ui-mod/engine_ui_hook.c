@@ -11058,7 +11058,12 @@ static void hook_keylock_read(double at, void *reader, int channels, float *out)
     if (!r || channels <= 0) return;
     const struct song_tables *t = __atomic_load_n(&song_on, __ATOMIC_RELAXED) ? __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) : NULL;
     const unsigned guard = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
-    if (!t || guard >= SONG_GUARD_LAST) return;
+    if (!t) { // Engine's own answer: what its steps would add up to meanwhile must not come all at once later
+        r->shift = 0.0;
+        return;
+    }
+    // Also when the unit has too much to do, then with the short filter (#506): no record runs evenly, and Engine's answer goes on at a whole sample at each new speed.
+    // That is a jump of up to a sample a hundred times a second, until the next load, to save a fiftieth of the time.
     if (!__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED); // song_guard.h watches this one as well
     const struct dvs_sound now = keylock_sound(reader, READER_NOW), other = keylock_sound(reader, READER_OTHER);
     dvs_read_sound(r, guard ? t->less : channels > 2 ? t->parts : t->song, &now, &other, SONG_FIELD(reader, READER_LAST, double), (uint32_t)channels, out);

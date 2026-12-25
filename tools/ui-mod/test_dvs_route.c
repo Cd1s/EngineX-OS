@@ -328,11 +328,13 @@ static void engine_tempo(double speed, void *reader) {
 }
 static void engine_begin(void *reader) { (void)reader; }
 static void test_key_reader(void) {
-    static struct sr_tables *t;
+    static struct sr_tables *t, *less;
     static struct song_tables tables;
     t = aligned_alloc(16, (sr_tables_bytes(64) + 15) & ~(size_t)15);
     sr_tables_make(t, 64);
-    tables = (struct song_tables){t, t, t};
+    less = aligned_alloc(16, (sr_tables_bytes(32) + 15) & ~(size_t)15);
+    sr_tables_make(less, 32);
+    tables = (struct song_tables){t, t, less};
     song_plays = &tables; song_on = 1; song_step = 0;
     keylock_read = engine_read; keylock_tempo = engine_tempo;
     dvs_reader_class = (uintptr_t)&slope;
@@ -377,8 +379,27 @@ static void test_key_reader(void) {
     dvs_reads[3].shift = 0.4; hook_keylock_begin(&readers[1]); assert(dvs_reads[3].shift == 0.4); dvs_reads[3].shift = 0.0; /* another deck's */
     /* Places beyond 13 hours of sound: Engine's own answer, and nothing is read beside a block. */
     hook_keylock_read(3e9, &readers[0], 2, out); assert(out[0] == -7.0f);
-    song_step = SONG_GUARD_LAST; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_step = 0; /* the unit has too much to do */
-    song_on = 0; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f); song_on = 1; /* the official sound is chosen */
+    /* The unit has too much to do (#506): the short filter, and the same places. Engine's answer would go on at a whole sample at each new speed. */
+    const double here = (AT(readers[0].sound[0], SOUND_LABEL, double) + 300.5) / AT(&readers[0], READER_STRETCH, double);
+    hook_keylock_read(here, &readers[0], 2, out);
+    const float wanted = out[0];
+    assert(wanted > 299.0f && wanted < 302.0f);
+    for (song_step = 1; song_step <= SONG_GUARD_LAST; song_step++) {
+        song_used = 0;
+        hook_keylock_read(here, &readers[0], 2, out);
+        assert(__builtin_fabsf(out[0] - wanted) < 0.01f && song_used);
+    }
+    song_step = SONG_GUARD_LAST;                     /* and another speed is made good there as well */
+    for (int i = 1; i < 8; i++) {
+        const double speed = 1.02 + 0.0037 * i;
+        hook_keylock_tempo(speed, &readers[0]);
+        hook_keylock_read((AT(&readers[0], READER_LAST, double) + 1) * speed, &readers[0], 2, out);
+        assert(__builtin_fabsf(out[0] - (wanted + (float)i)) < 0.02f);
+    }
+    song_step = 0;
+    /* The official sound is chosen: Engine's answer, and what its steps add up to is not made good all at once when the choice is another one again. */
+    dvs_reads[3].shift = 7.5;
+    song_on = 0; hook_keylock_read(5000, &readers[0], 2, out); assert(out[0] == -7.0f && dvs_reads[3].shift == 0.0); song_on = 1;
 
     way[1][1] = &readers[1]; dvs_reads[3].shift = 0.5; /* another song: another reader */
     dvs_key_hold(3, TS, 1.03);
@@ -395,6 +416,7 @@ static void test_key_reader(void) {
     AT(TS, DVS_TS_STRETCHER, const void *) = NULL;
     dvs_reader_class = 0; song_plays = NULL; song_on = 0; keylock_read = NULL; keylock_tempo = NULL; keylock_begin = NULL;
     free(t);
+    free(less);
 }
 
 /* The player's second position (#506), with the rules that Engine's own code has: it follows the deck, and goes on by itself while a roll, or with SLIP on a scratch,
