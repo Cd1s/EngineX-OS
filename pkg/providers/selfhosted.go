@@ -1651,6 +1651,19 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 }
 
 // saveStreamComing is saveStreamToFileLimited for a file of a known size (0: not known), which can be read while it comes in (Incoming).
+// whileWanted ends a download that is no HTTP request when its context does.
+type whileWanted struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (w whileWanted) Read(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.r.Read(p)
+}
+
 func saveStreamComing(ctx context.Context, size int64, destDir, filename string, r io.Reader, maxBytes int64) (string, error) {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return "", err
@@ -1667,9 +1680,9 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 		}
 	}()
 
-	src := r
+	src := io.Reader(whileWanted{ctx, r})
 	if maxBytes > 0 {
-		src = io.LimitReader(r, maxBytes+1)
+		src = io.LimitReader(src, maxBytes+1)
 	}
 	Incoming(ctx, tmpName, size)
 	n, err := io.Copy(tmp, src)

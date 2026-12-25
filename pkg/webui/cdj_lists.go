@@ -13,12 +13,13 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -35,6 +36,9 @@ const (
 	cdjFetchAhead = 3                // songs of an opened list, one after the other
 	cdjFetchAgain = 30 * time.Second // a song that could not be fetched is not asked for again before that
 	cdjStalled    = 10 * time.Second // without a new byte the CDJ is told that it cannot read on
+	cdjFetchMost  = 2                // songs that come in at once, for all players together
+	cdjLetGo      = 30 * time.Second // a song on its way ends when no player took it, read it or said that it has it loaded for that long
+	cdjPutBack    = 3 * time.Second  // the same when another one waits for its place; a player says what it has loaded five times a second
 )
 
 // cdjRemote is where a song is that is not on the unit.
@@ -72,8 +76,10 @@ type cdjLists struct {
 	paths   map[uint32]cdjHere   // songs that were fetched and are no part of the Offline Library
 	fetches map[uint32]*cdjFetch // on their way
 	refused map[uint32]time.Time
-	soon    []uint32 // to be fetched ahead
-	ahead   bool
+	turns   int      // how many have their turn: fetches, and those of before that were ended and are not over yet
+	near    []uint32 // to be fetched ahead: the first songs of the list that a player looks at
+	ahead   bool     // somebody does
+	watched bool     // watchFetches is there
 }
 
 // cdjSources are the sources now. It can ask a service for a new token.
@@ -343,7 +349,7 @@ func (c *cdjStreams) Opened(list uint32, wait time.Duration) {
 		t.Stop()
 	}
 	c.mu.Lock()
-	var tracks []uint32
+	var tracks []uint32 // none for a folder: the list that was open is not any more
 	if c.lib != nil {
 		for _, p := range c.lib.Playlists {
 			if p.ID == list && !p.Folder {
@@ -351,18 +357,18 @@ func (c *cdjStreams) Opened(list uint32, wait time.Duration) {
 			}
 		}
 	}
-	var fetch []uint32
+	c.lists.near = nil
 	for _, id := range tracks {
-		if song := c.songs[id]; song != nil && song.path == "" && c.lists.fetches[id] == nil && len(fetch) < cdjFetchAhead && !c.noAhead {
-			fetch = append(fetch, id)
+		if song := c.songs[id]; song != nil && song.path == "" && len(c.lists.near) < cdjFetchAhead && !c.noAhead {
+			c.lists.near = append(c.lists.near, id)
 		}
 	}
-	c.lists.soon = fetch
-	start := len(fetch) > 0 && !c.lists.ahead && c.ctx.Err() == nil
+	start := len(c.lists.near) > 0 && !c.lists.ahead && c.ctx.Err() == nil
 	if start {
 		c.lists.ahead = true
 		c.wg.Add(1)
 	}
+	c.dealLocked()
 	c.mu.Unlock()
 	if start {
 		go c.fetchAhead()
@@ -372,27 +378,33 @@ func (c *cdjStreams) Opened(list uint32, wait time.Duration) {
 	}
 }
 
-// fetchAhead fetches one song after the other while nobody waits for another one.
+// fetchAhead fetches the first songs of the list that a player looks at, one after the other.
 func (c *cdjStreams) fetchAhead() {
 	defer c.wg.Done()
+	left := map[uint32]bool{} // it cannot be had
 	for {
 		c.mu.Lock()
-		if len(c.lists.soon) == 0 || c.ctx.Err() != nil {
+		i := slices.IndexFunc(c.lists.near, func(id uint32) bool {
+			song := c.songs[id]
+			return song != nil && song.path == "" && !left[id] && time.Since(c.lists.refused[id]) >= cdjFetchAgain
+		})
+		if i < 0 || c.ctx.Err() != nil || !c.players() {
 			c.lists.ahead = false
 			c.mu.Unlock()
 			return
 		}
-		id := c.lists.soon[0]
-		c.lists.soon = c.lists.soon[1:]
+		id := c.lists.near[i]
 		c.mu.Unlock()
-		if f := c.fetch(id); f != nil {
-			select {
-			case <-f.done:
-			case <-c.ctx.Done():
-			}
+		f := c.fetch(id, true)
+		if f == nil {
+			left[id] = true
+			continue
 		}
+		<-f.done // it ends with the service
 	}
 }
+
+func (s *Server) cdjPlayers() bool { return s.prolinkExport != nil && s.prolinkExport.HasPlayers() }
 
 // Loading: a player takes this song now. It waits until the song can be read, no longer than wait, and reports whether it can.
 func (c *cdjStreams) Loading(id uint32, wait time.Duration) bool {
@@ -404,7 +416,7 @@ func (c *cdjStreams) Loading(id uint32, wait time.Duration) bool {
 		c.prepare(id, true)
 		return true
 	}
-	f := c.fetch(id)
+	f := c.fetch(id, false)
 	if f == nil { // it cannot be had, or has become whole just now
 		if song = c.song(id); song == nil || song.path == "" {
 			return false
@@ -431,7 +443,7 @@ func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
 		return nil, os.ErrNotExist
 	}
 	if song.path == "" {
-		if f := c.fetch(id); f != nil {
+		if f := c.fetch(id, false); f != nil {
 			if a, err := f.open(); !errors.Is(err, errWhole) {
 				return a, err
 			}
@@ -448,7 +460,7 @@ func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
 		}
 		c.mu.Unlock()
 		c.rebuild()
-		if f := c.fetch(id); f != nil {
+		if f := c.fetch(id, false); f != nil {
 			if a, err := f.open(); !errors.Is(err, errWhole) {
 				return a, err
 			}
@@ -474,8 +486,16 @@ func (l *cdjLists) coming(c *cdjStreams, id uint32) bool {
 // when the finished song gets its name, its cover and its tags.
 type cdjFetch struct {
 	begun, done chan struct{}
-	ext         string // under cdjStreams.mu, like size
-	size        int64
+	turn        chan struct{} // closed when it may begin
+	ctx         context.Context
+	stop        context.CancelFunc
+	wanted      atomic.Int64 // when a player took it, read from it or said that it has it loaded, in ns
+
+	// Under cdjStreams.mu:
+	ahead  bool // no player has asked for it by itself
+	turned bool // turn is closed
+	ext    string
+	size   int64
 
 	mu    sync.Mutex
 	file  *os.File
@@ -491,42 +511,148 @@ var (
 	errWhole    = errors.New("the song is whole, and is where the songs on the unit are")
 )
 
-// fetch is the song on its way, started when it is not; nil when it cannot be had now.
-func (c *cdjStreams) fetch(id uint32) *cdjFetch {
+func (f *cdjFetch) want() { f.wanted.Store(time.Now().UnixNano()) }
+
+func (f *cdjFetch) quiet() time.Duration { return time.Since(time.Unix(0, f.wanted.Load())) }
+
+// fetch is the song on its way, started when it is not; nil when it cannot be had now. ahead: no player has asked for it by itself.
+func (c *cdjStreams) fetch(id uint32, ahead bool) *cdjFetch {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	song := c.songs[id]
-	if f := c.lists.fetches[id]; f != nil {
+	if f := c.lists.fetches[id]; f != nil && f.ctx.Err() == nil {
+		if !ahead {
+			f.want()
+			if f.ahead {
+				f.ahead = false
+				if song != nil && song.remote != nil {
+					c.s.jobs.RaiseOpen(song.remote.track)
+				}
+				c.dealLocked()
+			}
+		}
 		return f
 	}
 	if song == nil || song.path != "" || song.remote == nil || c.s.jobs == nil || c.ctx.Err() != nil || time.Since(c.lists.refused[id]) < cdjFetchAgain {
 		return nil
 	}
-	f := &cdjFetch{begun: make(chan struct{}), done: make(chan struct{})}
+	f := &cdjFetch{begun: make(chan struct{}), done: make(chan struct{}), turn: make(chan struct{}), ahead: ahead}
+	f.ctx, f.stop = context.WithCancel(c.ctx)
+	f.want()
 	if c.lists.fetches == nil {
 		c.lists.fetches, c.lists.refused = map[uint32]*cdjFetch{}, map[uint32]time.Time{}
 	}
+	if !c.lists.watched {
+		c.lists.watched = true
+		c.wg.Add(1)
+		go c.watchFetches()
+	}
 	c.lists.fetches[id] = f
+	c.dealLocked()
 	c.wg.Add(1)
 	go c.fetchSong(id, song.remote, f)
 	return f
 }
 
+// watchFetches looks every second whether somebody still wants the songs that are on their way.
+func (c *cdjStreams) watchFetches() {
+	defer c.wg.Done()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-t.C:
+		}
+		c.mu.Lock()
+		if len(c.lists.fetches) == 0 {
+			c.lists.watched = false
+			c.mu.Unlock()
+			return
+		}
+		c.dealLocked()
+		c.mu.Unlock()
+	}
+}
+
+// dealLocked says which songs come in now, cdjFetchMost at once. One that a player takes goes before one that is fetched ahead: that comes
+// alone, and begins anew afterwards. A song that nobody wants any more ends, sooner when another one waits for its place. Caller holds c.mu.
+func (c *cdjStreams) dealLocked() {
+	var next, ahead, still *cdjFetch // the one taken last, the one that is fetched ahead, the one that nobody has read from for the longest time
+	taken := false
+	for id, f := range c.lists.fetches {
+		if f.ctx.Err() != nil {
+			continue
+		}
+		if f.ahead {
+			if !slices.Contains(c.lists.near, id) || !c.players() {
+				f.stop()
+			} else {
+				ahead = f
+			}
+			continue
+		}
+		if f.quiet() > c.letGo {
+			f.stop()
+			continue
+		}
+		taken = true
+		if !f.turned {
+			if next == nil || f.wanted.Load() > next.wanted.Load() {
+				next = f
+			}
+		} else if still == nil || f.wanted.Load() < still.wanted.Load() {
+			still = f
+		}
+	}
+	if taken && ahead != nil && ahead.turned {
+		ahead.stop()
+	}
+	if next == nil && !taken {
+		next = ahead
+	}
+	if next == nil || next.turned {
+		return
+	}
+	if c.lists.turns >= cdjFetchMost || next == ahead && c.lists.turns > 0 {
+		if still != nil && still.quiet() > c.putBack {
+			still.stop()
+		}
+		return
+	}
+	c.lists.turns++
+	next.turned = true
+	close(next.turn)
+}
+
 func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 	defer c.wg.Done()
-	j := c.s.jobs
-	path, err := j.FetchOpen(forDeck(c.ctx), from.session, from.track, j.NASGen(), func(path string, size int64) { c.comes(f, path, size) })
+	defer f.stop()
+	select {
+	case <-f.turn:
+	case <-f.ctx.Done():
+	}
+	path, err := "", f.ctx.Err()
+	if err == nil {
+		c.mu.Lock()
+		ctx := f.ctx
+		if !f.ahead {
+			ctx = forDeck(ctx)
+		}
+		c.mu.Unlock()
+		path, err = c.s.jobs.FetchOpen(ctx, from.session, from.track, c.s.jobs.NASGen(), func(path string, size int64) { c.comes(f, path, size) })
+	}
 	var here cdjHere
 	if err == nil {
-		c.comes(f, path, -1)
 		var ok bool
-		if here, ok = c.hereOf(path); !ok {
+		if here, ok = c.hereOf(path); !ok || !cdjIsSound(path) {
 			err = errNotAudio
 		}
 	}
 	f.mu.Lock()
-	if err == nil && (f.file == nil || f.err != nil) {
-		err = cmp.Or(f.err, errNotAudio)
+	if err == nil {
+		err = f.err
 	}
 	f.mu.Unlock()
 	if err == nil { // the song is on the unit before it is no more on its way: whoever asks finds one of the two
@@ -541,31 +667,37 @@ func (c *cdjStreams) fetchSong(id uint32, from *cdjRemote, f *cdjFetch) {
 	f.releaseLocked(0)
 	f.mu.Unlock()
 	f.once.Do(func() { close(f.begun) })
-	if err != nil && c.ctx.Err() == nil {
-		log.Printf("stream-sync: cdj: a song did not come from its source (%s): %v", from.track.Provider, linkErrText(err))
-	}
 	c.mu.Lock()
-	delete(c.lists.fetches, id)
-	if err != nil {
+	if err != nil && f.ctx.Err() == nil {
+		log.Printf("stream-sync: cdj: a song did not come from its source (%s): %v", from.track.Provider, linkErrText(err))
 		if len(c.lists.refused) > 1000 {
 			clear(c.lists.refused)
 		}
 		c.lists.refused[id] = time.Now()
 	}
+	if c.lists.fetches[id] == f {
+		delete(c.lists.fetches, id)
+	}
+	if f.turned {
+		c.lists.turns--
+	}
+	ahead := f.ahead
+	c.dealLocked()
 	close(c.changed)
 	c.changed = make(chan struct{})
 	c.mu.Unlock()
 	close(f.done)
 	if err == nil {
-		c.prepare(id, true)
+		c.prepare(id, !ahead)
 	}
 }
 
-// comes takes the file that the song is written to: size bytes in the end, or -1 for all of it. It returns when its first bytes say what it is.
+// comes takes the file that the song is written to: size bytes in the end. A song of which only the end says what is in it (an MP4 in pieces)
+// is not read along; a player gets it when it is whole.
 func (c *cdjStreams) comes(f *cdjFetch, path string, size int64) {
 	f.mu.Lock()
 	known := f.file != nil
-	if known && size >= 0 && size != f.total { // it begins anew, and is another one
+	if known && size != f.total { // it begins anew, and is another one
 		f.err = errNotAudio
 	}
 	f.mu.Unlock()
@@ -576,17 +708,25 @@ func (c *cdjStreams) comes(f *cdjFetch, path string, size int64) {
 	if err != nil {
 		return
 	}
-	if size < 0 {
-		if st, err := file.Stat(); err == nil {
-			size = st.Size()
-		}
-	}
 	look := func() bool {
 		head := make([]byte, 12)
 		if n, _ := file.ReadAt(head, 0); n < len(head) {
 			return false
 		}
 		ext := cdjKind(head)
+		if ext == ".m4a" {
+			st, err := file.Stat()
+			if err != nil {
+				return false
+			}
+			pieces, known := deemixclient.MP4InPieces(file, st.Size())
+			if pieces {
+				file.Close()
+			}
+			if pieces || !known {
+				return pieces
+			}
+		}
 		c.mu.Lock()
 		f.ext, f.size = ext, size
 		c.mu.Unlock()
@@ -630,6 +770,17 @@ func (c *cdjStreams) comes(f *cdjFetch, path string, size int64) {
 			}
 		}
 	}()
+}
+
+func cdjIsSound(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 12)
+	_, err = io.ReadFull(f, head)
+	return err == nil && cdjKind(head) != ""
 }
 
 // cdjKind is the kind of a file from its first bytes, "" for one that no player reads.
@@ -686,6 +837,14 @@ type cdjComing struct {
 	once  sync.Once
 }
 
+// Held and Err: see prolink.StreamAudio.
+func (a *cdjComing) Held() { a.f.want() }
+func (a *cdjComing) Err() error {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	return a.f.err
+}
+
 func (a *cdjComing) Size() int64        { return a.total }
 func (a *cdjComing) ModTime() time.Time { return a.at }
 func (a *cdjComing) Close() error {
@@ -704,6 +863,7 @@ func (a *cdjComing) ReadAt(p []byte, off int64, wait time.Duration) (int, error)
 	need := min(off+int64(len(p)), a.total)
 	until := time.Now().Add(wait)
 	for {
+		a.f.want()
 		st, err := a.file.Stat()
 		if err != nil {
 			return 0, err

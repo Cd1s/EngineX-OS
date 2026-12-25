@@ -133,6 +133,9 @@ type cdjStreams struct {
 	local   cdjLocal
 	sources func() []*cdjSource // cdjSources; tests put others in its place
 	noAhead bool                // tests only
+	players func() bool         // whether a CDJ is on the link
+	letGo   time.Duration       // cdjLetGo
+	putBack time.Duration       // cdjPutBack
 	lists   cdjLists            // of the services and servers, also of songs that are not on the unit
 	stamp   string
 	looked  time.Time
@@ -156,7 +159,8 @@ type cdjStreams struct {
 func newCDJStreams(s *Server) *cdjStreams {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cdjStreams{s: s, ctx: ctx, ids: map[string]uint32{}, owner: map[uint32]string{}, kept: map[uint32]*cdjAnalysis{},
-		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, aac: map[string]cdjAAC{}, failed: map[uint32]time.Time{}, sources: s.cdjSources, changed: make(chan struct{})}
+		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, aac: map[string]cdjAAC{}, failed: map[uint32]time.Time{}, sources: s.cdjSources, changed: make(chan struct{}),
+		players: s.cdjPlayers, letGo: cdjLetGo, putBack: cdjPutBack}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()

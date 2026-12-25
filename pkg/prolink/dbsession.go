@@ -515,6 +515,9 @@ var errNoSuchTrack = errors.New("prolink: no such track")
 func (s *DBServer) playlist(med *dbMedium, id, by uint32, folder, wide bool) ([]dbItem, error) {
 	items := []dbItem{}
 	if folder {
+		if s.Streams != nil && med.slot == slotSD {
+			s.Streams.Opened(id, 0) // the list that was open before is not any more
+		}
 		for _, p := range med.lib.Playlists {
 			if p.ParentID != id {
 				continue

@@ -144,6 +144,9 @@ type downloadFlight struct {
 	err   error
 	first chan struct{} // closed when a deck waits for the track; nil: it is not in the downloader's row
 	once  sync.Once
+	// A download that only players on the link wanted (openFetch) ends when they let go of it. Under Jobs.mu.
+	shared  bool // somebody else waits for it too
+	dropped bool // it was ended that way, and says nothing about the song
 }
 
 func (f *downloadFlight) raise() {
@@ -617,12 +620,23 @@ func openSource(provider string) bool {
 	return false
 }
 
-// FetchOpen is FetchNoImport for a player on the link that takes a song which is not on the unit.
+// FetchOpen is FetchNoImport for a player on the link that takes a song which is not on the unit. Unlike the others it does not go on when wait
+// ends, unless a deck of ours wants the song too.
 func (j *Jobs) FetchOpen(wait context.Context, session string, t providers.Track, gen uint64, coming func(path string, size int64)) (string, error) {
 	if !openSource(t.Provider) || t.PreviewOnly {
 		return "", errNotOpen
 	}
 	return j.fetchAt(wait, session, t, false, gen, true, &openFetch{coming})
+}
+
+// RaiseOpen puts a song that FetchOpen fetches before the downloads of the Stems and the offline library: a player takes it now.
+func (j *Jobs) RaiseOpen(t providers.Track) {
+	j.mu.Lock()
+	f := j.fetches[trackKey(t)]
+	j.mu.Unlock()
+	if f != nil {
+		f.raise()
+	}
 }
 
 func (j *Jobs) acquireOpen(ctx context.Context, session string, t providers.Track) (providers.Track, *deemixclient.Download, error) {
@@ -877,6 +891,8 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			busy = &downloadFlight{done: make(chan struct{}), first: make(chan struct{})}
 			j.fetches[key] = busy
 			j.fetchWG.Add(1)
+		} else if ok && !busy.dropped {
+			busy.shared = true
 		}
 		j.mu.Unlock()
 		if busy != nil && wait.Value(forDeckKey{}) != nil {
@@ -912,7 +928,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			if j.pause != nil {
 				j.pause("woke")
 			}
-			if busy.err != nil {
+			if busy.err != nil && !busy.dropped {
 				return "", busy.err
 			}
 		case <-wait.Done():
@@ -922,9 +938,11 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	// The download runs on its own goroutine under j.ctx, so the caller that
 	// started it still returns when its wait context ends, and the file lands in
 	// the cache for the next load (S24).
+	run, stop := context.WithCancel(deemixclient.WithFirst(j.ctx, ownerFlight.first))
 	go func() {
 		defer j.fetchWG.Done()
-		path, err := j.fetchOwned(deemixclient.WithFirst(j.ctx, ownerFlight.first), key, session, t, guest, gen, skipImport, open)
+		defer stop()
+		path, err := j.fetchOwned(run, key, session, t, guest, gen, skipImport, open)
 		if path == "" && err == nil {
 			err = errors.New("fetch aborted")
 		}
@@ -940,6 +958,19 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	case <-ownerFlight.done:
 		return ownerFlight.path, ownerFlight.err
 	case <-wait.Done():
+		if open != nil {
+			j.mu.Lock()
+			drop := !ownerFlight.shared && j.fetches[key] == ownerFlight
+			if drop {
+				ownerFlight.dropped = true
+			}
+			j.mu.Unlock()
+			if drop {
+				stop()
+				<-ownerFlight.done
+				return ownerFlight.path, ownerFlight.err // it can have become whole just now
+			}
+		}
 		return "", wait.Err()
 	}
 }

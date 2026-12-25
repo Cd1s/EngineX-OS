@@ -32,6 +32,8 @@ type slowServer struct {
 	songs map[string][]byte
 	rate  int
 	asked atomic.Int32
+	now   atomic.Int32 // songs that the unit is getting
+	most  atomic.Int32 // at the same time
 	end   chan struct{}
 }
 
@@ -75,6 +77,34 @@ func newSlowServer(t *testing.T, rate int, songs map[string][]byte) *slowServer 
 	return l
 }
 
+// line is the unit's end of it, which counts the songs that are coming in.
+func (l *slowServer) line() *http.Client { return &http.Client{Transport: l} }
+
+func (l *slowServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := l.Server.Client().Transport.RoundTrip(r)
+	if err != nil || r.Method != http.MethodGet || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	for n := l.now.Add(1); ; {
+		if most := l.most.Load(); n <= most || l.most.CompareAndSwap(most, n) {
+			break
+		}
+	}
+	resp.Body = &countedBody{ReadCloser: resp.Body, l: l}
+	return resp, nil
+}
+
+type countedBody struct {
+	io.ReadCloser
+	l    *slowServer
+	once sync.Once
+}
+
+func (b *countedBody) Close() error {
+	b.once.Do(func() { b.l.now.Add(-1) })
+	return b.ReadCloser.Close()
+}
+
 type cdjOnLink struct {
 	*testing.T
 	s    *Server
@@ -93,14 +123,14 @@ func newCDJOnLink(t *testing.T, net3 byte, line *slowServer, names ...string) *c
 		t.Skip("no loopback network:", err)
 	}
 	t.Cleanup(func() { udp.Close() })
-	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir(), AllowLossy: true, Media: line.Client()}})
+	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir(), AllowLossy: true, Media: line.line()}})
 	t.Cleanup(func() { endsWithin(t, 30*time.Second, "the downloads", jobs.Close) })
 	ip := net.IPv4(127, 63, net3, 1)
 	at := ip.String() + ":0"
 	s := New(Config{StateDir: t.TempDir(), UIDir: t.TempDir(), StreamDir: jobs.p.Deemix.DownloadDir, ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true, IP: ip, MAC: net.HardwareAddr{2, 0, 0, 0, net3, 1}, Name: "EngineX SC6000",
 		DBAddr: at, PortmapAddr: at, DiscoveryAddr: at, StatusAddr: at, BeatAddr: at, AnnounceAddr: ip.String() + ":9", ProbeDuration: 20 * time.Millisecond}}, jobs)
 	t.Cleanup(func() { endsWithin(t, 30*time.Second, "the service", s.Close) })
-	server := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: line.URL + "/music", Enabled: true}, line.Client())
+	server := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: line.URL + "/music", Enabled: true}, line.line())
 	jobs.mu.Lock()
 	jobs.selfHosted = func() *providers.SelfHostedProvider { return server }
 	jobs.mu.Unlock()
@@ -349,6 +379,227 @@ func TestASongThatDoesNotComeCannotBeLoaded(t *testing.T) {
 	}
 }
 
+func (l *slowServer) sends(t *testing.T, n int32, why string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); l.now.Load() != n; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%s: %d songs are coming in, not %d", why, l.now.Load(), n)
+		}
+	}
+}
+
+// A song on its way ends when nobody wants it any more: the CDJ went back out of the list, took another song, or left the link. One that a
+// CDJ reads, or says that it has loaded, comes in to its end.
+func TestASongThatNobodyWantsStopsComing(t *testing.T) {
+	song := clickWAV(120, 24) // 2.1 MB
+	files := map[string][]byte{}
+	names := []string{"one.wav", "two.wav", "three.wav", "four.wav"}
+	for _, n := range names {
+		files[n] = song
+	}
+	line := newSlowServer(t, 200_000, files) // ten seconds for each
+	c := newCDJOnLink(t, 24, line, names...)
+	st := c.s.cdjStreams
+	call := c.browse()
+
+	songs := c.open(call)
+	line.sends(t, 1, "the first song of an opened list")
+	call.rows(0x1105, cdjMenu, 0, 0, 1)
+	line.sends(t, 0, "the CDJ went back out of the list")
+
+	c.open(call)
+	line.sends(t, 1, "the list is open again")
+	was := line.asked.Load()
+	path, _ := c.load(call, songs["four"])
+	if path == "" {
+		t.Fatal("the song that the CDJ takes waits for one that is fetched ahead")
+	}
+	line.sends(t, 1, "the song that the CDJ takes comes in alone")
+	if line.asked.Load() != was+1 {
+		t.Fatalf("%d songs were asked for", line.asked.Load()-was)
+	}
+	st.mu.Lock()
+	st.letGo = 700 * time.Millisecond
+	st.mu.Unlock()
+	line.sends(t, 1, "nobody reads the song, and the first of the list comes in its place") // four ended, one began
+	for end := time.Now().Add(10 * time.Second); line.asked.Load() != was+2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a song that nobody reads is not let go of, or the list is not fetched ahead any more")
+		}
+	}
+
+	if path, _ = c.load(call, songs["four"]); path == "" { // it is taken anew
+		t.Fatal("a song that was let go of cannot be loaded any more")
+	}
+	var got bytes.Buffer
+	if _, err := c.nfs.FetchTo(context.Background(), "/B/", path, &got, 1<<30); err != nil || !bytes.Equal(got.Bytes(), song) {
+		t.Fatalf("a song that a CDJ reads was ended: %d bytes of %d, %v", got.Len(), len(song), err)
+	}
+
+	line.sends(t, 1, "the first of the list")
+	st.mu.Lock()
+	st.players = func() bool { return false }
+	st.mu.Unlock()
+	line.sends(t, 0, "the CDJ left the link")
+	if n := line.most.Load(); n > 2 {
+		t.Fatalf("%d songs came in at once", n)
+	}
+
+	// A CDJ that plays from its memory reads nothing for a while: it says what it has loaded, and the song comes on.
+	f := &cdjFetch{ctx: context.Background()}
+	(&cdjComing{f: f}).Held()
+	if f.quiet() > time.Second {
+		t.Fatal("a CDJ that has the song loaded does not count")
+	}
+}
+
+// At most two songs come in at once, for all CDJs together. A third one waits for its place, and gets that of a song that nobody reads.
+func TestAtMostTwoSongsComeInAtOnce(t *testing.T) {
+	song := clickWAV(120, 24)
+	files := map[string][]byte{}
+	names := []string{"one.wav", "two.wav", "three.wav", "four.wav", "five.wav"}
+	for _, n := range names {
+		files[n] = song
+	}
+	line := newSlowServer(t, 700_000, files) // three seconds for each
+	c := newCDJOnLink(t, 25, line, names...)
+	songs := c.open(c.browse())
+	read := make(chan string, 8)
+	load := func(name string) bool {
+		path, _ := c.load(c.browse(), songs[name])
+		if path == "" {
+			return false
+		}
+		go func() {
+			var got bytes.Buffer
+			_, err := c.nfs.FetchTo(context.Background(), "/B/", path, &got, 1<<30)
+			if err != nil || !bytes.Equal(got.Bytes(), song) {
+				read <- fmt.Sprintf("%s: %d bytes, %v", name, got.Len(), err)
+				return
+			}
+			read <- ""
+		}()
+		return true
+	}
+	if !load("two") || !load("three") {
+		t.Fatal("two CDJs cannot load two songs")
+	}
+	if load("four") { // both places are taken by songs that are read
+		t.Log("the third one got a place in time")
+	}
+	for range 2 {
+		endsWithin(t, 30*time.Second, "a song that a CDJ reads", func() {
+			if bad := <-read; bad != "" {
+				t.Error(bad)
+			}
+		})
+	}
+	if !load("four") {
+		t.Fatal("the third song does not get the place of one that is whole")
+	}
+	st := c.s.cdjStreams
+	st.mu.Lock()
+	st.putBack = 100 * time.Millisecond
+	st.mu.Unlock()
+	if path, _ := c.load(c.browse(), songs["five"]); path == "" { // and nobody reads it
+		t.Fatal("two places for two songs")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if !load("one") {
+		t.Fatal("a song that nobody reads keeps the place of one that a CDJ takes")
+	}
+	for range 2 {
+		endsWithin(t, 30*time.Second, "a song that a CDJ reads", func() {
+			if bad := <-read; bad != "" {
+				t.Error(bad)
+			}
+		})
+	}
+	if n := line.most.Load(); n != 2 {
+		t.Fatalf("%d songs came in at once", n)
+	}
+}
+
+// An AAC song whose table is spread over it cannot be read along: the CDJ gets it when it is whole, as a plain file. SoundCloud's are like that.
+func TestACDJTakesAACThatComesInPieces(t *testing.T) {
+	pieces, err := os.ReadFile("../deemixclient/testdata/pieces.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := deemixclient.NewPlainMP4(bytes.NewReader(pieces), int64(len(pieces)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := io.ReadAll(io.NewSectionReader(plain, 0, plain.Size()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := newSlowServer(t, 60_000, map[string][]byte{"one.m4a": pieces}) // 0.6 s
+	c := newCDJOnLink(t, 26, line, "one.m4a")
+	c.s.cdjStreams.noAhead = true
+	call := c.browse()
+	songs := c.open(call)
+	path, size := c.load(call, songs["one"])
+	if filepath.Base(path) != "Mara - one.m4a" || int64(size) != plain.Size() {
+		t.Fatalf("loaded %q, %d bytes of %d", path, size, plain.Size())
+	}
+	var got bytes.Buffer
+	if _, err := c.nfs.FetchTo(context.Background(), "/B/", path, &got, 1<<30); err != nil || !bytes.Equal(got.Bytes(), want) {
+		t.Fatalf("%d bytes of %d, %v", got.Len(), len(want), err)
+	}
+}
+
+// A song that a CDJ let go of still comes in when one of our decks waits for it, and a deck that asks a moment later gets it too.
+func TestALetGoSongStillComesForOurDeck(t *testing.T) {
+	song := clickWAV(120, 5) // 441 KB
+	line := newSlowServer(t, 600_000, map[string][]byte{"one.wav": song, "two.wav": song})
+	j := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir(), AllowLossy: true, Media: line.line()}})
+	defer endsWithin(t, 30*time.Second, "the downloads", j.Close)
+	server := providers.NewSelfHostedProvider(providers.NASConfig{Protocol: "webdav", URL: line.URL + "/music", Enabled: true}, line.line())
+	j.selfHosted = func() *providers.SelfHostedProvider { return server }
+	type got struct {
+		path string
+		err  error
+	}
+	for _, together := range []bool{true, false} {
+		name := map[bool]string{true: "one.wav", false: "two.wav"}[together]
+		tr := providers.Track{ID: "/music/" + name, Title: name, Artist: "Mara", Provider: "webdav"}
+		ctx, stop := context.WithCancel(context.Background())
+		cdj, deck := make(chan got, 1), make(chan got, 1)
+		go func() {
+			p, err := j.FetchOpen(ctx, "", tr, j.NASGen(), func(string, int64) {})
+			cdj <- got{p, err}
+		}()
+		line.sends(t, 1, name)
+		ask := func() {
+			p, err := j.FetchNoImport(context.Background(), tr)
+			deck <- got{p, err}
+		}
+		if together {
+			go ask()
+			time.Sleep(50 * time.Millisecond)
+		}
+		stop()
+		endsWithin(t, 10*time.Second, "the CDJ's fetch", func() {
+			if g := <-cdj; g.err == nil {
+				t.Errorf("%s came for a CDJ that let go of it", name)
+			}
+		})
+		if !together {
+			go ask()
+		}
+		endsWithin(t, 20*time.Second, "the deck's song", func() {
+			g := <-deck
+			if b, err := os.ReadFile(g.path); g.err != nil || err != nil || len(b) < len(song) {
+				t.Errorf("%s: %v %v, %d bytes", name, g.err, err, len(b))
+			}
+		})
+	}
+	if n := line.asked.Load(); n != 3 {
+		t.Fatalf("%d requests: the shared song goes on, the other begins anew", n)
+	}
+}
+
 // Only sources that hand out plain files are fetched from, whatever a list says.
 func TestProtectedSongsAreNotFetchedForACDJ(t *testing.T) {
 	for _, p := range []string{"spotify", "tidal", "applemusic", "deezer", "beatport", officialProvider, "googledrive", ""} {
@@ -368,7 +619,7 @@ func TestProtectedSongsAreNotFetchedForACDJ(t *testing.T) {
 	}
 }
 
-// A short song is here as a whole before anybody has looked at its first bytes: its file is taken once, and closed when nobody reads it.
+// A song's file is taken once, however short the song is, and closed when nobody reads it.
 func TestAShortSongIsTakenOnce(t *testing.T) {
 	b := newCDJBench(t, t.TempDir(), t.TempDir())
 	path := filepath.Join(t.TempDir(), "song.wav")
@@ -381,7 +632,8 @@ func TestAShortSongIsTakenOnce(t *testing.T) {
 	if err := os.WriteFile(path, song, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b.c.comes(f, path, -1) // and is over
+	b.c.comes(f, path, int64(len(song))) // whoever tells it once more
+	endsWithin(t, 10*time.Second, "the look at the first bytes", func() { <-f.begun })
 	a, err := f.open()
 	if err != nil {
 		t.Fatal(err)
