@@ -47,7 +47,7 @@ def readers():
 
 
 def slip_words(wide):
-    found = re.findall(r"DVS_SL_BPM = (\w+), DVS_SL_NUDGE = (\w+), DVS_SL_PLAYS = (\w+), DVS_SL_SCRATCH = (\w+), DVS_SL_ON = (\w+), DVS_EV_FLAG = (\w+)", HOOK.read_text(encoding="utf-8"))
+    found = re.findall(r"DVS_IN_SLIP = (\w+), DVS_SL_BPM = (\w+), DVS_SL_NUDGE = (\w+), DVS_SL_PLAYS = (\w+), DVS_SL_SCRATCH = (\w+), DVS_SL_ON = (\w+), DVS_EV_FLAG = (\w+)", HOOK.read_text(encoding="utf-8"))
     return [int(x, 0) for x in found[0 if wide else 1]]
 
 
@@ -101,6 +101,28 @@ class Engine:
                 out.append((w >> 16 & 15, (w & 0xff) * 4))
         return out
 
+    def call(self, at, count, nth):
+        """Where the nth BL of the next `count` instructions goes."""
+        to = []
+        for v in range(at, at + count * 4, 4):
+            w = struct.unpack_from("<I", self.d, self.off(v))[0]
+            if self.wide and w >> 26 == 0x25:
+                to.append(v + (((w & 0x3ffffff) ^ 0x2000000) - 0x2000000) * 4)
+            elif not self.wide and w >> 24 == 0xeb:
+                to.append(v + 8 + (((w & 0xffffff) ^ 0x800000) - 0x800000) * 4)
+        return to[nth - 1]
+
+    def pointers_at(self, at, count):
+        """[(register that holds the address, offset, register it goes to)] of the pointers loaded in the next `count` instructions."""
+        out = []
+        for i in range(count):
+            w = struct.unpack_from("<I", self.d, self.off(at + i * 4))[0]
+            if self.wide and w >> 22 == 0x3e5:
+                out.append((w >> 5 & 31, (w >> 10 & 0xfff) * 8, w & 31))
+            elif not self.wide and w >> 20 == 0xe59:
+                out.append((w >> 16 & 15, w & 0xfff, w >> 12 & 15))
+        return out
+
     def pointer(self, v):
         return self.rela.get(v, 0) if self.wide else struct.unpack_from("<I", self.d, self.off(v))[0]
 
@@ -134,12 +156,16 @@ class DvsScratchSiteTest(unittest.TestCase):
                 label = e.off(e.pointer(e.pointer(slip - word) + word))
                 self.assertEqual(e.d[label:label + 19], b"16SlipModeModifier\0")
                 fn = lambda k: e.pointer(slip + k * word)  # the numbers are SLIP_* in the hook
-                s_bpm, s_nudge, s_plays, s_scratch, s_on, flag = slip_words(e.wide)
+                in_slip, s_bpm, s_nudge, s_plays, s_scratch, s_on, flag = slip_words(e.wide)
                 self.assertIn((1, ratio * 8), e.doubles_at(fn(10), 5, "load"), "its speed: the event's number")
                 self.assertTrue({s_bpm, s_nudge} <= {o for _, o in e.doubles_at(fn(13), 34, "load")}, "times the BPM and its nudge")
                 self.assertIn(s_plays, e.bytes_at(fn(11), 14, "ldrb"), "it plays")
                 self.assertEqual(e.bytes_at(fn(12), 12, "strb")[:1], [s_scratch], "a scratch goes on")
                 self.assertEqual((e.bytes_at(fn(16), 16, "ldrb")[:1], e.bytes_at(fn(16), 16, "strb")[:1]), ([flag], [s_on]), "SLIP on or off")
+                # Where the player keeps the pointer to it: at the end of an action this part calls the player's jump, which first of all tells the part of it, by its slot 15.
+                jump = e.pointers_at(e.call(fn(17), 56, 2), 32)
+                found = [a[1] for a, b, c in zip(jump, jump[1:], jump[2:]) if a[2] == b[0] and b[1] == 0 and b[2] == c[0] and c[1] == 15 * word]
+                self.assertEqual(found, [in_slip], "the player's pointer to it (DVS_IN_SLIP)")
                 vtable, speed, sample = readers()[name]
                 label = e.off(e.pointer(e.pointer(vtable - word) + word))
                 self.assertEqual(e.d[label:label + 18], b"15ElastiqueReader\0")
