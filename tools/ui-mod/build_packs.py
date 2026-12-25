@@ -73,7 +73,7 @@ WAITING = (
     ("art",),  # covers, from the service's own server
 )
 AT_ONCE = ("analyzer/deck-state", "art/gen", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
-           "load-row", "login/qr", "media/prompt/reply", "media/read-only", "mic-fx/tempo", "rekordbox/nav", "remote-load", "shadow/display",
+           "load-row", "login/qr", "media/prompt/reply", "media/read-only", "mic-fx/tempo", "rekordbox/list", "rekordbox/nav", "remote-load", "shadow/display",
            "shadow/position-feed", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
 SERVICE = "http://127.0.0.1:8080/v1/enginex/"
 OWN_ADDRESS = {path: f"http://127.0.1.{n}:8080/v1/enginex/" for n, kind in enumerate(WAITING, 1) for path in kind}
