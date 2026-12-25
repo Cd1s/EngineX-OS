@@ -12,6 +12,7 @@ Cases (AM_CASES, default "list"):
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
 import os
 import sqlite3
+import subprocess
 import sys
 import wave
 
@@ -183,7 +184,8 @@ def prepare(count=len(SONGS)):
         until(lambda: rows_().get(name, (0, False))[1], bool, 45, 0.3)
     time.sleep(2)
     have = rows_()
-    check(all(have.get(n, (0, False))[1] for n in names), "%d songs are in the library, analysed" % count, [n for n in names if not have.get(n, (0, False))[1]])
+    if check(all(have.get(n, (0, False))[1] for n in names), "%d songs are in the library, analysed" % count, [n for n in names if not have.get(n, (0, False))[1]]):
+        open(a.out + "/stick.ok", "w").close()  # the sandbox keeps this drive for the next runs
     return names, ends
 
 
@@ -498,6 +500,9 @@ def case_night(names, ends):
         if v and v["phase"] == "wait" and len(on) == 1 and on[0]["song"] != song_ and v["plan"] and on[0]["pos"] > 0.5:
             song_, done = on[0]["song"], done + 1
             rss.append(memory())
+            old = (frames() - 60 * RATE) * 4 * a.channels // 1048576  # the recording lies in the host's memory: only its last minute is kept
+            if old > 0:
+                subprocess.run(["fallocate", "-p", "-o", "0", "-l", "%dMiB" % old, PCM], check=False)
             d = DECKS[v["decks"].index(on[0])]
             to = v["plan"]["fromMs"] / 1000 - 14
             if to > on[0]["pos"] + 1:
