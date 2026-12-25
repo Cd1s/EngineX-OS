@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -42,7 +43,8 @@ const (
 	cdjWayOut      = time.Second // how long Turn Off or an update waits for a card that does not answer
 )
 
-// cdjPlays are the kinds of files that every player of the last ten years plays. Ogg and Opus are not among them.
+// cdjPlays are the kinds of files that every player of the last ten years plays. Ogg and Opus are not among them. Our downloads call AAC .mp4
+// (kindOf).
 var cdjPlays = map[string]bool{".mp3": true, ".flac": true, ".wav": true, ".m4a": true, ".aif": true, ".aiff": true}
 
 type cdjSong struct {
@@ -54,6 +56,14 @@ type cdjSong struct {
 	mod           time.Time
 	seconds       float64
 	gwIDs         []int64
+	pieces        bool // the file is no plain one, and a player gets it as deemixclient.PlainMP4
+}
+
+// cdjAAC is what an .mp4 is to a player. A player knows it as .m4a.
+type cdjAAC struct {
+	of, mod int64 // the file as it was when it was read
+	size    int64 // that a player gets, 0: it does not play it
+	pieces  bool
 }
 
 // cdjMade is what was made here for one file.
@@ -103,6 +113,7 @@ type cdjStreams struct {
 	made    map[uint32]*cdjMade // the last few, and those that could not be written
 	order   []uint32            // of made, oldest first
 	facts   map[uint32]cdjFacts
+	aac     map[string]cdjAAC
 	keeps   int      // how often something was made; what was read from the disk before that is old
 	found   int      // how often a tempo or a key was found that a list did not have
 	want    []uint32 // to be prepared, the next one last
@@ -117,7 +128,7 @@ type cdjStreams struct {
 func newCDJStreams(s *Server) *cdjStreams {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cdjStreams{s: s, ctx: ctx, ids: map[string]uint32{}, owner: map[uint32]string{}, kept: map[uint32]*cdjAnalysis{},
-		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, failed: map[uint32]time.Time{}, changed: make(chan struct{})}
+		made: map[uint32]*cdjMade{}, facts: map[uint32]cdjFacts{}, aac: map[string]cdjAAC{}, failed: map[uint32]time.Time{}, changed: make(chan struct{})}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -223,9 +234,12 @@ func (c *cdjStreams) look() {
 	for _, svc := range offlineServiceDefs {
 		var here []uint32
 		for _, tv := range snap.ByService[svc.ID] {
-			ext := strings.ToLower(filepath.Ext(tv.Path))
 			st, err := os.Stat(tv.Path)
-			if !cdjPlays[ext] || err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				continue
+			}
+			ext, size, pieces := c.kindOf(tv.Path, st)
+			if ext == "" {
 				continue
 			}
 			key := offlineTrackKey(tv.Service, tv.ID)
@@ -233,13 +247,13 @@ func (c *cdjStreams) look() {
 			if songs[id] != nil {
 				continue
 			}
-			song := &cdjSong{id: id, service: tv.Service, sid: tv.ID, title: tv.Title, artist: tv.Artist, path: tv.Path, size: st.Size(), mod: st.ModTime(), seconds: float64(tv.Duration), gwIDs: gw[key].GWIDs}
+			song := &cdjSong{id: id, service: tv.Service, sid: tv.ID, title: tv.Title, artist: tv.Artist, path: tv.Path, size: st.Size(), mod: st.ModTime(), seconds: float64(tv.Duration), gwIDs: gw[key].GWIDs, pieces: pieces}
 			songs[id], byFile[tv.Path] = song, id
 			if old := before[id]; old != nil && (old.size != song.size || !old.mod.Equal(song.mod)) {
 				other = append(other, id)
 			}
 			hex := fmt.Sprintf("%08x", id)
-			t := rekordbox.Track{ID: id, Title: tv.Title, Artist: tv.Artist, Album: tv.Album, BPM: tv.BPM, Key: cdjKey(tv.Key), Duration: float64(tv.Duration), FileSize: st.Size(),
+			t := rekordbox.Track{ID: id, Title: tv.Title, Artist: tv.Artist, Album: tv.Album, BPM: tv.BPM, Key: cdjKey(tv.Key), Duration: float64(tv.Duration), FileSize: size,
 				Path: "/Contents/" + svc.ID + "/" + hex + "/" + cdjFileName(tv.Artist, tv.Title) + ext, AnalysisPath: "/PIONEER/USBANLZ/P" + hex[:3] + "/" + hex + "/ANLZ0000.DAT", ArtworkPath: "/PIONEER/Artwork/" + hex[:3] + "/" + hex + ".jpg"}
 			if f, ok := c.factsOf(song); ok {
 				t.BPM, t.Key = cmp.Or(t.BPM, f.bpm), cmp.Or(t.Key, f.key)
@@ -314,6 +328,46 @@ func (c *cdjStreams) look() {
 			delete(c.kept, id)
 		}
 	}
+}
+
+// kindOf is what a player gets for a file: its kind, "" for one that it does not play, how long it is, and whether it is put together from
+// pieces. An .mp4 is read for that, once.
+func (c *cdjStreams) kindOf(path string, st os.FileInfo) (ext string, size int64, pieces bool) {
+	ext = strings.ToLower(filepath.Ext(path))
+	if ext != ".mp4" {
+		if !cdjPlays[ext] {
+			return "", 0, false
+		}
+		return ext, st.Size(), false
+	}
+	c.mu.Lock()
+	a, ok := c.aac[path]
+	c.mu.Unlock()
+	if !ok || a.of != st.Size() || a.mod != st.ModTime().UnixNano() {
+		a = cdjAAC{of: st.Size(), mod: st.ModTime().UnixNano()}
+		if f, err := os.Open(path); err == nil {
+			plain, err := deemixclient.NewPlainMP4(f, st.Size())
+			f.Close()
+			switch {
+			case err != nil:
+				log.Printf("stream-sync: cdj: an AAC song is not offered to the CDJs: %v", linkErrText(err))
+			case plain != nil:
+				a.size, a.pieces = plain.Size(), true
+			default:
+				a.size = st.Size()
+			}
+		}
+		c.mu.Lock()
+		if len(c.aac) > 5000 {
+			clear(c.aac)
+		}
+		c.aac[path] = a
+		c.mu.Unlock()
+	}
+	if a.size == 0 {
+		return "", 0, false
+	}
+	return ".m4a", a.size, a.pieces
 }
 
 // cdjKey is a key as the CDJs sort and colour it, whatever way a service writes it.
@@ -422,11 +476,23 @@ func (c *cdjStreams) Open(id uint32) (prolink.StreamAudio, error) {
 	if c.s.jobs != nil && c.s.jobs.p.Deemix != nil {
 		c.s.jobs.p.Deemix.MarkUsed(song.path) // what trims the downloads takes it last; it does not take a file that is open at all
 	}
-	return &cdjFile{f, st.Size(), st.ModTime()}, nil
+	file := &cdjFile{f, f, st.Size(), st.ModTime()}
+	if song.pieces {
+		plain, err := deemixclient.NewPlainMP4(f, st.Size())
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if plain != nil {
+			file.r, file.size = plain, plain.Size()
+		}
+	}
+	return file, nil
 }
 
 type cdjFile struct {
 	f    *os.File
+	r    io.ReaderAt // f, or the plain file that is made of it
 	size int64
 	mod  time.Time
 }
@@ -435,7 +501,7 @@ func (a *cdjFile) Size() int64        { return a.size }
 func (a *cdjFile) ModTime() time.Time { return a.mod }
 func (a *cdjFile) Close() error       { return a.f.Close() }
 func (a *cdjFile) ReadAt(p []byte, off int64, _ time.Duration) (int, error) {
-	return a.f.ReadAt(p, off)
+	return a.r.ReadAt(p, off)
 }
 
 // Analysis is what is known of the song now. While something is still being made it waits that long for it.
@@ -532,9 +598,13 @@ func (c *cdjStreams) analysisOf(song *cdjSong) *cdjAnalysis {
 	if m != nil && m.Seconds > 0 {
 		seconds = m.Seconds
 	}
-	made := prolink.EngineAnalysis(perf.Beats, perf.QuickCues, perf.Loops, perf.Overview, song.path, seconds)
+	file := song.path // for what a player hears before Engine's first moment
+	if song.pieces {
+		file = "" // nothing: both begin with the first packet
+	}
+	made := prolink.EngineAnalysis(perf.Beats, perf.QuickCues, perf.Loops, perf.Overview, file, seconds)
 	if m != nil && len(m.Bins) > 0 {
-		made = prolink.WithDetail(made, m.Bins, m.PerSecond, song.path)
+		made = prolink.WithDetail(made, m.Bins, m.PerSecond, file)
 	}
 	made.DurationMS = uint32(max(0, seconds) * 1000)
 	a = &cdjAnalysis{Analysis: made, sum: sum, complete: ok && m != nil && len(m.Bins) > 0, at: now, used: now}
