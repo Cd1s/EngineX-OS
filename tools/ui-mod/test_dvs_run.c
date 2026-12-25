@@ -26,14 +26,15 @@ struct deck {
     struct dvs_run r;
     double v, angle, time;           /* the record's speed as the needle hears it, where it is in its turn, s */
     double held, rested, key;        /* when it changed last; how far the speed it tells was from the true one while it held the key */
-    int may, changes;
+    double told;
+    int may, changes, steps;         /* steps: how often the stretcher was told another speed */
 };
 
 /* From a to b in `ramp` s, then on, for `seconds` in all; or, with hz, a hand that scratches it. */
 static void play(struct deck *k, double a, double b, double ramp, double seconds, double hz, double size) {
     double v[2048], keep[2048];
     const double t0 = k->time;
-    k->changes = 0;
+    k->changes = k->steps = 0;
     k->key = 0.0;
     for (long left = (long)(seconds * RATE); left > 0; left -= block_size) {
         for (uint32_t i = 0; i < block_size; i++) {
@@ -49,8 +50,10 @@ static void play(struct deck *k, double a, double b, double ramp, double seconds
         CHECK(!memcmp(v, keep, block_size * sizeof *v), "the record's movement was changed");
         CHECK(now == k->r.free && (!now || k->may), "it says %d", now);
         k->time += block_size / RATE;
+        if (now && was && k->r.told != k->told) k->steps++;
+        k->told = k->r.told;
         if (now != was) { k->changes++; *(now ? &k->held : &k->rested) = k->time; }
-        if (now && fabs(k->r.key / k->v - 1.0) > k->key) k->key = fabs(k->r.key / k->v - 1.0);
+        if (now && fabs(k->r.told / k->v - 1.0) > k->key) k->key = fabs(k->r.told / k->v - 1.0);
     }
 }
 
@@ -62,9 +65,12 @@ int main(void) {
         play(&k, 1.0, 1.0, 0, 3.0, 0, 0);
         CHECK(k.r.free && k.changes == 1 && k.held > 0.5 && k.held < 0.9 + 8.0 * block_size / RATE, "%u: the key is held from %.2f s on", block_size, k.held);
         play(&k, 1.0, 1.0, 0, 20.0, 0, 0);
-        CHECK(k.changes == 0 && k.key < 0.0025, "%u: 20 s of a steady record: %d changes, the key off by %.3f %%", block_size, k.changes, k.key * 100.0);
+        CHECK(k.changes == 0 && k.key < 0.0045 && (k.steps == 0 || block_size > 512), "%u: 20 s of a steady record: %d changes, the key off by %.3f %%, told %d times", block_size, k.changes, k.key * 100.0, k.steps);
         play(&k, 1.0, 1.08, 0.8, 3.0, 0, 0);
         CHECK(k.changes == 0 && k.key < 0.012, "%u: the slider goes to +8 %%: %d changes, the key off by %.3f %%", block_size, k.changes, k.key * 100.0);
+        play(&k, 1.08, 1.08, 0, 2.0, 0, 0);
+        play(&k, 1.08, 1.08, 0, 5.0, 0, 0);
+        CHECK(k.steps == 0 && k.key < 0.004, "%u: and stands: told %d times more, the key off by %.3f %%", block_size, k.steps, k.key * 100.0);
         play(&k, 1.08, 1.04, 0.12, 0.35, 0, 0); /* a finger on the rim of the platter */
         play(&k, 1.04, 1.08, 0.12, 2.0, 0, 0);
         CHECK(k.changes == 0 && k.r.free, "%u: a finger brakes it by 4 %%: %d changes", block_size, k.changes);

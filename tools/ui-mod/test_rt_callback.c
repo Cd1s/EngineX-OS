@@ -195,6 +195,66 @@ static unsigned rt_keys_held, rt_keys_told;
 static void rt_ts_start(void *ts, const void *event) { (void)event; ((unsigned char *)ts)[DVS_TS_HELD] = 1; }
 static void rt_ts_stop(void *ts, const void *event) { (void)event; ((unsigned char *)ts)[DVS_TS_HELD] = 0; rt_keys_held++; }
 static void rt_ts_nudge(void *ts, const void *event) { (void)ts; rt_keys_told += ((const double *)event)[DVS_EV_RATIO] > 0.9; }
+/* And the reader of its sound (dvs_read.h): two blocks for eight channels, a place that is counted anew at every new speed, as in Engine. */
+static struct rt_dvs_reader { _Alignas(16) char is[512], sound[2][256]; double at; } rt_dvs_readers[2];
+static float rt_dvs_sound[1024];
+static const void *rt_dvs_chain[2][2][8];
+static unsigned rt_dvs_read, rt_dvs_not;
+#define RT_DVS(r, off, type) (*(type *)(void *)((char *)(r) + (off)))
+static double rt_whole(double x) { return (double)(int64_t)x; }
+static void rt_dvs_one(double at, void *reader, int channels, float *out) {
+    char *now = RT_DVS(reader, READER_NOW, char *), *other = RT_DVS(reader, READER_OTHER, char *);
+    const double last = RT_DVS(reader, READER_LAST, double) = at * RT_DVS(reader, READER_STRETCH, double), end = rt_whole(RT_DVS(now, SOUND_LABEL, double)) + 1024;
+    if (last + 1 >= end) {
+        RT_DVS(reader, READER_NOW, char *) = other;
+        RT_DVS(reader, READER_OTHER, char *) = now;
+    } else if (last + 100 >= end) RT_DVS(other, SOUND_LABEL, double) = end; /* it is there a little before it is needed */
+    for (int c = 0; c < channels; c++) out[c] = 9.0f;
+}
+static int rt_dvs_tempo(double speed, void *reader) {
+    if (reader != (void *)&rt_dvs_readers[0] && reader != (void *)&rt_dvs_readers[1]) return 0;
+    const double last = RT_DVS(reader, READER_LAST, double), to = last / speed / RT_DVS(reader, READER_STRETCH, double);
+    RT_DVS(reader, READER_STRETCH, double) = RT_DVS(reader, READER_STRETCH + 8, double) = 1 / speed;
+    RT_DVS(reader, READER_LAST, double) = to;
+    for (unsigned b = 0; b < 2; b++) {
+        char *sound = RT_DVS(reader, b ? READER_OTHER : READER_NOW, char *);
+        RT_DVS(sound, SOUND_LABEL, double) = rt_whole(RT_DVS(sound, SOUND_LABEL, double) + to - last) + to - rt_whole(to);
+    }
+    return 1;
+}
+static void rt_dvs_init(void) {
+    keylock_read = rt_dvs_one;
+    dvs_reader_class = (uintptr_t)rt_dvs_chain;
+    for (unsigned i = 0; i < 1024; i++) rt_dvs_sound[i] = 0.25f;
+    for (unsigned d = 0; d < 2; d++) {
+        struct rt_dvs_reader *r = &rt_dvs_readers[d];
+        RT_DVS(r, 0, uintptr_t) = dvs_reader_class;
+        RT_DVS(r, READER_NOW, char *) = r->sound[0];
+        RT_DVS(r, READER_OTHER, char *) = r->sound[1];
+        RT_DVS(r, READER_STRETCH, double) = 1;
+        RT_DVS(r, READER_LAST, double) = r->at = 1e5;
+        for (unsigned b = 0; b < 2; b++) {
+            RT_DVS(r->sound[b], SOUND_LABEL, double) = 1e5 - 1024.0 * b;
+            RT_DVS(r->sound[b], SOUND_COUNT, int) = 1024;
+            for (unsigned c = 0; c < 8; c++) RT_DVS(r->sound[b], SOUND_DATA + 3 * sizeof(void *) * c, const float *) = rt_dvs_sound;
+        }
+        rt_dvs_chain[d][0][4] = rt_dvs_chain[d][1];
+        rt_dvs_chain[d][1][1] = r;
+        RT_DVS(rt_player[d] + DVS_IN_TS, DVS_TS_STRETCHER, const void *) = rt_dvs_chain[d][0];
+    }
+}
+static void rt_dvs_deck(unsigned d, int frames) { /* its Stems, and a record that swings: Engine is told another speed for every block */
+    struct rt_dvs_reader *r = &rt_dvs_readers[d];
+    const double speed = 1.0 + 0.0004 * (rt_dvs_read / 256 % 16);
+    float out[8];
+    for (int i = 0; i < frames; i++, rt_dvs_read++) {
+        r->at += speed;
+        hook_keylock_tempo(speed, r);
+        hook_keylock_read(r->at, r, 8, out);
+        if (out[0] == 9.0f) rt_dvs_not++;
+        else if (!(fabsf(out[0] - 0.25f) < 1e-3f && fabsf(out[7] - 0.25f) < 1e-3f)) rt_dvs_not += 1000000;
+    }
+}
 static void rt_control_event(void *deck, const void *event) { (void)deck; (void)event; }
 static void rt_scratch_decks(int frames) {
     for (uint32_t d = 0u; d < 4u; d++) {
@@ -213,6 +273,7 @@ static void rt_scratch_decks(int frames) {
         dvs_ts_start = rt_ts_start; dvs_ts_nudge = rt_ts_nudge; dvs_ts_stop = rt_ts_stop;
         dvs_ring.carrier[d] = 1000;
         hook_scratch_fill(rt_control[d], (uint32_t)frames);
+        if (dvs_keys >> d & 1u) rt_dvs_deck(d, frames);
     }
 }
 
@@ -547,6 +608,7 @@ static int rt_kl_curve(float step, void *core, float *const *in, int n, float *c
 /* Engine names the speed before every sample (hook_keylock_tempo); its own function drops a change below a hundred-thousandth. */
 static unsigned rt_kl_named, rt_kl_missed, rt_kl_looked, rt_kl_stood[4]; /* samples since the step, with Clean */
 static void rt_kl_tempo(double speed, void *reader) {
+    if (rt_dvs_tempo(speed, reader)) return;
     struct rt_reader *r = reader;
     const double exact = 1 / speed, beside = RT_READER(r, READER_STRETCH + 8, double) * speed - 1;
     if (beside > 1e-5 || beside < -1e-5) RT_READER(r, READER_STRETCH, double) = RT_READER(r, READER_STRETCH + 8, double) = exact, rt_kl_named++;
@@ -751,6 +813,7 @@ static void *rt_contended_controls(void *unused) {
 
 int main(int argc, char **argv) {
     rt_keylock_init();
+    rt_dvs_init();
     rt_song_init();
     trip = argc > 1 && !strcmp(argv[1], "selftest");
     for (int i = 0; i < WAVE; i++) wave[i] = sinf((float)i * 6.2831853f / WAVE);
@@ -1099,6 +1162,7 @@ int main(int argc, char **argv) {
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
     if (!trip) assert(rt_keys_held >= 2u * SIZES && rt_keys_held <= 2u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
+    if (!trip) assert(rt_dvs_read > 100000 && rt_dvs_not < rt_dvs_read / 50); /* the clean reading is what they get */
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
     return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;

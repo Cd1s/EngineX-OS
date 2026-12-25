@@ -76,6 +76,7 @@
 #include "phono_output.h"
 #include "dvs_rt.h"
 #include "dvs_run.h"
+#include "dvs_read.h"
 #include "mixer_inputs.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
@@ -986,12 +987,12 @@ enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE
        DVS_SC_ANGLE = 0x40b8, DVS_SC_ANGLE_BEFORE = 0x40c0, DVS_SC_MODE = 0x40dc };
 /* From the control's owner to the deck's player, and the words of the time stretcher in it (its TimeStretchingModifier). */
 enum { DVS_OW_DECK = 0xa0, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
-       DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
+       DVS_TS_STRETCHER = 72, DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
 #else
 enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
        DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
 enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
-       DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
+       DVS_TS_STRETCHER = 40, DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
 #endif
 
 /* Key Lock on a deck that a record drives (dvs_run.h). The deck stays held, state 6, and its position goes on being the record's, sample by sample; for each of
@@ -1002,6 +1003,10 @@ enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS 
 static void (*dvs_ts_start)(void *ts, const void *event), (*dvs_ts_stop)(void *ts, const void *event), (*dvs_ts_nudge)(void *ts, const void *event); /* all or none */
 static struct dvs_run dvs_runs[4];
 static uint32_t dvs_keys;                /* bit per deck that keeps the key; Engine works on its decks in several threads */
+/* The reader that takes such a deck's sound out of its stretcher, for hook_keylock_read. It is looked up again for every block and only compared, never followed. */
+static uintptr_t dvs_reader_class;       /* its vtable; 0: hook_keylock_read is not there */
+static const void *dvs_readers[4];
+static struct dvs_read dvs_reads[4];     /* the thread that works on the deck */
 
 static unsigned char *dvs_player(const unsigned char *owner) {
     unsigned char *p = *(unsigned char *const *)(owner + DVS_OW_DECK);
@@ -1016,8 +1021,28 @@ static void dvs_key_speed(unsigned char *ts, double speed) {
     dvs_ts_nudge(ts, event);
 }
 
-static void dvs_key_hold(uint32_t bit, unsigned char *ts, double speed) {
-    if ((__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_keys, bit, __ATOMIC_RELAXED);
+static const void *dvs_reader(const unsigned char *ts) {
+    const char *p = dvs_reader_class ? *(const char *const *)(const void *)(ts + DVS_TS_STRETCHER) : NULL;
+    if (p) p = *(const char *const *)(const void *)(p + 4u * sizeof(void *));
+    if (p) p = *(const char *const *)(const void *)(p + sizeof(void *));
+    return p && *(const uintptr_t *)(const void *)p == dvs_reader_class ? p : NULL;
+}
+
+static struct dvs_read *dvs_read_of(const void *reader) {
+    const uint32_t keys = __atomic_load_n(&dvs_keys, __ATOMIC_RELAXED);
+    for (uint32_t d = 0u; keys >> d; d++)
+        if (keys >> d & 1u && __atomic_load_n(&dvs_readers[d], __ATOMIC_RELAXED) == reader) return &dvs_reads[d];
+    return NULL;
+}
+
+static void dvs_key_hold(uint32_t d, unsigned char *ts, double speed) {
+    const uint32_t bit = UINT32_C(1) << d;
+    const void *reader = dvs_reader(ts);
+    if ((__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) == 0u || dvs_readers[d] != reader) {
+        dvs_reads[d].shift = 0.0;
+        __atomic_store_n(&dvs_readers[d], reader, __ATOMIC_RELAXED);
+        __atomic_fetch_or(&dvs_keys, bit, __ATOMIC_RELAXED);
+    }
     ts[DVS_TS_PLAYS] = 1;
     dvs_key_speed(ts, speed);
     if (ts[DVS_TS_HELD]) dvs_ts_stop(ts, NULL);
@@ -1059,7 +1084,7 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     double *speeds = (double *)(void *)(o + DVS_SC_SPEED);
     double moved = dvs_motion_take(q, speeds, frames, DVS_DEGREES_PER_SECOND / (float)carrier, (unsigned)rate, __atomic_load_n(&dvs_ring.sample_rate, __ATOMIC_RELAXED));
     if (in) {
-        if (dvs_run_block(&dvs_runs[d], speeds, frames, (double)rate, in[DVS_IN_TS + DVS_TS_LOCK])) dvs_key_hold(bit, in + DVS_IN_TS, dvs_runs[d].key);
+        if (dvs_run_block(&dvs_runs[d], speeds, frames, (double)rate, in[DVS_IN_TS + DVS_TS_LOCK])) dvs_key_hold(d, in + DVS_IN_TS, dvs_runs[d].told);
         else dvs_key_rest(bit, in, 1);
     }
     /* Engine works out the platter's rpm from these two before the next block; only ticks move the first one. */
@@ -4681,8 +4706,8 @@ struct engine_build {
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
     uint32_t keylock_vtable, keylock_core_vtable[KEYLOCK_KINDS], keylock_curve_fn[KEYLOCK_KINDS];
-    // Its reader, ElastiqueReader: the vtable, and what stands in slot 9, a start (keylock_grid.h).
-    uint32_t keylock_reader_vtable, keylock_begin_fn, keylock_tempo_fn;
+    // Its reader, ElastiqueReader: the vtable, and what stands in slot 9, a start (keylock_grid.h), in 3, another speed, and in 5, one sample (dvs_read.h).
+    uint32_t keylock_reader_vtable, keylock_begin_fn, keylock_tempo_fn, keylock_read_fn;
     // air::FFmpegResampler, which stands in front of it when the song has another sample rate than the unit: the vtable, and what stands in slot 11, begin anew.
     uint32_t keylock_resampler_vtable, keylock_anew_fn;
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
@@ -9461,7 +9486,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
      .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
-     .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
+     .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_read_fn = 0x18ca140, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
      .wf_start_slot = 0x2eed158, .wf_start_fn = 0x100c000,
      .wf_start_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xff, 0xc3, 0x04, 0xd1},
      .wf_pop_slot = 0x2dfc8b0, .wf_pop_fn = 0xbc52c0,
@@ -9683,7 +9708,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
      .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
-     .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
+     .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_read_fn = 0x184fc3c, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2c75fc4, .wf_pop_fn = 0xae9d2c,
@@ -9759,7 +9784,7 @@ static const struct engine_build engine_builds[] = {
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
      .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
-     .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
+     .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_read_fn = 0x189b754, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
      .wf_start_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0x60, 0xcd, 0xe1},
      .wf_pop_slot = 0x2cf7570, .wf_pop_fn = 0xae1390,
@@ -10241,14 +10266,14 @@ static void install_sync_phase(uintptr_t base, size_t page) {
  * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
  * hook_song_frame, a second or two after the first deck with key lock was started. */
 enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
-enum { KEYLOCK_TEMPO = 3, KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // slots of the reader, and one of its resampler
+enum { KEYLOCK_TEMPO = 3, KEYLOCK_READ = 5, KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // slots of the reader, and one of its resampler
 #if defined(__aarch64__)
-enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
-       SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228,
+enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_OTHER = 80, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
+       SOUND_DATA = 8, SOUND_LABEL = 216, SOUND_COUNT = 224, SOUND_SKIP = 228,
        SWR_CONTEXT = 40, SWR_LATE = 280 };
 #else
-enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_POSITION = 224, READER_RESAMPLER = 232,
-       SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124,
+enum { READER_STRETCHER = 12, READER_ROOM = 16, READER_LAST = 32, READER_NOW = 52, READER_OTHER = 56, READER_STRETCH = 64, READER_SOURCE = 96, READER_START = 104, READER_RATE = 200, READER_BEFORE = 220, READER_POSITION = 224, READER_RESAMPLER = 232,
+       SOUND_DATA = 4, SOUND_LABEL = 112, SOUND_COUNT = 120, SOUND_SKIP = 124,
        SWR_CONTEXT = 20, SWR_LATE = 144 };
 #endif
 static struct sc_curve keylocks[SC_CURVE_STRETCHERS];
@@ -10259,6 +10284,7 @@ static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync)
 static int64_t (*keylock_place)(void *self);
 static int (*keylock_give)(void *self, float *const *in, int n), (*keylock_first)(void *self);
 static void (*keylock_begin)(void *reader), (*keylock_tempo)(double speed, void *reader), (*keylock_anew)(void *resampler);
+static void (*keylock_read)(double at, void *reader, int channels, float *out);
 static int (*swr_give)(void *context, void *const *out, int most, const void *const *in, int frames); // libswresample's, which Engine has loaded
 static int64_t (*swr_late)(void *context, int64_t base);
 
@@ -10475,13 +10501,44 @@ static void hook_keylock_begin(void *reader) {
     else if (on) *from = begun; // the stretcher counts its place from there
 }
 
+static double keylock_whole(double x) { return (double)(int32_t)x; }
+
+/* At another speed the reader counts its places anew and goes on at a whole sample: a deck that a record drives makes that good. */
+static void keylock_tell(double speed, void *reader) {
+    struct dvs_read *r = dvs_read_of(reader);
+    const char *sound = r ? SONG_FIELD(reader, READER_NOW, const char *) : NULL;
+    const double from = sound ? SONG_FIELD(reader, READER_LAST, double) - keylock_whole(SONG_FIELD(sound, SOUND_LABEL, double)) : 0;
+    keylock_tempo(speed, reader);
+    if (!sound || SONG_FIELD(reader, READER_NOW, const char *) != sound) return;
+    const double to = SONG_FIELD(reader, READER_LAST, double) - keylock_whole(SONG_FIELD(sound, SOUND_LABEL, double));
+    if (to != from) dvs_read_told(r, from, to);
+}
+
+static struct dvs_sound keylock_sound(const void *reader, unsigned which) {
+    const char *b = SONG_FIELD(reader, which, const char *);
+    const int skip = b ? SONG_FIELD(b, SOUND_SKIP, int) : 0;
+    return (struct dvs_sound){(const float *const *)(const void *)(b + SOUND_DATA), b ? keylock_whole(SONG_FIELD(b, SOUND_LABEL, double)) - skip : 0, b ? SONG_FIELD(b, SOUND_COUNT, int) : 0};
+}
+
+/* One sample out of the stretcher's sound. Engine's own function keeps the reader going, and its answer stays for every deck that no record drives. */
+static void hook_keylock_read(double at, void *reader, int channels, float *out) {
+    keylock_read(at, reader, channels, out);
+    struct dvs_read *r = dvs_read_of(reader);
+    if (!r || channels <= 0) return;
+    const struct song_tables *t = __atomic_load_n(&song_on, __ATOMIC_RELAXED) ? __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) : NULL;
+    const unsigned guard = __atomic_load_n(&song_step, __ATOMIC_RELAXED);
+    if (!t || guard >= SONG_GUARD_LAST) return;
+    const struct dvs_sound now = keylock_sound(reader, READER_NOW), other = keylock_sound(reader, READER_OTHER);
+    dvs_read_sound(r, guard ? t->less : channels > 2 ? t->parts : t->song, &now, &other, SONG_FIELD(reader, READER_LAST, double), (uint32_t)channels, out);
+}
+
 /* Engine names a deck's speed before every sample, but its reader does not listen to a change of less than a hundred-thousandth. The last step of SYNC is about
  * as small as that since it goes on to the same sample (install_sync_near), and one step of a tempo fader is, too. The stretch then stays what it was the step before,
  * and a sample is left out or played twice every few seconds, for as long as the deck plays. So when the speed has stood for a tenth of a second, it is named
  * once more, so that the reader listens. Called for every sample: no more than a product as long as the two agree. */
 static void hook_keylock_tempo(double speed, void *reader) {
     enum { LOOK = 128, STANDS = 40 };
-    keylock_tempo(speed, reader);
+    keylock_tell(speed, reader);
     double *const asked = (double *)((char *)reader + READER_STRETCH + sizeof(double));
     const double off = *asked * speed - 1;
     if (!(off > 1e-8 || off < -1e-8) || !(off < 2e-5 && off > -2e-5)) return; // 1e-8: a sample in 38 minutes; hook_keylock_begin's own is below it
@@ -10497,7 +10554,7 @@ static void hook_keylock_tempo(double speed, void *reader) {
     if (++k->stands < STANDS) return;
     k->stands = 0;
     *asked *= 1 + 4e-5;
-    keylock_tempo(speed, reader);
+    keylock_tell(speed, reader);
 }
 
 // It is deleted: the next one at this address begins with a start of its own.
@@ -10550,6 +10607,11 @@ static void install_keylock(uintptr_t base, size_t page) {
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_FIRST, (uintptr_t)hook_keylock_first, page);
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_BEGIN, (uintptr_t)hook_keylock_begin, page);
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_TEMPO, (uintptr_t)hook_keylock_tempo, page);
+    if (hf_on(HF_DVS) && build->keylock_read_fn && (reader[KEYLOCK_READ] & ~(uintptr_t)1) == base + build->keylock_read_fn) {
+        keylock_read = (void (*)(double, void *, int, float *))reader[KEYLOCK_READ];
+        patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_READ, (uintptr_t)hook_keylock_read, page);
+        dvs_reader_class = (uintptr_t)reader;
+    }
     for (unsigned i = 0; i < KEYLOCK_KINDS; i++) patch_pointer(HF_SONG_SOUND, cores[i] + KEYLOCK_CURVE, (uintptr_t)ours[i], page);
     uintptr_t *resampler = (uintptr_t *)(base + build->keylock_resampler_vtable);
     swr_give = (int (*)(void *, void *const *, int, const void *const *, int))dlsym(RTLD_DEFAULT, "swr_convert");

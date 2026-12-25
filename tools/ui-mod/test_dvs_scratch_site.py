@@ -9,7 +9,7 @@ the directory are skipped; without any the test is skipped.
 
 Key Lock on a deck that a record drives (#333) calls three handlers of the player's TimeStretchingModifier itself: "a scratch has started" sets its byte "held",
 "a scratch is over" clears it and asks for "plays", and "nudged" multiplies the event's number by the tempo and the trim. That is read here from their first
-instructions, with the offsets the hook uses.
+instructions, with the offsets the hook uses. And the sound of that deck is read by a function in the vtable of ElastiqueReader (dvs_read.h).
 """
 import os
 import re
@@ -35,6 +35,14 @@ def words(wide):
     """The hook's own offsets of the stretcher's words, for 64 and for 32 bit."""
     found = re.findall(r"DVS_TS_TEMPO = (\w+), DVS_TS_TRIM = (\w+), DVS_TS_LOCK = (\w+), DVS_TS_HELD = (\w+), DVS_TS_PLAYS = (\w+), DVS_EV_RATIO = (\d+)", HOOK.read_text(encoding="utf-8"))
     return [int(x, 0) for x in found[0 if wide else 1]]
+
+
+def readers():
+    """{engine: (vtable of the reader, its function for another speed, its function for one sample)}"""
+    text, out = HOOK.read_text(encoding="utf-8"), {}
+    for m in re.finditer(r"\.keylock_reader_vtable = (0x[0-9a-f]+), \.keylock_begin_fn = 0x[0-9a-f]+, \.keylock_tempo_fn = (0x[0-9a-f]+), \.keylock_read_fn = (0x[0-9a-f]+),", text):
+        out[re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]] = tuple(int(x, 16) for x in m.groups())
+    return out
 
 
 class Engine:
@@ -92,6 +100,7 @@ class Engine:
 class DvsScratchSiteTest(unittest.TestCase):
     def test_every_engine_has_its_row(self):
         self.assertEqual(set(rows()), set(ENGINES))
+        self.assertEqual(set(readers()), set(ENGINES))
 
     def test_slot_is_the_scratch_controls(self):
         base = os.environ.get("ENGINEX_ENGINES", "")
@@ -114,6 +123,10 @@ class DvsScratchSiteTest(unittest.TestCase):
                 self.assertIn(lock, e.bytes_at(stop, 26, "ldrb"), "and for Key Lock")
                 self.assertIn((1, ratio * 8), e.doubles_at(nudge, 12, "load"), "nudged: the event's number")
                 self.assertTrue({(0, tempo), (0, trim)} <= set(e.doubles_at(nudge, 12, "load")), "times tempo and trim")
+                vtable, speed, sample = readers()[name]
+                label = e.off(e.pointer(e.pointer(vtable - word) + word))
+                self.assertEqual(e.d[label:label + 18], b"15ElastiqueReader\0")
+                self.assertEqual((e.pointer(vtable + 3 * word), e.pointer(vtable + 5 * word)), (speed, sample), "the reader's own functions")
 
 
 if __name__ == "__main__":

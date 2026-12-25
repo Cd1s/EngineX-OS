@@ -26,18 +26,21 @@
 #define DVS_RUN_FASTEST 1.8
 #define DVS_RUN_HAND 0.07
 #define DVS_RUN_BIT 64u              /* samples: 1.5 ms */
+#define DVS_RUN_NEAR 0.003           /* the stretcher is told a new speed when the record is this far from the last one, 5 cents, */
+#define DVS_RUN_CALM 1.0             /* and goes along until it has been near its mean for so long, s */
 
 struct dvs_run {
     int free;                        /* the record runs, and its deck keeps the key */
     double fast, slow;               /* the record's speed over 20 ms and over 0.25 s; 1 = as it was cut */
     double even;                     /* s for which the two agree */
-    double key;                      /* and over 60 ms: what the stretcher corrects the key by. Shorter means are heard as a tremble, longer ones when the slider moves */
+    double key;                      /* and over 60 ms */
+    double told, calm;               /* the speed by which the stretcher corrects the key, and for how long it has been right, s */
 };
 
 /* The deck is not on the record any more. */
 static inline void dvs_run_reset(struct dvs_run *r) {
     r->free = 0;
-    r->fast = r->slow = r->even = r->key = 0.0;
+    r->fast = r->slow = r->even = r->key = r->told = r->calm = 0.0;
 }
 
 /* A block of n samples in which the record moved by v[], in platter degrees. may: Key Lock is on. Returns whether the deck keeps the key in this block. */
@@ -68,7 +71,17 @@ static inline int dvs_run_block(struct dvs_run *r, const double *v, uint32_t n, 
         }
     } else {
         if (apart > 0.05 || apart < -0.05) r->slow = r->fast; /* a hand: begin anew */
-        if (may && r->even >= DVS_RUN_AFTER) r->free = 1;
+        if (may && r->even >= DVS_RUN_AFTER) {
+            r->free = 1;
+            r->told = r->slow;
+            r->calm = DVS_RUN_CALM;
+        }
+    }
+    if (r->free) {                   /* the stretcher sounds best with a speed that stands, and no record's does: it swings with every turn */
+        const double from = r->calm < DVS_RUN_CALM ? r->slow : r->told, beside = r->key - from;
+        r->calm = beside < DVS_RUN_NEAR && beside > -DVS_RUN_NEAR ? r->calm + dt : 0.0;
+        if (r->calm < DVS_RUN_CALM) r->told = r->key;
+        else if (r->calm - dt < DVS_RUN_CALM) r->told = r->slow;
     }
     return r->free;
 }
