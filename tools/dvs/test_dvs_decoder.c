@@ -22,7 +22,7 @@
  *       - Additive white noise (-20 dB SNR) + 4 ms dropout resilience
  *       - Swapped stereo L/R channels (both forward and reverse)
  *       - DVS_MODE_AUTO zero-LUT-RAM auto-detection
- *       - Both 44100 Hz (JC11 PRIME 4) and 48000 Hz (JP21 SC LIVE 4) sample rates
+ *       - Both 44100 Hz (JC11 PRIME 4) and 48000 Hz sample rates
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -670,6 +670,36 @@ static void print_row(const metrics_t *m)
            m->auto_ok ? "OK" : "FAIL");
 }
 
+/* A record so loud that the input is full, and half as loud again: a preamp that is turned up, or a line signal on a microphone input. Up to
+ * that it is read like any other; the numbers inside must not run over. */
+static void run_loud(const char *profile, bool is_mk2, double level)
+{
+    audio_buf_t s = {0};
+    if (!(is_mk2 ? synth_mk2_timecode(profile, 44100, 24.0, &s) : synth_lfsr_timecode(profile, 44100, 24.0, &s))) {
+        CHECK(0, "loud %s: synth", profile);
+        return;
+    }
+    int peak = 1;
+    for (size_t i = 0; i < s.nframes * 2; i++) if (abs(s.pcm[i]) > peak) peak = abs(s.pcm[i]);
+    struct dvs_decoder *dec = dvs_decoder_create(44100, DVS_MODE_AUTO, NULL, false, NULL);
+    dvs_state_t st;
+    memset(&st, 0, sizeof st);
+    const size_t from = 20u * 44100u;
+    size_t at = from;
+    for (; dec && at < from + 2u * 44100u; at += 256u) {
+        int16_t b[512];
+        for (int i = 0; i < 512; i++) {
+            const double v = s.pcm[at * 2 + (size_t)i] * level * 32767.0 / peak;
+            b[i] = (int16_t)(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+        }
+        dvs_decoder_process(dec, b, 256, &st);
+    }
+    CHECK(st.locked && !strcmp(st.profile, profile) && fabs(st.position_ms - at / 44.1) < 40.0 && fabs(st.pitch - 1.0) < 0.01,
+          "%s at %.2f of full scale: locked=%d '%s' at %.0f ms, should be %.0f, speed %.3f", profile, level, st.locked, st.profile, st.position_ms, at / 44.1, st.pitch);
+    dvs_decoder_destroy(dec);
+    audio_free(&s);
+}
+
 int main(void)
 {
     const char *cache_dir = getenv("DVS_FIXTURE_CACHE");
@@ -689,7 +719,7 @@ int main(void)
     if (load_wav_16bit_stereo(path, &vendor, 44100 * 50)) {
         run_matrix_for_source("vendor:pioneer_cd", "pioneer_cd", DVS_MODE_PIONEER, false, &vendor, 44100, &m);
         print_row(&m);
-        /* Also verify 48 kHz capture (JP21 SC LIVE 4 native rate)! */
+        /* Also verify 48 kHz capture. */
         run_matrix_for_source("vendor:pioneer_48k", "pioneer_cd", DVS_MODE_AUTO, false, &vendor, 48000, &m);
         print_row(&m);
         audio_free(&vendor);
@@ -741,6 +771,12 @@ int main(void)
             print_row(&m);
             audio_free(&s);
         }
+    }
+
+    static const char *const loud[] = {"serato_2a", "serato_cd", "traktor_a", "pioneer_a", "traktor_mk2_a"};
+    for (size_t i = 0; i < sizeof loud / sizeof *loud; i++) {
+        run_loud(loud[i], i == 4u, 1.0);
+        run_loud(loud[i], i == 4u, 1.5);
     }
 
     /* Mode string round-trip & OFF zero-state checks. */

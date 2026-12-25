@@ -644,17 +644,20 @@ static void detect_zero_crossing(struct timecoder_channel *ch,
     ch->crossing_ticker++;
 
     ch->swapped = false;
-    if (v > ch->zero + threshold && !ch->positive) {
+    /* A signal near full scale lies farther from zero than an int holds. */
+    const long long off = (long long)v - ch->zero;
+
+    if (off > threshold && !ch->positive) {
         ch->swapped = true;
         ch->positive = true;
         ch->crossing_ticker = 0;
-    } else if (v < ch->zero - threshold && ch->positive) {
+    } else if (off < -(long long)threshold && ch->positive) {
         ch->swapped = true;
         ch->positive = false;
         ch->crossing_ticker = 0;
     }
 
-    ch->zero += alpha * (v - ch->zero);
+    ch->zero += alpha * off;
 }
 
 /*
@@ -982,8 +985,9 @@ void timecoder_submit(struct timecoder *tc, signed short *pcm, size_t npcm)
              * two is necessary.
              */
 
-            update_monitor(tc, tc->primary.deriv * 2,
-                    tc->secondary.deriv * 2);
+            if (tc->mon)
+                update_monitor(tc, tc->primary.deriv * 2,
+                        tc->secondary.deriv * 2);
         } else {
             process_sample(tc, primary, secondary);
             update_monitor(tc, left, right);
