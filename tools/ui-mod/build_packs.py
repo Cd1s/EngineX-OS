@@ -19950,7 +19950,7 @@ def edits(dev: bool):
             (
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "    }\n",
-                "        root.scListSorts()\n"
+                "        if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
                 "        collectionController.sortColumn(sortRow.sortRole, sortRow.sortOrder, false)\n"
                 "        scSaveStreamSort()\n"
                 "    }\n",
@@ -19967,7 +19967,7 @@ def edits(dev: bool):
             (
                 "                        collectionController.sortColumn(cell.role, sortOrder, false)\n"
                 "                        onScreen = false\n",
-                "                        if (cell.role !== sortRole && !hybridMode) root.scListSorts()\n"
+                "                        if (!cell.active && !hybridMode && typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
                 "                        if (sortRow && sortRow.isStreamingProviderWithSort) {\n"
                 "                            sortRow.sortRole = cell.role\n"
                 "                        }\n"
@@ -20069,7 +20069,7 @@ def edits(dev: bool):
         '                        if (cc && cc.isCurrentCollectionStreaming && typeof root !== "undefined" && root && typeof root.scQueueSortSave === "function")\n'
         '                            root.scQueueSortSave(modelData.field, "", true)\n'
         "                        if (sortMenuDialog.sortViewModel) {\n"
-        "                            if (modelData.field !== sortMenuDialog.sortViewModel.currentField) root.scListSorts()\n"
+        "                            if (modelData.field !== sortMenuDialog.sortViewModel.currentField && typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
         "                            sortMenuDialog.sortViewModel.selectField(modelData.field)\n"
         "                        }\n"
         "                        onScreen = false\n"
@@ -20087,14 +20087,14 @@ def edits(dev: bool):
         "                var willBeAsc = !sortViewModel.isAscending\n"
         '                root.scQueueSortSave("", willBeAsc ? "asc" : "desc", true)\n'
         "            }\n"
-        "            root.scListSorts()\n"
+        "            if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
         "            sortViewModel.toggleOrder()\n"
         "        }\n"
         "    }\n",
     )]
     out["Skins/UIKit/Compounds/Library/SearchScreen.qml"] = [(
         "                            searchScreen.sortViewModel.toggleOrder()\n",
-        "                            root.scListSorts()\n"
+        "                            if (typeof root !== \"undefined\" && root && root.scListSorts) root.scListSorts()\n"
         "                            searchScreen.sortViewModel.toggleOrder()\n",
     )]
     # #579: sorted while its first rows are in sight, a list shows its new first rows, and the first one is selected: the knob goes on from what the DJ sees.

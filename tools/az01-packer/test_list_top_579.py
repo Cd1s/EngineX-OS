@@ -137,7 +137,7 @@ root.scListLoads = true; sort(); key(true); key(true); key(true); tick(); settle
             self.assertLess(text.index(first), text.index(then))
         before(function(self.text(VIEWS + "SortMenu/SortMenu.qml"), "toggleDirection"), "root.scListSorts()", "collectionController.sortColumn(")
         clicked = binding(self.text(VIEWS + "SortMenu/SortMenuDialog.qml"), "onClicked")
-        before(clicked, "if (cell.role !== sortRole && !hybridMode) root.scListSorts()", "collectionController.sortColumn(")
+        before(clicked, "if (!cell.active && !hybridMode && typeof root", "collectionController.sortColumn(")
         before(self.text("Skins/UIKit/Elements/StatusBar/SortOrderButton.qml"), "root.scListSorts()", "sortViewModel.toggleOrder()")
         before(self.text("Skins/UIKit/Compounds/Library/SearchScreen.qml"), "root.scListSorts()", "searchScreen.sortViewModel.toggleOrder()")
         before(self.text("Skins/UIKit/Elements/StatusBar/SortMenuDialog.qml"), "root.scListSorts()", "sortMenuDialog.sortViewModel.selectField(modelData.field)")
