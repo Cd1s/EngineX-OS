@@ -38,7 +38,7 @@ ONE_UNIT = {"automix-go": ("JP11", "amdb")}
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-24")
+        self.assertEqual(registry["updatedAt"], "2026-12-25")
         self.assertEqual(len(registry["mods"]), 19)
         for mod in registry["mods"]:
             blob = (BASE / "packages" / Path(mod["downloadUrl"]).name).read_bytes()
