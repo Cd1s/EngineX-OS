@@ -319,6 +319,13 @@
     }
   }
 
+  // The headphones (#534): as parseHeadphoneSound in pkg/mods/sound.go.
+  function validateSound(m, errors) {
+    const other = otherLetters(m, ["headphoneSound"]);
+    if (other) errors.push("headphoneSound: " + other);
+    else if (m.headphoneSound !== undefined && typeof m.headphoneSound !== "boolean") errors.push("headphoneSound must be true or false");
+  }
+
   // What pkg/mods.Manifest reads, and as what. The deck takes these keys in any letters.
   const MANIFEST_KEYS = { id: "string", name: "string", version: "string", author: "string", description: "string", category: "string", homepage: "string",
     official: "boolean", script: "string", qmlFiles: "object", assets: "object", minEngineVersion: "", maxEngineVersion: "", supportedBoards: "" };
@@ -451,6 +458,7 @@
       if (bytes(assets) > MAX_MOD_ASSET_BYTES) errors.push("assets exceed 16 MiB in all");
       validateAssets(assets, (src) => byName.get(root + cleanMember(src)), errors);
       validateTiles(m, qml, (src) => (safeRel(src) ? byName.get(root + cleanMember(src)) : null), errors);
+      validateSound(m, errors);
       if (m.script) {
         if (!safeRel(m.script)) errors.push(`unsafe script path "${m.script}"`);
         else if (!byName.has(root + cleanMember(m.script))) errors.push(`script missing from package: ${m.script}`);

@@ -64,6 +64,7 @@ var hookFeatures = []hookFeature{
 	{Name: "dvs", Group: "audio", About: "#333: DVS timecode vinyl/CD deck control through an all-in-one audio input (Auto, Serato, Traktor, Pioneer) with zero-leakage input muting"},
 	{Name: "input-wait", Group: "audio", About: "PRIME 4 / 4+ / 2 / GO / GO+: the start does not stand still for the five seconds the sound input takes (recorder, DVS); the input still comes on after them"},
 	{Name: "sync-phase", Group: "audio", About: "a synced deck lands on the beat after a jump of the master (hot cue, beat jump, loop) or a press of SYNC or MASTER; the official software plays it one sound block late (9 to 12 ms) from then on, and leaves two synced decks up to ten samples beside each other, which this holds on the same sample, also after the master's tempo was moved"},
+	{Name: "mod-sound", Group: "audio", Needs: []string{"dsp-guards"}, About: "#534: a Mod that asks for it and that the DJ has allowed (Mods page) plays sound into the headphones, and nowhere else; follows the headphone knob; not on standalone players, which have no headphones"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off CPU 1/2"},
 	{Name: "sqlite-tuning", Group: "data", About: "busy_timeout, synchronous=NORMAL, temp_store=MEMORY, cache_size for every Engine database; the job that saves a tempo waits while the song itself is being saved"},

@@ -103,6 +103,54 @@ To make it easy for the unit (none of it is a must):
 
 In the Web Console, Mods, your Mod then says for which version its screens were made and what this version added to them.
 
+## Sound in the headphones
+
+Your Mod can play sound into the DJ's headphones: to listen to a track before looking for it, for example. Into the headphones only: it never
+reaches Master, Booth, Zone, the recording or the live stream. The DJ has to allow it for your Mod once, with a switch on its card in the Web
+Console (Mods), and sets its level there.
+
+This needs EngineX OS 5.4.0.5 r8 or later. An older one ignores the entry: your Mod installs and works, without the sound.
+
+```json
+{ "id": "my-mod", "name": "My Mod", "version": "1.0.0", "script": "start.sh", "headphoneSound": true }
+```
+
+Then your script and your helper find two paths in their environment, and write 48 kHz, 16 bit (little endian), stereo into the first one:
+
+- `ENGINEX_MOD_SOUND`: a named pipe. It is there only while the DJ allows it.
+- `ENGINEX_MOD_SOUND_STATE`: a file with one word, for you to show: `on`, `off` (the DJ has not allowed it) or `none` (this unit has no
+  headphones: SC5000, SC5000M, SC6000, SC6000M).
+
+`sound.go` in this folder is a complete example, a helper that plays a WAV file. In short:
+
+```go
+pipe, err := os.OpenFile(os.Getenv("ENGINEX_MOD_SOUND"), os.O_WRONLY|syscall.O_NONBLOCK, 0) // no O_CREATE
+if err != nil {
+	return err // not allowed, no headphones, or nobody listens yet
+}
+defer pipe.Close()
+_, err = io.Copy(pipe, sound) // waits by itself: the pipe takes what is played, no more
+```
+
+Try it with the example: `bin/helper-armv7 play hello.wav`, called from your `start.sh`.
+
+What to know:
+
+- **The pipe is a sound card.** Write as fast as you like: when it is full your write waits (or says `EAGAIN` if you asked for that), and it goes on
+  at the speed of the music. You need no timer. What you write is heard about 80 ms later.
+- **A live sound** with a clock of its own (a stream, a browser) is followed. Send it in pieces of 5 to 20 ms, as it comes: up to 14 ms late
+  nobody hears it. If nothing comes for a moment there is silence, with a short fade; nothing is played twice. More than 20 ms at once may find
+  the pipe full: with `O_NONBLOCK` in C you get `EAGAIN` then, so send the same piece again 5 ms later.
+- **The DJ switches it off:** your write ends with `EPIPE` (a C program gets SIGPIPE: ignore it). Look at the state file, or try to open the pipe
+  again every few seconds. The same happens when Engine restarts or the unit goes into Computer Mode.
+- **Never create the file.** If you open the path with a flag that creates it, or with `>` in a shell, there is an error while it is not allowed.
+  That is on purpose: an ordinary file there would fill the unit's memory.
+- **Whole frames.** Write a multiple of 4 bytes. One program at a time.
+- **Level.** A full sample of yours is as loud as one of a song in the DJ's cue. The headphone knob and the level on your card act on it, and
+  what is louder than a loud song is turned down. The first time the DJ hears you, the level is at its lowest.
+- Up to 4 Mods can have the headphones at the same time.
+- **Keys.** Write `headphoneSound` exactly like this, and `true` without quotes.
+
 For every Mod, with tiles or without: at most 512 files in `qmlFiles` and `assets` together, 8 MiB of QML and 16 MiB of assets. On a USB
 drive the deck reads up to 32 MiB of Mods.
 
