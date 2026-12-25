@@ -6,7 +6,7 @@
 Cases (AM_CASES, default "list"):
   watch   Continue by itself (Auto Mix off): when the next song starts, on which deck, what the end of the list does, and whether scrolling moves the row
   list    ten short songs one after the other: the beats of both songs in every transition (5 ms), the level (1.5 dB), clipping, the order, the end
-  tempo   the same with the official Sync Mode on Tempo and with Beat, for three songs each: the beats fall together, and the setting stays
+  tempo   the same with the official Sync Mode on Tempo and on Bar, for three songs each: the beats fall together, and the setting stays
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
@@ -444,11 +444,12 @@ def case_list(names, ends, keep=True):
 def case_tempo(names, ends):
     pref = "/Client/Preferences/Profile/Application/SyncMode"
     was = tr(pref, field="index")
-    say("INFO", "Sync Mode", [tr(pref, field="string"), js("Array.from(tr(%s).entries||[])" % json.dumps(pref))])
+    kinds_ = js("Array.from(tr(%s).entries||[])" % json.dumps(pref))
+    say("INFO", "Sync Mode", [tr(pref, field="string"), kinds_])
     check(mode(2), "Auto Mix is chosen")
     for q in ("autoMixSync=1", "autoMixBars=4", "autoMixReturn=1"):
         ui(q)
-    for index in (0, 1):
+    for index in [kinds_.index(k) for k in ("Tempo", "Bar")]:
         tr(pref, index, "index")
         time.sleep(1)
         w = Watch()
@@ -465,9 +466,9 @@ def case_tempo(names, ends):
         time.sleep(3)
         w.stop = True
         mixes = transitions(w.looks)
-        check(len(mixes) == 2 and all(m[0]["inTime"] for m in mixes), "Sync Mode %d: two transitions in time" % index, [(m[0]["inTime"], m[0]["why"]) for m in mixes])
+        check(len(mixes) == 2 and all(m[0]["inTime"] for m in mixes), "Sync Mode %s: two transitions in time" % kinds_[index], [(m[0]["inTime"], m[0]["why"]) for m in mixes])
         judge(names[:3], ends, w.looks, mixes)
-        check(tr(pref, field="index") == index, "Sync Mode %d: the setting is what it was" % index, tr(pref, field="index"))
+        check(tr(pref, field="index") == index, "Sync Mode %s: the setting is what it was" % kinds_[index], tr(pref, field="index"))
         quiet_decks()
     tr(pref, was, "index")
 
@@ -733,6 +734,8 @@ console()
 n0, t_ = frames(), time.time()
 time.sleep(2)
 RATE = min((44100, 48000), key=lambda r: abs(r - (frames() - n0) / (time.time() - t_)))
+if a.board in ("JP24", "RMZ2"):
+    RATE = 44100  # the 64-bit Engine calculates at this rate, whatever the sandbox's sound card clock (48000 there) makes of it
 say("INFO", "the output runs at", RATE)
 names_, ends_ = prepare(int(os.environ.get("AM_SONGS", str(len(SONGS)))))
 for c_ in CASES:
