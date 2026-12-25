@@ -308,6 +308,8 @@ def case_kept():
     check(near(at, 30 / 128), "the choice of the settings file, without a touch", at)
     open_page()
     check(lit() == ["1/2"], "it is lit on the page", lit())
+    js("shot('mic-kept')")
+    time.sleep(1)
 
 
 if not until(lambda: seen[0], bool, 200, 1):
