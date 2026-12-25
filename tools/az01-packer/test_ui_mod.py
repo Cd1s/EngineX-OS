@@ -33785,5 +33785,214 @@ assert.deepEqual([has(true, {}), has(false, {}), has(true, null), has(true, {}, 
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless((LAB / "5.4.0/qrc").is_dir(), "the 5.4.0 stock QRC is not in the lab")
+@unittest.skipUnless(shutil.which("node"), "Node is required to run the QML handlers")
+class LinkedPlayerSortIssue579Test(unittest.TestCase):
+    """#579 (follow-up): a linked player's list offers Date Added, Genre, Comment and Year as a stick in the unit does, the menu marks
+    the saved choice, and the column beside the title shows its value, which Engine's streamed rows do not carry."""
+
+    QRC = LAB / "5.4.0/qrc"
+    COMPONENTS = "Skins/Embedded/Views/BrowseView/Components/"
+    SORT_MENU = COMPONENTS + "SortMenu/SortMenu.qml"
+    SORT_ROLE = COMPONENTS + "Components/SortRole.qml"
+    ENTRIES = ["song", "bpm", "artist", "key", "rating", "length"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.edits = bp.edits(True)
+
+    patched = StreamingSortAndListCellsIssue438Test.patched
+    function = staticmethod(StreamingSortAndListCellsIssue438Test.function)
+    run_js = StreamingSortAndListCellsIssue438Test.run_js
+
+    def menu_roles(self):
+        menu = self.patched(self.SORT_MENU)
+        return extract_qml_js_block(menu, "property var menuRoles:")
+
+    def test_the_menu_of_a_linked_player_has_a_drives_entries(self):
+        self.run_js("""
+function roles(scope, facts) {
+    const showButton = true, isStreamingProviderWithSort = true, showPlayOrderRole = false, showStemsRole = false;
+    const Planck = {librarianController: {streamingInterfaceController: {selectedProviderDisplayName: 'TIDAL'}}};
+    const root = {scScope: scope, scRbxList: facts};
+    return (() => """ + self.menu_roles() + """)();
+}
+const stock = %s;
+assert.deepEqual(roles('rekordbox', {year: true, playOrder: true}), stock.concat(['year', 'dateImported', 'genre', 'comment', 'playOrder']));
+assert.deepEqual(roles('rekordbox', {year: false, playOrder: false}), stock.concat(['dateImported', 'genre', 'comment']), 'a computer names no year');
+assert.deepEqual(roles('deezer', {year: true, playOrder: true}), stock, 'another service keeps its menu');
+""" % json.dumps(self.ENTRIES))
+
+    def show_harness(self):
+        menu = self.patched(self.SORT_MENU)
+        handlers = "".join("const %s = () => %s;\n" % (name, extract_qml_js_block(menu, name + ":"))
+                           for name in ("onIsHistoryListChanged", "onIsFolderChanged", "onIsStemsListChanged", "onCollectionControllerChanged"))
+        return ("""
+const Qt = {AscendingOrder: 0, DescendingOrder: 1};
+let scSortReady = true, sortRole = 'bpm', sortOrder = 0, menuRoles = ['song', 'bpm', 'dateImported', 'playOrder'];
+const posts = [];
+const root = {scStreamSortRole: 'dateImported', scStreamSortOrder: 'desc', scQueueSortSave(...a) { posts.push(a.slice(0, 2)); }};
+const later = [];
+Qt.callLater = f => later.push(f);
+// Engine's controller of a streamed list says "bpm" whatever was chosen; one of a drive has its own.
+let collectionController = {isCurrentCollectionStreaming: true, getLastSortingRole: () => 'bpm', getLastSortOrder: () => 0};
+const sortRow = {get isStreamingProviderWithSort() { return collectionController.isCurrentCollectionStreaming },
+    set sortRole(v) { sortRole = v }, set sortOrder(v) { sortOrder = v }};
+""" + self.function(menu, "scTakeSavedSort") + "\n" + handlers)
+
+    def test_a_streamed_list_shows_the_saved_choice_and_saves_nothing_by_it(self):
+        self.run_js(self.show_harness() + """
+for (const handler of [onCollectionControllerChanged, onIsHistoryListChanged, onIsFolderChanged, onIsStemsListChanged]) {
+    sortRole = 'bpm'; sortOrder = 0;
+    handler();
+    assert.deepEqual([sortRole, sortOrder], ['dateImported', 1], String(handler));
+}
+root.scStreamSortRole = 'default'; scTakeSavedSort();
+assert.equal(sortRole, 'playOrder');
+root.scStreamSortRole = 'year'; scTakeSavedSort();
+assert.equal(sortRole, 'playOrder', 'a choice this list does not offer shows as its own order');
+root.scStreamSortRole = ''; sortRole = 'song'; scTakeSavedSort();
+assert.equal(sortRole, 'song', "Engine's value of a streamed list is never taken, even before the saved one is known");
+// A list of a drive is Engine's own.
+collectionController = {isCurrentCollectionStreaming: false, getLastSortingRole: () => 'genre', getLastSortOrder: () => 1};
+assert.equal(scTakeSavedSort(), false);
+onCollectionControllerChanged();
+assert.deepEqual([sortRole, sortOrder], ['genre', 1]);
+assert.deepEqual(posts, []);
+""")
+
+    def test_only_a_sort_is_saved_never_the_value_of_a_property(self):
+        """sortRole is bound to the controller: with another list on show it changes by itself, to "bpm" for a streamed one."""
+        menu = self.patched(self.SORT_MENU)
+        self.assertNotIn("onSortOrderChanged:", menu)
+        self.assertNotIn("scPostSortSettings", extract_qml_js_block(menu, "onSortRoleChanged:"))
+        sorted_by_engine = extract_qml_js_block(menu, "function onColumnSortingChangedFor")
+        self.run_js("""
+let saved = 0, menuRoles = ['bpm', 'song'];
+const sortRow = {scPostSortSettings() { saved++ }};
+const collectionController = {isCurrentCollectionStreaming: true};
+function sortedBy(role, sortOrder) """ + sorted_by_engine + """
+sortedBy('bpm', 1); assert.deepEqual([sortRow.sortRole, sortRow.sortOrder, saved], ['bpm', 1, 1], 'Engine sorted the streamed list');
+collectionController.isCurrentCollectionStreaming = false;
+sortedBy('song', 0); assert.equal(saved, 1, 'a list of a drive is not the gateway\\'s');
+""")
+
+    def test_an_entry_a_list_lacks_is_not_chosen_by_its_arrow(self):
+        menu = self.patched(self.SORT_MENU)
+        self.run_js("""
+const Qt = {AscendingOrder: 0, DescendingOrder: 1};
+let scSortReady = true, isStreamingProviderWithSort = true, sortRole = 'playOrder', sortOrder = 1, menuRoles = ['song', 'bpm'];
+const collectionController = {};
+const posts = [];
+const root = {scQueueSortSave(...a) { posts.push(a.slice(0, 2)) }};
+""" + self.function(menu, "scQueueSortChoice") + """
+scQueueSortChoice(true);
+sortRole = 'bpm'; scQueueSortChoice(true);
+assert.deepEqual(posts, [['', 'desc'], ['bpm', 'desc']]);
+""")
+
+    def test_the_menu_opens_on_the_saved_choice_and_follows_what_the_gateway_says(self):
+        menu = self.patched(self.SORT_MENU)
+        show = self.function(menu, "showMenu")
+        self.assertLess(show.index("scTakeSavedSort()"), show.index("dialog.sortRole = sortRole"))
+        self.assertIn('root.scRbxAsk("", "")', show)
+        self.assertIn("dialog.roles = Qt.binding(function() { return sortRow.menuRoles })", show)
+
+    def test_the_column_of_a_linked_players_row_shows_the_gateways_value(self):
+        column = self.patched(self.SORT_ROLE)
+        shown = extract_qml_js_block(column, "readonly property string displayData:")
+        ident = extract_qml_js_block(column, "readonly property string scRbxId:")
+        want = re.search(r"readonly property string scRbxWant: (.*)", column).group(1)
+        text = re.search(r"readonly property string scRbxText: (.*)", column).group(1)
+        self.run_js("""
+const rolesToShow = ["year", "dateImported", "genre", "comment"];
+const root = {scScope: 'rekordbox', scRbxValues: {'dateImported:42': '10/06/2025'}, scRbxValuesRev: 1};
+function show(role, uri, streaming, scope) {
+    root.scScope = scope || 'rekordbox';
+    const trackList = {isStreamingCollection: streaming};
+    const row = {modelData: {uri: uri, dateImported: 'own date', genre: 'own genre', year: 0}};
+    const scRbxId = (() => """ + ident + """)();
+    const scRbxWant = """ + want + """;
+    const scRbxText = """ + text + """;
+    // The completion value of the block, as QML takes it.
+    return eval(""" + json.dumps(shown[1:-1]) + """);
+}
+assert.equal(show('dateImported', 'streaming://TIDAL/Track/42', true), '10/06/2025');
+assert.equal(show('dateImported', 'streaming://TIDAL/Track/43', true), '', 'not asked for yet');
+assert.equal(show('dateImported', '/media/STICK/a.mp3', false), 'own date', 'a row of a drive');
+assert.equal(show('genre', 'streaming://TIDAL/Track/42', false), 'own genre', 'a streamed song in a list of the unit is Engine\\'s');
+assert.equal(show('genre', 'streaming://TIDAL/Track/42', true, 'deezer'), 'own genre', 'another service');
+""")
+
+    def test_a_search_of_a_linked_library_is_asked_again_after_a_sort_choice(self):
+        """#580: Engine's search controller has no refresh, and the same words set again ask nothing. The words are changed, and
+        changed back only once that search is answered: both in one turn left Engine with an empty list on a busy machine."""
+        reload = self.function(bp.SERVICES_MAIN, "scReloadStreamList")
+        back = extract_qml_js_block(bp.SERVICES_MAIN, "onTriggered:", bp.SERVICES_MAIN.index("id: scSearchBack"))
+        self.run_js("""
+const CollectionNameStreamingSearch = 'StreamingSearch', CollectionNameStreamingFiles = 'StreamingFiles';
+const set = [];
+let shown = 'StreamingSearch', words = 'cab', refreshes = 0;
+const string = {get string() { return words }, set string(v) { words = v; set.push(v) }};
+const interfaceController = {isSearching: false, refreshStreamingTracklist() { refreshes++ }};
+const Planck = {getProperty: name => name === '/Client/Librarian/Collections' ? {translator: {string: shown}} : {translator: string},
+    librarianController: {currentCollectionController: {isCurrentCollectionStreaming: true},
+        streamingPlaylistsController: {canRefreshTracklist: false}, streamingInterfaceController: interfaceController}};
+const root = {scScope: 'rekordbox'};
+const scSortAgain = {wait() {}};
+const scSearchBack = {running: false, words: '', left: 0, restart() { this.running = true }};
+function stop() { scSearchBack.running = false }
+function tick() { new Function('Planck', 'stop', 's', 'with (s) ' + """ + json.dumps(back) + """)(Planck, stop, scSearchBack) }
+""" + reload + """
+scReloadStreamList();
+assert.deepEqual([set, refreshes], [['cab '], 0]);
+interfaceController.isSearching = true; tick();
+assert.deepEqual(set, ['cab '], 'not back while that search runs');
+scReloadStreamList(); // the arrow, before the words are back
+assert.deepEqual(set, ['cab ', 'cab  '], 'another change, so another search');
+interfaceController.isSearching = false; tick();
+assert.deepEqual(set, ['cab ', 'cab  ', 'cab']);
+assert.equal(scSearchBack.running, false);
+set.length = 0; scReloadStreamList(); words = 'cabl'; tick();
+assert.deepEqual(set, ['cab '], 'a letter typed meanwhile stays');
+set.length = 0; words = ''; scReloadStreamList();
+assert.deepEqual(set, [], 'no words, nothing to ask');
+words = 'cab'; root.scScope = 'deezer'; scReloadStreamList();
+assert.deepEqual(set, [], "another service's search is left as it is");
+""")
+
+    def test_the_rows_of_one_turn_are_asked_for_in_one_request(self):
+        main = bp.SERVICES_MAIN
+        fns = "\n".join(self.function(main, name) for name in ("scRbxAsk", "scRbxFetch", "scRbxReply"))
+        self.run_js("""
+const later = new Set();
+const Qt = {callLater(f) { later.add(f) }};
+const turn = () => { const fs = [...later]; later.clear(); fs.forEach(f => f()) };
+const sent = [];
+class XMLHttpRequest { open(m, u) { this.u = u } send() { sent.push(this) }
+    answer(body) { this.readyState = 4; this.status = 200; this.responseText = JSON.stringify(body); this.onreadystatechange() } }
+let scRbxList = {playOrder: false, year: false}, scRbxValues = {}, scRbxValuesRev = 0, scRbxWanted = {}, scRbxColumn = "", scRbxXhr = null;
+""" + fns + """
+for (const id of ['1', '2', '3']) scRbxAsk('genre', id);
+turn();
+assert.equal(sent.length, 1);
+assert.match(sent[0].u, /\\/v1\\/enginex\\/rekordbox\\/list\\?column=genre&ids=1,2,3$/);
+scRbxAsk('genre', '4'); turn();
+assert.equal(sent.length, 1, 'one request at a time');
+sent[0].answer({playOrder: true, year: true, values: {'1': 'House'}});
+assert.equal(scRbxValues['genre:1'], 'House');
+assert.equal(scRbxValuesRev, 1);
+assert.deepEqual(scRbxList, {playOrder: true, year: true});
+turn();
+assert.equal(sent.length, 2);
+assert.match(sent[1].u, /ids=4$/);
+sent[1].answer({playOrder: true, year: true, values: {}});
+assert.equal(scRbxValuesRev, 1, 'nothing new, nothing redrawn');
+// The menu asks for what the list is like alone.
+scRbxAsk('', ''); turn();
+assert.match(sent[2].u, /column=genre&ids=$/);
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

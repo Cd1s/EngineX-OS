@@ -264,6 +264,9 @@ func (g *tidalGateway) rbxPlaylists(ctx context.Context, loc rbxLocation, add fu
 		notice("none")
 		return rbxLocation{}
 	}
+	if host != nil { // for a search, once the page is answered (#580)
+		defer g.rbxIndexStart(host.IP)
+	}
 	defer rbxClaim()()
 	rbxSession.Lock()
 	defer rbxSession.Unlock()
@@ -361,8 +364,9 @@ func rbxPlaylistTitle(prefix, label string) string {
 	return title
 }
 
-// rbxRows reads a list of the computer's tracks, and where the first one's file is.
-func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string, rated bool) ([]prolink.RekordboxTrack, string, error) {
+// rbxRows reads a list of the computer's tracks, and where the first one's file is. role is what the list will be sorted
+// by: a computer is only asked for the ratings, or one of the values of rbxFillColumn, when it is that.
+func (g *tidalGateway) rbxRows(ctx context.Context, ip, list, role string) ([]prolink.RekordboxTrack, string, error) {
 	rbxSession.Lock()
 	defer rbxSession.Unlock()
 	link, err := g.s.rbxDial(ctx, ip)
@@ -383,12 +387,15 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string, rated bool)
 	first, _ := link.Path(rows[0].ID)
 	if l, ok := link.(interface {
 		Ratings(playlist uint32, collection bool) (map[uint32]int, error)
-	}); ok && rated { // a player's medium has them in its rows
+	}); ok && role == "rating" { // a player's medium has them in its rows
 		id, _ := strconv.ParseUint(list, 10, 32)
 		stars, _ := l.Ratings(uint32(id), list == "all")
 		for i := range rows {
 			rows[i].Rating = stars[rows[i].ID]
 		}
+	}
+	if l, ok := link.(rbxColumnLink); ok {
+		rbxFillColumn(l, list, role, rows)
 	}
 	return rows, first, err
 }
@@ -397,10 +404,13 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string, rated bool)
 // as well, as Engine does it with a playlist of a drive.
 func sortRbxRows(ip string, slot byte, rows []prolink.RekordboxTrack, role, order string) []prolink.RekordboxTrack {
 	switch role {
-	case "default", "playorder", "dateimported":
+	case "default", "playorder":
 		if order == "desc" {
 			slices.Reverse(rows)
 		}
+		return rows
+	case "genre", "comment", "year", "dateimported":
+		sortRbxValues(rows, role, order == "desc")
 		return rows
 	}
 	refs, byID := make([]trackRef, len(rows)), make(map[string]prolink.RekordboxTrack, len(rows))
@@ -482,7 +492,7 @@ func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref pla
 	defer rbxClaim()() // the rows, the file check and the analysis prefetch go before covers
 	prefetch := g.rbxBrowse.begin()
 	role, order := g.streamSort(r)
-	rows, first, err := g.rbxRows(r.Context(), ip, list, role == "rating")
+	rows, first, err := g.rbxRows(r.Context(), ip, list, role)
 	if err != nil && len(rows) == 0 {
 		openErr := errors.New(g.s.rbxText("unreadable"))
 		g.logPlaylistOpenFailure(r, http.StatusBadGateway, ref.list.ID, &ref, openErr)
@@ -515,6 +525,7 @@ func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref pla
 	_, slot := rbxMedia(ip)
 	rows = sortRbxRows(ip, slot, rows, role, order)
 	trackItems, pageTargets := g.rbxRegisterRows(ip, slot, rows[rowStart:rowEnd])
+	g.rbxShown.note(ip+"\x00"+list, list != "all", slot != 0, role, rbxShownRows(rows[rowStart:rowEnd], pageTargets))
 	pageItems = append(pageItems, trackItems...)
 	dropped := (rowEnd - rowStart) - len(pageTargets)
 	result := map[string]any{
@@ -620,7 +631,12 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 		return nil
 	}
 	defer rekordboxCovers.release()
-	for !rbxArtTake(cancel) {
+	for waits := false; !rbxArtTake(cancel); {
+		if !waits { // the search's read of the collection steps aside for a cover too
+			waits = true
+			rbxArtWaiters.Add(1)
+			defer rbxArtWaiters.Add(-1)
+		}
 		select {
 		case <-ctx.Done():
 			return nil

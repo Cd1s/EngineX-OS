@@ -233,6 +233,9 @@ type tidalGateway struct {
 	webdavGridFix int
 
 	rbxBrowse rbxPrefetchQueue
+	rbxShown  rbxShownList     // of the rekordbox list shown last, for the sort menu and its column (#579)
+	rbxIndex  rbxComputerIndex // the computer's collection, for the search (#580)
+	rbxFound  rbxSearchKept    // the last search's answer
 	// rbxNav is where the rekordbox browse is, one folder level at a time (#434).
 	rbxNav rbxNavState
 
@@ -719,6 +722,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/views", s.viewsGet)
 	g.mux.HandleFunc("POST /v1/enginex/views", s.viewsPost)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/nav", g.rbxNavigate) // a folder row of the rekordbox browse (#434)
+	g.mux.HandleFunc("GET /v1/enginex/rekordbox/list", g.rbxShownGet) // what the sort menu and column of its list need (#579)
 	g.mux.HandleFunc("POST /v1/enginex/relocate", s.relocate)
 	g.mux.HandleFunc("GET /v1/enginex/bpm", s.bpmConfigGet)
 	g.mux.HandleFunc("POST /v1/enginex/bpm", s.bpmConfigPost)
@@ -2378,7 +2382,7 @@ func camelotRank(k string) (int, bool) {
 // streamSortRoleKnown names what a list can be sorted by (lower case): the sort menu's roles, with
 // the aliases some callers use.
 var streamSortRoleKnown = map[string]bool{
-	"default": true, "playorder": true, "dateimported": true,
+	"default": true, "playorder": true, "dateimported": true, "genre": true, "comment": true, "year": true,
 	"bpm": true, "key": true, "rating": true, "song": true, "title": true, "artist": true, "length": true, "duration": true,
 }
 
@@ -3224,6 +3228,11 @@ func (g *tidalGateway) search(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("query required"))
 		return
 	}
+	// #580: a linked player's and a computer's libraries, searched here: every page of what was found.
+	if g.s.scope() == rekordboxScope && !g.s.omniSource() {
+		g.rbxSearch(w, r, query)
+		return
+	}
 	// Providers return one page, but Engine asks for six per keystroke. Answering
 	// the rest locally keeps fast typing from tripping NetEase's rate limit, which
 	// would empty the results of the query that counts.
@@ -3328,6 +3337,10 @@ func (g *tidalGateway) selectedSearch(ctx context.Context, query, scope string) 
 		return []any{}, []any{} // NAS switched off (or the slot changed) during the search: nothing of it
 	}
 	trackItems, listItems = []any{}, []any{}
+	if scope == rekordboxScope { // with OmniSource on, beside the drives (#580)
+		hits, _ := g.rbxSearchHits(ctx, query, "default", "asc")
+		trackItems = g.rbxSearchPage("default", hits[:min(len(hits), 50)], hits, true)
+	}
 	for i, v := range sources {
 		g.s.cfg.BPM.Enrich(ctx, tracks[i])
 		for _, t := range tracks[i] {

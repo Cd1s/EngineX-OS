@@ -38,6 +38,14 @@ class Spec:
     export_rel: str = ""  # how the export spells the path, where that differs from the file's name
     size: int = 0
     wave: bool | None = None  # whether Engine can have its large waveform from the stick; None: as the files say
+    genre: str = ""
+    comment: str = ""
+    year: int = 0
+    added: str = ""  # rekordbox's "date added", YYYY-MM-DD
+    artist: str = ""
+    key: str = ""  # as rekordbox names it, e.g. "8A" or "Am"
+    rating: int = 0  # stars
+    album: str = ""
     anlz_path: str = field(default="", init=False)
 
 
@@ -173,21 +181,37 @@ def device_library(specs: list[Spec], playlist: str = "Matrix") -> bytes:
         return b"\x90" + struct.pack("<HB", 4 + len(u), 0) + u
 
     tracks, entries = [], []
+    numbered = lambda names: {name: number for number, name in enumerate(dict.fromkeys(n for n in names if n), 1)}
+    genres, artists, keys, albums = (numbered(getattr(s, what) for s in specs) for what in ("genre", "artist", "key", "album"))
     for order, s in enumerate(specs, 1):
         row = bytearray(136)
         struct.pack_into("<I", row, 8, RATE)
         struct.pack_into("<I", row, 16, s.size)
         struct.pack_into("<I", row, 48, 320)
         struct.pack_into("<I", row, 56, round(s.bpm * 100) if s.anlz else 0)
+        struct.pack_into("<I", row, 60, genres.get(s.genre, 0))
+        struct.pack_into("<I", row, 68, artists.get(s.artist, 0))
+        struct.pack_into("<I", row, 32, keys.get(s.key, 0))
+        struct.pack_into("<I", row, 64, albums.get(s.album, 0))
+        row[89] = s.rating
         struct.pack_into("<I", row, 72, s.id)
+        struct.pack_into("<H", row, 80, s.year)
         struct.pack_into("<H", row, 84, round(s.seconds))
-        strings = {14: s.anlz_path, 17: s.title or Path(s.rel).stem, 20: "/" + (s.export_rel or s.rel)}
+        strings = {10: s.added, 14: s.anlz_path, 16: s.comment, 17: s.title or Path(s.rel).stem, 20: "/" + (s.export_rel or s.rel)}
         for j in range(21):
             struct.pack_into("<H", row, 94 + 2 * j, len(row))
             row += text(strings.get(j, ""))
         tracks.append(bytes(row))
         entries.append(struct.pack("<III", order, s.id, 1))
     tables = [(0, tracks), (7, [struct.pack("<IIIII", 0, 0, 1, 1, 0) + text(playlist)]), (8, entries)]
+    if genres:
+        tables.append((1, [struct.pack("<I", number) + text(name) for name, number in genres.items()]))
+    if artists:
+        tables.append((2, [struct.pack("<HHI", 0x60, 0, number) + bytes([3, 10]) + text(name) for name, number in artists.items()]))
+    if albums:
+        tables.append((3, [struct.pack("<HHIII", 0x80, 0, 0, 0, number) + bytes(4) + bytes([3, 22]) + text(name) for name, number in albums.items()]))
+    if keys:
+        tables.append((5, [struct.pack("<II", number, number) + text(name) for name, number in keys.items()]))
     out = bytearray(page)
     struct.pack_into("<II", out, 4, page, len(tables))
     for index, (kind, rows) in enumerate(tables):
