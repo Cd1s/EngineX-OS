@@ -66,6 +66,7 @@ const touches = {
   "volume of the new deck": u => u.touchMixer(2, "Volume/Level", 0.9),
   "EQ": u => u.touchMixer(2, "Equalizer/EqLow", 0.1),
   "filter": u => u.touchMixer(1, "SweepFx/Value", 0.7),
+  "EQ of a unit whose knobs are the channel strip's": u => u.touchMixer(1, "ChannelStrip/Level2", 0.1),
   "crossfader": u => u.touchMixer(0, "x", 0.1),
   "jog wheel": u => { u.deck[2].touch = true },
   "pitch fader": u => { u.deck[1].hand = 0.62 },
@@ -147,6 +148,26 @@ v.until(s => s.starts.length === 2) // the first one is that song itself
 assert.deepEqual(v.starts[1].slice(1), [2, 2, "mix"])
 """)
 
+    def test_a_channel_that_is_shut_is_no_free_deck(self):
+        self.sim(self.LIST + """
+// the fader of the other deck is down: the music would stop with the transition. Continue does it, on the same deck
+let u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", 0.02); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(u.fades.length, 0)
+// four decks: the next one whose fader is up
+u = make({list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.starts.length === 1)
+assert.deepEqual(u.starts[0].slice(1), [4, 2, "mix"])
+// the crossfader stands all the way on the other side of it; in the middle, or with the channel on neither side, it is fine
+for (const [side, x, kind] of [["SendRight", 0.02, "continue"], ["SendRight", 0.5, "mix"], ["SendLeft", 0.98, "continue"], ["SendLeft", 0.02, "mix"], ["none", 0.02, "mix"]]) {
+  u = make({decks: 2, list}); u.touchMixer(0, "x", x); u.mixer["2Crossfader/" + side] = true; u.begin(1, 0); u.until(s => s.starts.length === 1)
+  assert.equal(u.starts[0][3], kind, side + " " + x)
+}
+// it is pulled down when the song is on the deck already: that song is taken off again, and Continue plays it and not the one after it
+u = make({decks: 2, list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "ready"); u.run(3000); u.touchMixer(2, "Volume/Level", 0)
+u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(u.fades.length, 0)
+// a player does not know the faders of the mixer it stands beside
+u = make({player: true, list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix")
+""")
+
     def test_a_dj_who_scrolls_is_not_pulled_away(self):
         self.sim(self.LIST + """
 // NextTrack moves the browser's row. Between 45 and 25 s before the transition the DJ goes through the list: the song is loaded when the row rests
@@ -185,7 +206,7 @@ assert.deepEqual(u.starts[0].slice(1), [1, 2, "mix"])
     def test_without_an_answer_of_the_hook_nothing_starts(self):
         self.sim(self.LIST + """
 let u = make({list, hook: false}); u.begin(1, 0); u.until(s => s.starts.length === 1)
-assert.deepEqual(u.starts[0].slice(1), [1, 2 + 1, "continue"], "Continue goes on, with the song after the one that is loaded already")
+assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"], "Continue goes on, with the song it would have taken")
 assert.equal(u.said("play").length, 0)
 u = make({list, hookDies: 1}); u.begin(1, 0) // it answers once and then no more: the old song plays on
 u.until(s => s.root.scAm.phase === "mix"); u.run(400)

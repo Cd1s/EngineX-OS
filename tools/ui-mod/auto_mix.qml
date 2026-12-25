@@ -86,7 +86,8 @@
 	// What only a hand moves on a deck and its channel. Numbers count from three hundredths of their way on: a fader that rests is not quite still.
 	readonly property var scAmHandNames: ["ExternalScratchWheelTouch", "Track/KeyLock", "Track/SlipMode", "Track/LoopEnableState", "SpeedRange", "Track/NudgeForward", "Track/NudgeBackward",
 		"Stems/VocalState", "Stems/BassState", "Stems/DrumsState", "Stems/MelodyState"]
-	readonly property var scAmChannelNames: ["Volume/Level", "Trim/Knob", "Equalizer/EqLow", "Equalizer/EqMid", "Equalizer/EqHigh", "SweepFx/Value"]
+	readonly property var scAmChannelNames: ["Volume/Level", "Trim/Knob", "Equalizer/EqLow", "Equalizer/EqMid", "Equalizer/EqHigh", "SweepFx/Value",
+		"ChannelStrip/Level0", "ChannelStrip/Level1", "ChannelStrip/Level2"] // the last three: the EQ knobs of a unit whose EQ can stand on the Stems
 	function scAmHand(d) {
 		const v = []
 		for (const name of scAmHandNames) {
@@ -118,6 +119,18 @@
 		const line = scIsPlayerBoard ? null : root.scTr(scShadowLinePaths[d - 1])
 		return !(line && line.state)
 	}
+	// What this deck plays can be heard: its fader is up, and the crossfader does not stand all the way on the other side. Every unit with a mixer says
+	// so, the PRIME 4 with its mixer chip too. A player does not know the faders of the mixer it stands beside.
+	function scAmOpen(d) {
+		if (scIsPlayerBoard) return true
+		const v = name => { const t = root.scTr("/Engine/Mixer/" + name); return t && typeof t.value === "number" ? t.value : -1 }
+		const on = name => { const t = root.scTr("/Engine/Mixer/" + name); return t ? !!t.state : null }
+		const level = v("Channel" + d + "/Volume/Level"), x = v("CrossfaderPosition")
+		if (level >= 0 && level < 0.25) return false
+		if (x < 0 || on("EnableXfader") === false) return true
+		const at = on("CrossfaderReverse") ? 1 - x : x
+		return !(at > 0.9 && on("Channel" + d + "/Crossfader/SendLeft")) && !(at < 0.1 && on("Channel" + d + "/Crossfader/SendRight"))
+	}
 	// The other side first, then the layers.
 	function scAmOrder(d) { return [[], [2, 4, 3], [1, 3, 4], [4, 2, 1], [3, 1, 2]][d] }
 	// A deck stands free when nobody has touched it for a while and its song is over: it was played, or we had put it there. A song that the DJ has
@@ -125,7 +138,7 @@
 	// their hands costs more than a transition that does not happen.
 	function scAmFree(d, look, now) {
 		const h = scAm.heard[d]
-		if (!scAmUsable(d) || look.plays || look.loading || (h && now - h.touched < scAmHandsOffMs)) return false
+		if (!scAmUsable(d) || !scAmOpen(d) || look.plays || look.loading || (h && now - h.touched < scAmHandsOffMs)) return false
 		return !look.loaded || scAm.played[d] === look.song || scAm.ours[d] === look.song
 	}
 
@@ -274,6 +287,14 @@
 		if (scAm.unsync) scPress("/Engine/Deck" + scAm.into + "/UnSync")
 		scAmOver(why)
 	}
+	// Plain Continue for this song. The next one that is on the free deck already is taken off again: Engine passes over a song that is on a deck,
+	// and Continue would leave it out.
+	function scAmLeave(why) {
+		const d = scAm.into, b = d ? scAmLook(d) : null
+		if (b && b.loaded && !b.plays && b.song === scAm.ours[d] && scAm.played[d] !== b.song) { delete scAm.ours[d]; scPress("/Engine/Deck" + d + "/Unload") }
+		scAm.none = true
+		scAmBack(why)
+	}
 	function scAmOver(why) {
 		scAmTurn++
 		scAmSyncBack()
@@ -295,12 +316,13 @@
 			scAmPlanOf(scAm.into, b, v => { if (v && root.scAm.phase === "ready") root.scAm.next = v })
 		}
 		const left = scAmUntil(a, now)
-		if (left === null) { scAm.none = true; scAmOver("too late"); return }
+		if (left === null) { scAmLeave("too late"); return }
 		scAm.soon = left < scAmArmMs + 1000
 		if (left > scAmArmMs) return
+		if (!scAmOpen(scAm.into)) { scAmLeave("the channel is shut"); return }
 		scAm.inTime = scAmFits(a, b)
 		scAm.phase = "armed"; scAm.taken = false; scAm.set = false; scAm.at = now; scAm.unsync = false
-		scAmFade("d" + scAm.into + "=silent:1:15000", ok => { root.scAm.taken = ok; if (!ok) { root.scAm.none = true; root.scAmBack("the hook does not answer") } })
+		scAmFade("d" + scAm.into + "=silent:1:15000", ok => { root.scAm.taken = ok; if (!ok) root.scAmLeave("the hook does not answer") })
 	}
 	// In time only on two steady grids and within the range of the pitch fader of the deck that comes in.
 	function scAmFits(a, b) {
@@ -317,7 +339,7 @@
 	}
 	function scAmArmed(a, b, now) {
 		if (!scAmStands(a, b)) return
-		if (now - scAm.at > (scAm.taken ? 8000 : 1000)) { scAm.none = !scAm.taken; scAmBack(scAm.taken ? "a jump on the old deck" : "the hook does not answer"); return }
+		if (now - scAm.at > (scAm.taken ? 8000 : 1000)) { if (scAm.taken) scAmBack("a jump on the old deck"); else scAmLeave("the hook does not answer"); return }
 		if (!scAm.taken) return
 		if (!scAm.set) {
 			scAm.set = true; scAm.at = now

@@ -39,9 +39,9 @@ function unit(source, opts) {
     const pct = d => (D[d].speed - 0.5) * 2 * o.range
     const bpm = d => D[d].song ? D[d].song.bpm * (1 + pct(d) / 100) : 0
     const uri = s => s ? "streaming://x?databaseUuid=u-1&trackId=" + s.id : ""
-    const onDeck = s => D.some(x => x && x.song === s)
-    sim.advance = d => { // Engine's own rule: from the row of the list on, round the end, over songs that are on a deck
-        for (let k = 1; k <= o.list.length; k++) {
+    const onDeck = s => D.some(x => x && (x.song === s || x.coming === s))
+    sim.advance = d => { // Engine's own rule: from the browser's row on (that one too), round the end, over songs that are on a deck
+        for (let k = 0; k < o.list.length; k++) {
             const s = o.list[(sim.row + k) % o.list.length]
             if (onDeck(s) || s.gone) continue
             sim.row = (sim.row + k) % o.list.length
@@ -92,6 +92,7 @@ function unit(source, opts) {
             const m = /^\/Engine\/Deck(\d)\/(.*)$/.exec(p), c = /^\/Engine\/Mixer\/Channel(\d)\/(.*)$/.exec(p)
             if (m) return Number(m[1]) > o.decks ? null : props(Number(m[1]), m[2])
             if (c && c[2] === "Line") return {state: D[Number(c[1])].line}
+            if (c && c[2].startsWith("Crossfader/Send")) return {state: !!sim.mixer[c[1] + c[2]]}
             if (c) return Number(c[1]) > o.decks ? null : {value: mix(Number(c[1]), c[2])}
             if (p.endsWith("CrossfaderPosition")) return {value: mix(0, "x")}
             if (p === "/GUI/ShowBrowseView") return {state: !!sim.browse}
@@ -105,6 +106,7 @@ function unit(source, opts) {
             if (m[2] === "RequestMaster") for (let i = 1; i <= 4; i++) D[i].master = i === d
             if (m[2] === "Sync" && !o.syncDead) { const mode = sim.syncMode.string; sim.later.push([sim.now + 30, () => { D[d].sync = mode === "Tempo" ? "TempoSync" : "BeatOrBarSync" }]) }
             if (m[2] === "UnSync") D[d].sync = "Off"
+            if (m[2] === "Unload") { D[d].song = null; D[d].plays = false }
         },
         scCall(q) { sim.log.push([sim.now, "call " + q]) },
         XMLHttpRequest: function () {
