@@ -73,11 +73,11 @@
 		const g = name => root.scAmProp(d, name)
 		const hz = g("Track/SampleRate").value, len = g("Track/TrackLength").unnormalized, pos = g("Track/TrackPosition").unnormalized
 		const own = g("OriginalBPM").unnormalized || 0, bpm = g("CurrentBPM").unnormalized || own
-		const known = hz > 0 && len > 0
+		const known = hz > 0 && len > 0, loaded = !!g("Track/SongLoaded").state && known
 		return {
-			loaded: !!g("Track/SongLoaded").state && known,
+			loaded: loaded,
 			loading: !!g("Track/SongLoading").state,
-			plays: !!g("PlayState").state,
+			plays: !!g("PlayState").state && loaded, // a deck that was emptied while it played says so for ever
 			song: !g("Track/SongLoaded").state ? "" : String(g("Track/TrackUri").string || g("Track/TrackNetworkPath").string || g("Track/FileName").string || ""), // the path stays when a deck is emptied
 			len: known ? len / hz * 1000 : 0,
 			pos: known ? pos / hz * 1000 : 0,
@@ -166,7 +166,11 @@
 				h.song = look.song; h.ms = 0
 				delete scAm.played[d]; delete scAm.ours[d] // also when it is the same one again: somebody has loaded it
 				// The song we have asked for, also when it comes after we have given up waiting (a slow stream): it is not the DJ's.
-				if (scAm.coming && scAm.coming.deck === d && look.song && look.song !== scAm.coming.before && now - scAm.coming.at < 180000) { scAm.ours[d] = look.song; scAm.coming = null }
+				if (scAm.coming && scAm.coming.deck === d && look.song && look.song !== scAm.coming.before && now - scAm.coming.at < 180000) {
+					scAm.ours[d] = look.song; scAm.coming = null
+					// On a deck that was emptied while it played Engine starts the next song by itself, also when PLAY is off there since. Nobody asked for it.
+					if (look.plays) scAmPlay(d, false)
+				}
 				else h.touched = now
 			}
 			else if (look.plays) h.ms += Math.min(1000, now - h.at)
@@ -247,7 +251,7 @@
 			else if (scAm.phase === "mix") scAmMix(a, b, now)
 			else if (scAm.phase === "close") scAmClose(a, b, now)
 		}
-		scAmQuick = !!scAm.glide || ["armed", "mix", "close"].indexOf(scAm.phase) >= 0 || (scAm.phase === "ready" && scAm.soon)
+		scAmQuick = !!scAm.glide || ["load", "armed", "mix", "close"].indexOf(scAm.phase) >= 0 || (scAm.phase === "ready" && scAm.soon)
 	}
 
 	// One song plays by itself. Load the next one when its end comes near.
@@ -277,8 +281,13 @@
 			scAm.into = o; scAm.before = b.song; scAm.at = now; scAm.next = null; scAm.nextAsked = false; scAm.soon = false
 			// Ours from the last time, never played: Engine passes over a song that is on a deck, and it would be left out.
 			if (b.loaded && scAm.ours[o] === b.song && scAm.played[o] !== b.song) { scAm.phase = "ready"; return }
-			scAm.phase = "load"; scAm.coming = {deck: o, before: b.song, at: now}
-			scPress("/Engine/Deck" + o + "/Track/NextTrack")
+			// Silent while it is loaded: a song that Engine starts by itself (scAmKeepBook) is not heard.
+			scAm.phase = "load"; scAm.pressed = false; scAm.stopped = false
+			scAmFade("d" + o + "=silent:1:60000", ok => {
+				if (!ok) { root.scAm.none = true; root.scAmBack("the hook does not answer"); return }
+				root.scAm.pressed = true; root.scAm.coming = {deck: o, before: root.scAm.before, at: root.scAm.at}
+				root.scPress("/Engine/Deck" + o + "/Track/NextTrack")
+			})
 			return
 		}
 		scAm.why = "no free deck" // looked for again until it is too late, and then Continue does it
@@ -301,7 +310,7 @@
 		return true
 	}
 	function scAmBack(why) { // nothing has been heard yet
-		if (scAm.phase === "armed") scAmFade("d" + scAm.into + "=free")
+		if (scAm.phase === "armed" || scAm.phase === "load") scAmFade("d" + scAm.into + "=free")
 		if (scAm.unsync) {
 			const speed = root.scTr("/Engine/Deck" + scAm.into + "/Speed")
 			if (speed && scAmPitch[scAm.into]) scAmPitch[scAm.into].now = speed.value // put back when the deck is used again: SYNC is still on now
@@ -324,11 +333,19 @@
 	}
 
 	function scAmLoad(a, b, now) {
-		if (!scAmStands(a, b)) return
-		if (b.loading) { scAm.at = now; if ((scAm.plan.toMs - a.pos) / a.rate < scAmShortestMs) { scAm.none = true; scAmOver("the next song did not come") } return }
-		if (b.loaded && b.song && b.song === scAm.ours[scAm.into] && b.song !== scAm.before) { scAm.phase = "ready"; return }
+		const here = b.loaded && !!b.song && b.song === scAm.ours[scAm.into] && b.song !== scAm.before
+		if (!scAmStands(a, here ? {plays: false} : b)) return
+		if (!scAm.pressed) { if (now - scAm.at > 3000) { scAm.none = true; scAmBack("the hook does not answer") } return }
+		if (b.loading) { scAm.at = now; if ((scAm.plan.toMs - a.pos) / a.rate < scAmShortestMs) { scAm.none = true; scAmBack("the next song did not come") } return }
+		if (here) {
+			if (b.plays) { if (scAm.stopped && now - scAm.at > 500) { scAmPlay(scAm.into, false); scAm.at = now } scAm.stopped = true; return }
+			if (scAm.stopped) scAmSeek(scAm.into, 0, b.len)
+			scAmFade("d" + scAm.into + "=free")
+			scAm.phase = "ready"
+			return
+		}
 		// Engine has none (a list with one song), or it could not be loaded.
-		if (now - scAm.at > 10000) { scAm.none = true; scAm.coming = null; scAmOver("no next song") }
+		if (now - scAm.at > 10000) { scAm.none = true; scAm.coming = null; scAmBack("no next song") }
 	}
 	function scAmReady(a, b, now) {
 		if (!scAmStands(a, b)) return

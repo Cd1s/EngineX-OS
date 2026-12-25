@@ -65,7 +65,7 @@ function unit(source, opts) {
         case "Track/TrackId": return {string: s ? String(s.id) : ""}
         case "Track/TrackNetworkPath": case "Track/FileName": return {string: ""}
         case "PlayState": return {state: sim.stale ? sim.stale[d].plays : x.plays}
-        case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); x.plays = v && !!s
+        case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); x.plays = v && !!s; if (s && !v) x.latch = false
             if (v && x.sync !== "Off") { const m = D.findIndex((y, i) => y && i !== d && y.master && y.plays); if (m > 0) x.speed = Math.max(0, Math.min(1, 0.5 + (bpm(m) / s.bpm - 1) * 50 / o.range)) } }}
         case "OriginalBPM": return {unnormalized: s ? s.bpm : 0}
         case "CurrentBPM": return {unnormalized: bpm(d)}
@@ -104,11 +104,11 @@ function unit(source, opts) {
         scPress(p) {
             const m = /^\/Engine\/Deck(\d)\/(.*)$/.exec(p), d = Number(m[1])
             sim.log.push([sim.now, "press " + m[2] + " " + d])
-            if (m[2] === "Track/NextTrack") sim.load(d, sim.advance(d), false)
+            if (m[2] === "Track/NextTrack") sim.load(d, sim.advance(d), !!D[d].latch)
             if (m[2] === "RequestMaster") for (let i = 1; i <= 4; i++) D[i].master = i === d
             if (m[2] === "Sync" && !o.syncDead) { const mode = sim.syncMode.string; sim.later.push([sim.now + 30, () => { D[d].sync = mode === "Tempo" ? "TempoSync" : "BeatOrBarSync" }]) }
             if (m[2] === "UnSync") D[d].sync = "Off"
-            if (m[2] === "Unload") { D[d].song = null; D[d].plays = false }
+            if (m[2] === "Unload") { D[d].latch = D[d].plays && !!D[d].song; D[d].song = null } // emptied while it plays: PLAY stays lit, and the next song starts by itself
         },
         scCall(q) { sim.log.push([sim.now, "call " + q]) },
         XMLHttpRequest: function () {
@@ -158,7 +158,8 @@ function unit(source, opts) {
                 else if (x.fade.kind === "in") { x.gain = x.fade.from + (1 - x.fade.from) * f(k); if (k >= 1) x.fade = null }
                 else { x.gain = x.fade.from * f(1 - k); if (t > x.fade.ms + x.fade.keep) x.fade = {kind: "free", at: sim.now, from: x.gain} }
             }
-            if (x.coming && sim.now >= x.loadingUntil) { x.song = x.coming; x.coming = null; x.pos = x.song.cue || 0; x.plays = !!x.playAfter; if (x.plays) { x.was = true; sim.starts.push([sim.now, d, x.song.id, "continue"]) } }
+            if (x.coming && sim.now >= x.loadingUntil) { x.song = x.coming; x.coming = null; x.pos = x.song.cue || 0; x.plays = !!x.playAfter; if (x.plays) { x.was = true; sim.starts.push([sim.now, d, x.song.id, x.latch ? "by itself" : "continue"]) } }
+            if (x.latch && x.plays && x.song && x.gain > 0.02) sim.blip = (sim.blip || 0) + ms // heard, and nobody has pressed PLAY
             if (x.plays && x.song) {
                 if (!x.was) sim.starts.push([sim.now, d, x.song.id, "mix"])
                 if (!(x.loop && !x.loopRuns)) x.pos += ms * (1 + pct(d) / 100)

@@ -17,6 +17,7 @@ spec.loader.exec_module(bp)
 @unittest.skipUnless(shutil.which("node"), "node required")
 class AutoMix(unittest.TestCase):
     def sim(self, script):
+        script = 'const mixes = u => u.fades.filter(f => f[2] === "in" || f[2] === "out").length;\n' + script
         run = subprocess.run(["node", str(HERE / "auto_mix_sim.js"), str(PAGE)], input=script, capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
@@ -135,7 +136,7 @@ for (const mine of [song(50, 120, 90000), list[1]]) {
   u.run(100000)
   assert.equal(u.deck[2].song, mine); assert.equal(u.deck[2].plays, false)
   assert.equal(u.starts[0][3], "continue"); assert.equal(u.starts[0][1], 1)
-  assert.equal(u.fades.length, 0)
+  assert.equal(mixes(u), 0)
 }
 // four decks: the next free one is taken
 const u = make({list}); u.begin(1, 0); u.run(1000); u.deck[2].song = song(50, 120, 90000)
@@ -152,7 +153,7 @@ assert.deepEqual(v.starts[1].slice(1), [2, 2, "mix"])
         self.sim(self.LIST + """
 // the fader of the other deck is down: the music would stop with the transition. Continue does it, on the same deck
 let u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", 0.02); u.begin(1, 0); u.until(s => s.starts.length === 1)
-assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(u.fades.length, 0)
+assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(mixes(u), 0)
 // four decks: the next one whose fader is up
 u = make({list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.starts.length === 1)
 assert.deepEqual(u.starts[0].slice(1), [4, 2, "mix"])
@@ -163,7 +164,7 @@ for (const [side, x, kind] of [["SendRight", 0.02, "continue"], ["SendRight", 0.
 }
 // it is pulled down when the song is on the deck already: that song is taken off again, and Continue plays it and not the one after it
 u = make({decks: 2, list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "ready"); u.run(3000); u.touchMixer(2, "Volume/Level", 0)
-u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(u.fades.length, 0)
+u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(mixes(u), 0)
 // a player does not know the faders of the mixer it stands beside
 u = make({player: true, list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix")
 """)
@@ -193,6 +194,22 @@ u.until(s => s.starts.length === 1)
 assert.deepEqual(u.starts[0].slice(1), [2, 2, "mix"])
 """)
 
+    def test_a_deck_that_was_emptied_while_it_played(self):
+        self.sim(self.LIST + """
+// Engine keeps PLAY lit there and starts the next song that comes by itself, also when PLAY was switched off on the empty deck. It is not heard, and it waits
+for (const off of [false, true]) {
+  const u = make({decks: 2, list}); u.begin(1, 0); u.deck[2].song = song(50, 120, 90000); u.deck[2].plays = u.deck[2].was = true; u.run(100)
+  u.root.scPress("/Engine/Deck2/Unload"); u.run(100); if (off) u.deck[2].plays = false
+  u.until(s => s.root.scAm.phase === "ready"); u.run(300)
+  assert.equal(u.starts[0][3], "by itself"); assert.ok(!u.blip, "heard for " + u.blip + " ms"); assert.equal(u.deck[2].plays, false); assert.equal(u.deck[2].gain, 1)
+  u.until(s => s.starts.length === 2); assert.deepEqual(u.starts[1].slice(1), [2, 2, "mix"]); assert.ok(u.deck[2].pos < 1000, "from its first bar")
+}
+// one that comes only after we have given up is stopped as well, and does not play over Continue's song
+const u = make({decks: 2, list: [list[0], song(2, 124, 75000, {loadMs: 60000}), list[2]]}); u.begin(1, 0); u.deck[2].song = song(50, 120, 90000); u.deck[2].plays = u.deck[2].was = true; u.run(100)
+u.root.scPress("/Engine/Deck2/Unload"); u.until(s => s.starts.length === 2); u.run(600)
+assert.deepEqual(u.starts.map(s => s[3]), ["continue", "by itself"]); assert.equal(u.deck[2].plays, false); assert.ok(!(u.blip > 300), "heard for " + u.blip)
+""")
+
     def test_a_song_that_is_loaded_again_by_hand_stays(self):
         self.sim(self.LIST + """
 // deck 2 has played it to the end; the DJ takes it from the list once more, to play it again: it is theirs now
@@ -216,7 +233,7 @@ for (const phase of ["ready", "armed"]) {
 let u = make({decks: 4, list, copies: [2]}); u.begin(1, 0); u.root.scDvsOn = [false, false, false, false, true]; u.until(s => s.starts.length === 1)
 assert.equal(u.starts[0][1], 3)
 u = make({decks: 2, list}); u.deck[2].line = true; u.begin(1, 0); u.until(s => s.starts.length === 1)
-assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(u.fades.length, 0)
+assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"]); assert.equal(mixes(u), 0)
 u = make({player: true, list}); u.begin(2, 0); u.until(s => s.starts.length === 1) // a player has its two layers
 assert.deepEqual(u.starts[0].slice(1), [1, 2, "mix"])
 """)
@@ -226,7 +243,7 @@ assert.deepEqual(u.starts[0].slice(1), [1, 2, "mix"])
 let u = make({list, hook: false}); u.begin(1, 0); u.until(s => s.starts.length === 1)
 assert.deepEqual(u.starts[0].slice(1), [1, 2, "continue"], "Continue goes on, with the song it would have taken")
 assert.equal(u.said("play").length, 0)
-u = make({list, hookDies: 1}); u.begin(1, 0) // it answers once and then no more: the old song plays on
+u = make({list, hookDies: 3}); u.begin(1, 0) // it answers until the new song is set up and then no more: the old song plays on
 u.until(s => s.root.scAm.phase === "mix"); u.run(400)
 assert.equal(u.root.scAm.phase, "wait"); assert.ok(u.deck[1].plays)
 """)
@@ -236,7 +253,7 @@ assert.equal(u.root.scAm.phase, "wait"); assert.ok(u.deck[1].plays)
 const list = [song(1, 120, 80000), song(2, 124, 75000, {loadMs: 300000}), song(3, 118, 90000)]
 const u = make({decks: 2, list}); u.begin(1, 0)
 u.until(s => s.said("end").length === 1)
-assert.equal(u.fades.length, 0); assert.ok(!(u.longestQuiet > 0))
+assert.equal(mixes(u), 0); assert.ok(!(u.longestQuiet > 0))
 u.until(s => s.starts.length === 1, 5000)
 assert.equal(u.starts[0][3], "continue")
 // it comes long after we have given up: it is ours, and the next time it is taken instead of a new one

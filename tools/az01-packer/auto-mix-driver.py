@@ -10,6 +10,7 @@ Cases (AM_CASES, default "list"):
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
+  emptied deck 2 was emptied while it played: Engine would start the next song there by itself. It is not heard before the transition
   mod     the Mod Automix DJ is on (JP11, installed by SFX_BEFORE, with auto_mix=1 in SFX_SETTINGS): ours keeps out of the way, and the Mod mixes
   night   AM_NIGHT songs (default 60) with Engine's memory before and after
 Every song has its own mark on each beat (two kinds in turn), so both are found in the sum of the outputs."""
@@ -579,6 +580,42 @@ def case_shut(names, ends):
         check(not any(q["phase"] == "mix" for q in w.looks), "%s: no transition" % what, sorted({(q["phase"], q["why"]) for q in w.looks}))
     quiet_decks()
     console()
+
+
+def case_emptied(names, ends):
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=2")
+    quiet_decks()
+    console()
+    begin(names[8], 2)
+    time.sleep(1.5)
+    js("(root.scPress('/Engine/Deck2/Unload'), 1)")
+    time.sleep(0.6)
+    say("INFO", "deck 2 after it was emptied", [tr("/Engine/Deck2/Track/SongLoaded"), tr("/Engine/Deck2/PlayState")])
+    tr("/Engine/Deck2/Play", False)
+    w = Watch()
+    w.start()
+    begin(names[2], 1)
+    time.sleep(1)
+    tr("/Engine/Deck1/Track/SetSongPosition", 1 - 30.0 / w.last()["decks"][0]["len"], "value")
+    v = w.wait(lambda v: v["phase"] == "ready", 25)
+    if check(v, "the next song is there", (w.last() or {}).get("why")):
+        i = DECKS.index(v["into"])
+        time.sleep(1.5)
+        x, _ = heard(v["frames"] - 5 * RATE, 6 * RATE)
+        q = w.last()
+        check(v["into"] == 2 and q["phase"] == "ready" and not q["decks"][i]["plays"] and q["decks"][i]["pos"] < 1, "it waits at its beginning", (v["into"], q["phase"], q["decks"][i]["pos"]))
+        m = w.wait(lambda v: v["phase"] == "mix", 30)
+        end = m and w.wait(lambda v: v["phase"] == "wait", 30)
+        check(end and end["decks"][i]["plays"] and end["decks"][i]["song"] == names[3], "and comes in with the transition", end and end["why"])
+        time.sleep(3)
+        full, _ = heard(frames() - 2 * RATE, 2 * RATE)
+        loud = [float(np.percentile(echo(y, RATE, 1), 99.95)) for y in (x, full)]
+        check(loud[0] < 0.06 * loud[1], "nothing of it was heard while it was loaded", "its beats %.4f of %.4f" % tuple(loud))
+        plays = [q["frames"] for q in w.looks if q["phase"] == "load" and q["decks"][i]["plays"]]
+        say("INFO", "Engine had started it by itself", "%d looks" % len(plays))
+    w.stop = True
+    quiet_decks()
 
 
 ROW = "find(o => o.objectName === 'EngineX_Continue')"
