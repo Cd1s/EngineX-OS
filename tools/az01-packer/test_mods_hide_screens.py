@@ -1,23 +1,28 @@
 """Which EngineX lines does each Mod of the registry hide?
 
-A Mod replaces a whole screen file, so a line we add to that file later is gone while the Mod is on, and nothing says so: the Mod's
-manifest names the stock Engine it needs, not the EngineX screens it was made from. This compares every file a listed Mod replaces
-with the stock file and with the file of the English pack built from this tree. It fails when a Mod hides a line of ours, or brings
-back a stock line we took out, that is not in KNOWN. Then tell the Mod's author and put the case into KNOWN with the reason, or make the
-change in a file the Mod does not replace. Mods belong to their authors: nothing here changes one.
+A Mod brings a whole copy of a screen, made from the version its author had. Up to 5.4.0.5 r7 every line we added to that screen later was
+gone while the Mod was on. From r8 on a unit lays what changed since then into the copy (pkg/mods, carry.go), and only what the author has
+changed too stays theirs. This looks at the screens as a unit shows them: every file a listed Mod replaces, fitted to the English pack
+built from this tree, is compared with the stock file and with ours. It fails when a line of ours is missing, or a stock line we took out
+is back, that is not in KNOWN. Then look whether the unit could have kept it (internal/qmlpage), tell the Mod's author, and put the case
+into KNOWN with the reason. Mods belong to their authors: nothing here changes one.
 """
 import collections
 import json
 import legacy_names as legacy
+import os
 import packs_once
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 QRC = Path(legacy.LAB) / "5.4.0/qrc"
+PAGES = Path(legacy.LAB) / "page-history.tar.xz"
 MODS = REPO / "docs/mods"
 
 # "<id> <version>" -> (why it is known, {file: how many lines it hides or brings back}, None for a Mod that draws every screen its own
@@ -63,6 +68,17 @@ def hidden(stock, ours, mod):
     return sorted((ours - stock - (mod - stock)).elements()), sorted(((stock - ours) & (mod - ours)).elements())
 
 
+def fitted(packs, packages, out):
+    """The screens of all packages as a unit with these packs shows them: {"<id> <version>": folder}"""
+    ui = packs.parent / "ui"
+    ui.mkdir()
+    (ui / "packs").symlink_to(packs)
+    done = subprocess.run(["go", "test", "./pkg/mods/", "-run", "TestFitTheScreensOfThePackages", "-count=1", "-v"], cwd=REPO, capture_output=True, text=True,
+                          env={**os.environ, "MODS_FIT": f"{ui}:{packages}:{out}"})
+    assert done.returncode == 0 and "--- PASS" in done.stdout, done.stdout[-3000:] + done.stderr[-1000:]
+    return {folder.name: folder for folder in out.iterdir()}
+
+
 def replaced(package):
     """(manifest, {path in the interface: the Mod's text}) of a Mod package, read in memory only."""
     with tarfile.open(package) as tar:
@@ -93,7 +109,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(hidden("a: 1\n", "a: 1\na: 1\nb: 2\nb: 2\n", "a: 1\nb: 2\n"), (["a: 1", "b: 2"], []))
 
 
-@unittest.skipUnless(QRC.is_dir(), "needs the stock 5.4.0 QML of the firmware lab")
+@unittest.skipUnless(QRC.is_dir() and PAGES.is_file() and shutil.which("go"), "needs Go, the stock 5.4.0 QML and the screens of the released versions of the firmware lab")
 class RegistryTest(unittest.TestCase):
     def test_no_mod_hides_a_line_of_ours_that_is_not_known(self):
         registry = json.loads((MODS / "registry.json").read_text(encoding="utf-8"))["mods"]
@@ -101,9 +117,10 @@ class RegistryTest(unittest.TestCase):
         problems, seen = [], set()
         with tempfile.TemporaryDirectory() as tmp:
             packs = Path(tmp) / "packs"
-            built = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(QRC), "--out", str(packs)],
+            built = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--history", str(PAGES), "--qrc", str(QRC), "--out", str(packs)],
                                    capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
+            shown = fitted(packs, MODS / "packages", Path(tmp) / "shown")
             for entry in registry:
                 manifest, files = replaced(MODS.parent / entry["downloadUrl"])
                 name = f"{manifest['id']} {manifest['version']}"
@@ -112,6 +129,7 @@ class RegistryTest(unittest.TestCase):
                     stock, ours = QRC / path, packs / "en" / path
                     if not ours.is_file():   # a file of the Mod's own, or a stock file we do not touch
                         continue
+                    text = (shown[name] / path).read_text(encoding="utf-8")
                     lost, back = hidden(stock.read_text(encoding="utf-8") if stock.is_file() else "", ours.read_text(encoding="utf-8"), text)
                     if not lost and not back:
                         continue
