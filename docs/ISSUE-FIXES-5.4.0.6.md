@@ -30,6 +30,10 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **Auto Mix says which fader it is waiting for** | `tools/ui-mod/auto_mix.qml`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv`, `tools/az01-packer/auto-mix-driver.py` | 1376 | 3adbd59a8, f88f1434a, f80470e56, 9558bf38f | the line on a unit with a mixer |
 | **A song that starts while one of our loads is on its way keeps playing (#536)** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/build_packs.py`, `docs/remote-load-api.md`, `tools/shadow-twin/check_locked_deck.py` | 1377 | 4c972770c, 0ecb1907f | the slow stick on a unit |
 | **#587, Open Decks Manager by AEON for all 16 models, in the Mod list** | `docs/mods/src/open-decks/`, `docs/mods/registry.json`, `tools/mods/build_official_mods.py`, `tools/shadow-twin/check_open_decks.py`, `tools/shadow-twin/twin.py` | 1378 | 15593bb7f | the other models than SC LIVE 4 |
+| **A rekordbox stick that is full to its last MB shows its songs, from a library on the unit** | `pkg/bridge/noroom.go`, `pkg/bridge/mount.go`, `pkg/bridge/writeback.go`, `internal/cli/rbbridge.go`, `internal/cli/rbbridge_import.go`, `tools/edisksd-hook/edisksd_hook.c`, `pkg/webui/media_prompt.go`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv` | 1379–1385 | 351294e3b, e41023a93, 046d94737, 8e6fd5f53 | a stick filled up on a computer: songs, a hot cue, Eject, again; then with room |
+| **A damaged number of cues or loops is an error and never fewer cues** | `pkg/enginedb/display.go`, `pkg/enginedb/enginedbtest/damaged.go`, `pkg/webui/hotcues.go` | 1386, 1387 | a651b73fc, 0051b44de | none |
+| **Loading a song and ejecting adds no memory cue to rekordbox's files** | `pkg/bridge/writeback.go` | 1388 | 5ca359ac8 | a real rekordbox 7 stick with a song without a grid and a memory cue |
+| **A Stems FX pad press while the deck reads a block keeps its echo** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/test_stem_fx_hook.c` | 1389 | ef1b8330e | by ear on a unit |
 
 ## 1b. Deferred to the next update
 
