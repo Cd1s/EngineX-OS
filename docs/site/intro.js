@@ -555,7 +555,7 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r8 的新内容", "t": "{v} r8 的新內容", "e": "New in {v} r8" },
+    "title": { "s": "{v} r8 与 r9 的新内容", "t": "{v} r8 與 r9 的新內容", "e": "New in {v} r8 and r9" },
     "items": [
       {
         "s": "**CDJ-3000 与碟机联机**：CDJ 能打开碟机里的磁盘，看到碟机的碟轨和拍子；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",

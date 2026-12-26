@@ -225,6 +225,12 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #576, #548, Stems of an iTunes `.m4a` made on a computer lie on the song** | `tools/stems/drive_stems.py` | 1317 | `3296a4784` | a song bought in iTunes: one part alone and back, no jump |
 | **r8: discussion 554, the console asked for the code after every QR code, and for ever after HTTPS** | `pkg/webui/server.go`, `pkg/webui/index.html`, `pkg/webui/console_pin.go` | 1318, 1319 | `e5ddc77ab`, `d0549b546` | an iPhone that scans the code three times; HTTPS and then the usual address |
 | **r8: #333, a dusty record and another maker's record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1320 | `90ed23bc8` | a well-used Traktor MK2 record on Deck 2, then one of another maker |
+| **r9: #506, a song loaded while its record runs is heard at once (r8: up to two seconds of silence)** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/dvs_motion.h`, `tools/ui-mod/dvs_rt.h`, `tools/dvs/dvsd.c` | 1321 | `8357424a4` | ten LOADs in a row while the record runs; both decks at the same time |
+| **r9: #506, numbers too small to be normal count as zero in Engine and in the record service** | `tools/ui-mod/flush_zero.h`, `tools/ui-mod/engine_ui_hook.c`, `tools/dvs/dvsd.c`, `tools/az01-packer/release-gate.sh`, `tools/az01-packer/release-gate-gen2.sh` | 1322 | `88f578f4a`, `a9131fd9b` | the missing line in a journal; an hour with two records |
+| **r9: #583, the preview on two linked players** | `tools/ui-mod/build_packs.py` (`scStartPreview`, `scHandFaders`) | 1323 | `9376566fc` | preview from each of the four layers, `Show Linked Player` on and off |
+| **r9: #583, the channels of an X1800 / X1850** | `tools/ui-mod/build_packs.py` (`scAskMixer`), `pkg/webui/tracklist.go`, `pkg/stagelinq/stagelinq.go` | 1324, 1325, 1326, 1327 | `a3d3e821f`, `4ff50d0f4`, `d660ca897`, `4d348333a` | players on first, the mixer last: channels can be chosen on both |
+| **r9: #506, a needle put down near its old place** | `tools/dvs/dvs_decoder.c` | 1328 | `8776b3489` | ten needle drops two seconds beside the old place |
+| **r9: #333, quick changes of record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1329 | `649498bae` | a Traktor MK2 and a Serato record in quick turn on Deck 2 |
 
 ## 1b. Deferred to the next update
 
