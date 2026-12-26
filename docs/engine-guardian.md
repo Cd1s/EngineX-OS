@@ -123,7 +123,10 @@ runs `--watch`, so the flag stays accepted.
   `Artwork/` and gives each song the number of its cover, for one second at most,
   without opening a song. For the internal library this happens when Engine
   starts (`--normalize-reserve`). A song that has a cover by then keeps it; nothing else
-  in a row changes.
+  in a row changes. Before a picture is moved its SHA-1 is compared with its name,
+  and the size and time of the song's file with what they were when the picture was
+  made: when either differs, the song is looked at again. A picture that cannot be
+  moved stays in the list for three mounts.
 - History supports listId/historylistId references and recognized session date
   columns, with descending ID as a fallback/tiebreaker. An explicit full heal
   retains the newest 50 visible sessions by default (sessions deleted on the
