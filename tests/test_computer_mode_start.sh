@@ -283,6 +283,20 @@ want 'what the panel said is in the log' grep -q 'VIEW not pressed (9F 10); butt
 want 'the port is closed' grep -qx closed "$T_CALLS.amidi"
 over; rm -f "$W/snd/platform-ff190000.serial"; boot; start; want 'no panel port' in_engine; over
 echo 'PASS button'
+# A Gen-2 activation can start the panel listener while the stock Engine still
+# owns the port.  The first VIEW event must survive into pre, even if the panel
+# is silent by then; cm_button consumes the saved stream and ends the listener.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; printf '9F 10 7F\n' > "$T_PANEL"
+sh "$GUARD" panel-listen >> "$W/log" 2>&1 & pids+=("$!")
+for _ in {1..50}; do [ -e "$R/enginex/computer-mode-panel-hit" ] && break; sleep .1; done
+want 'the early listener saw VIEW' test -e "$R/enginex/computer-mode-panel-hit"
+: > "$T_PANEL"
+start; want 'an early VIEW enters Computer Mode' in_computer_mode
+want 'the early listener port is closed' no pgrep -f "$B/amidi" > /dev/null
+want 'the early listener timing is logged' grep -q 'listened .* from power-on; press second ' "$W/log"
+over; rm -f "$W/reason"
+echo 'PASS early listener'
 # a panel whose port hangs holds nothing up, neither the button's three seconds nor the way in
 : > "$W/snd/platform-ff190000.serial"
 for word in button always; do
@@ -295,4 +309,6 @@ for word in button always; do
 done
 echo 'PASS a control panel that hangs'
 [ ! -e /run/enginex/computer-mode ] || fail 'the test wrote to the host'
+want 'Gen-2 activation has an out-of-service early listener' grep -q 'enginex-computer-mode-panel.service' "$ROOT/tools/az01-packer/build-data-bundle.py"
+want 'activation gates the listener on button' grep -q 'computer_mode_panel=1' "$ROOT/tools/az01-packer/build-data-bundle.py"
 echo 'PASS all'
