@@ -34,6 +34,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **A damaged number of cues or loops is an error and never fewer cues** | `pkg/enginedb/display.go`, `pkg/enginedb/enginedbtest/damaged.go`, `pkg/webui/hotcues.go` | 1386, 1387 | a651b73fc, 0051b44de | none |
 | **Loading a song and ejecting adds no memory cue to rekordbox's files** | `pkg/bridge/writeback.go` | 1388 | 5ca359ac8 | a real rekordbox 7 stick with a song without a grid and a memory cue |
 | **A Stems FX pad press while the deck reads a block keeps its echo** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/test_stem_fx_hook.c` | 1389 | ef1b8330e | by ear on a unit |
+| **discussion 554, Track Gain on Load: readings found again after a new export; FAT32 and the time zone; a pulled card** | `pkg/analyzer/loudness_byfile.go`, `loudness_sidecar.go`, `pkg/webui/track_gain_refind.go`, `track_gain_queue.go`, `track_gain_backfill.go`, `track_gain_drive.go` | 1390–1392 | 4137d6b77, d6c8d30f2 | an SC LIVE 4 whose card was exported anew |
 
 ## 1b. Deferred to the next update
 
