@@ -8,8 +8,9 @@ opens it over the link. Checked:
   * with the RGB waveform style: whether B's rows have theirs, no .rgb file on the stick, and A's list keeps its own;
   * a LOAD on B ends loaded and analysed.
 --big N: a stick of N songs instead, scrolled from top to bottom on B: the time until each screen has its titles and its
-waveforms, the longest stop of either player's screen, and a LOAD on each player in the middle. Then --cut takes the
-network away in the middle and --pull the stick. --engine-stick: a stick with an Engine library and nothing of rekordbox's.
+waveforms, the longest stop of either player's screen, and a LOAD on each player in the middle. Then --hang keeps the link
+and drops only what is sent to A's EngineX service (a service that hangs), --cut takes the network away (Engine's own
+reading of the list stops then, too: compare with a run of --old-b), and --pull takes the stick. --engine-stick: a stick with an Engine library and nothing of rekordbox's.
 
   SHADOW_TWIN_WORK=<fresh dir> SHADOW_TWIN_BOARD=JP13 enginex-run sandbox -- python3 tools/shadow-twin/check_link_list_waves.py
 --reuse takes the suite, packs, hook and stick an earlier run of the work directory made. --old-a / --old-b <tree> give that
@@ -214,9 +215,16 @@ class Check:
             subprocess.run(twin.ns_chroot_cmd(s, "touch /run/enginex-rbx-analysis-trace"), check=False)
         with self.as_of(self.args.old_a):
             self.b.start([VOL])
-        twin.wait_engine_ready("B")
+        if twin.PLAYER:
+            twin.wait_engine_ready("B")
+        else:  # a console has no role beside another one: its own screen says when it is ready
+            crn.wait_ui_pack_ready("B")
         self.style("B", "3band")  # as A has it: the pictures are compared
         time.sleep(3)
+
+    def asked(self) -> list[str]:
+        """B's hook says one line a question about a row (the analysis trace)."""
+        return [x for x in (twin.WORK / "B/logs/engine.log").read_text(errors="replace").splitlines() if "linked list row" in x]
 
     def screenful(self, side: str, at: int, seconds: float = 8.0) -> tuple[float, float | None]:
         """Row at of the list: the time until the screen there has its titles, and until it has its waveforms."""
@@ -227,10 +235,11 @@ class Check:
             took = time.monotonic() - t0
             if there and titles is None:
                 titles = took
-            if titles is not None and (shown and drawn == shown or self.args.expect_none):
-                return titles, None if self.args.expect_none else took
+            none = self.args.expect_none and side == "B"  # that list is not expected to have them
+            if titles is not None and (shown and drawn == shown or none):
+                return titles, None if none else took
             if took >= seconds:
-                if not self.args.expect_none and len(self.stuck) < 4:  # which rows, for a look afterwards
+                if not none and len(self.stuck) < 4:  # which rows, for a look afterwards
                     self.stuck.append(at)
                     print(f"  {side} at row {at}: {twin.evj(side, ROWS, timeout=60)} after {seconds:.0f} s", flush=True)
                     self.screen(side, f"stuck-{at}")
@@ -300,13 +309,31 @@ class Check:
         twin.ev("A", GAPS, timeout=60)
         self.pages("B", positions[half:], "B scrolled, A playing")
         print(f"rows filled on the stick: {files} before, {self.stick_state()[1]} after", flush=True)
+        if self.args.hang:  # Engine Link goes on, the other player's service takes the question and never answers
+            net = f"ip netns exec {twin.SIDE_CFG['A']['netns']} iptables"
+            rule = "INPUT -p tcp --dport 8080 -j DROP"
+            twin.ev("B", OPEN, timeout=60)
+            twin.ev("B", GAPS, timeout=60)
+            asked = self.asked()
+            twin.sh(f"{net} -I {rule}")
+            try:
+                # rows this run has not been at, so that nothing is kept of them
+                self.pages("B", [p + step // 2 for p in positions[:20]], "B scrolled, A's service hangs")
+            finally:
+                twin.sh(f"{net} -D {rule}")
+            new = self.asked()[len(asked):]
+            gap = twin.evj("B", "JSON.stringify(root.rtBench.gap)", timeout=60)
+            print(f"A's service hangs: {len(new)} questions in 20 screens: {[x.split('list row ')[1] for x in new[:8]]}", flush=True)
+            self.expect(1 <= len(new) <= 10, f"the hung deck is left alone after two rows ({len(new)} questions)")
+            self.expect(gap < 1500, f"B's screen never stood still for 1.5 s ({gap} ms)")
+            time.sleep(6)
+            self.pages("B", [p + step // 3 for p in positions[-12:]], "B scrolled, A's service back")
         if self.args.cut:  # the other player's cable, pulled in the middle of scrolling
             twin.ev("B", OPEN, timeout=60)
             twin.ev("B", GAPS, timeout=60)
             twin.sh(f"ip -n {twin.SIDE_CFG['A']['netns']} link set eth0 down")
             try:
                 self.pages("B", [p + 3 for p in positions[:12]], "cable out")
-                self.expect(twin.evj("B", "JSON.stringify(root.rtBench.gap)", timeout=60) < 1500, "B's screen never stood still for 1.5 s")
             finally:
                 twin.sh(f"ip -n {twin.SIDE_CFG['A']['netns']} link set eth0 up")
         if self.args.pull:
@@ -405,6 +432,7 @@ def main() -> int:
     ap.add_argument("--old-a", type=Path)
     ap.add_argument("--old-b", type=Path)
     ap.add_argument("--big", type=int, default=0, help="songs of a big stick, scrolled")
+    ap.add_argument("--hang", action="store_true")
     ap.add_argument("--cut", action="store_true")
     ap.add_argument("--pull", action="store_true")
     ap.add_argument("--engine-stick", action="store_true")
