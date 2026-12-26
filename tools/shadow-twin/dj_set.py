@@ -246,7 +246,10 @@ def plug(side: str) -> None:
     vol = VOL[side]
     point = twin.WORK / side / "root/media" / vol
     in_ns(side, "mkdir", "-p", str(point))
-    in_ns(side, "mount", "-o", "loop,utf8=1,shortname=mixed", str(twin.WORK / f"{vol}.img"), str(point))
+    if side == "A" and os.environ.get("GAP_STICK_MS"):
+        in_ns(side, "mount", "-o", "utf8=1,shortname=mixed", slow_stick(twin.WORK / f"{vol}.img"), str(point))
+    else:
+        in_ns(side, "mount", "-o", "loop,utf8=1,shortname=mixed", str(twin.WORK / f"{vol}.img"), str(point))
     if vol.startswith("RB"):
         tmp = twin.WORK / side / "tmp"
         if not (tmp / "rb-bridge").is_symlink():
@@ -258,7 +261,37 @@ def plug(side: str) -> None:
 
 
 def unplug(side: str) -> bool:
-    return not in_ns(side, "umount", "-l", str(twin.WORK / side / "root/media" / VOL[side]), check=False).returncode
+    gone = not in_ns(side, "umount", "-l", str(twin.WORK / side / "root/media" / VOL[side]), check=False).returncode
+    if side == "A" and SLOW_STICK:
+        drop_slow_stick()
+    return gone
+
+
+SLOW_STICK: dict = {}
+
+
+def slow_stick(img: Path) -> str:
+    """The stick's image behind a device that can be made slow (dm-delay), for GAP_STICK_MS."""
+    name = f"gapstick-{os.getpid()}"
+    loop = subprocess.run(["losetup", "-f", "--show", str(img)], check=True, capture_output=True, text=True).stdout.strip()
+    sectors = subprocess.run(["blockdev", "--getsz", loop], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["dmsetup", "create", name, "--table", f"0 {sectors} delay {loop} 0 0"], check=True)
+    SLOW_STICK.update(name=name, loop=loop, sectors=sectors)
+    return f"/dev/mapper/{name}"
+
+
+def stick_delay(ms: int) -> None:
+    """Every request to the stick waits that long from now on."""
+    s = SLOW_STICK
+    subprocess.run(["dmsetup", "suspend", s["name"]], check=True)
+    subprocess.run(["dmsetup", "load", s["name"], "--table", f"0 {s['sectors']} delay {s['loop']} 0 {ms}"], check=True)
+    subprocess.run(["dmsetup", "resume", s["name"]], check=True)
+
+
+def drop_slow_stick() -> None:
+    subprocess.run(["dmsetup", "remove", "--retry", "--deferred", SLOW_STICK["name"]], check=False)
+    subprocess.run(["losetup", "-d", SLOW_STICK["loop"]], check=False)
+    SLOW_STICK.clear()
 
 
 # ----------------------------------------------------------------------------------------------------- inside the Engine
@@ -499,7 +532,7 @@ class Watch:
         for s, path in ((o, "/v1/enginex/shadow"), (SIDE_OF[n], "/peer/decks")):
             r = subprocess.run(["nsenter", "-t", str(twin.init_pid_of(s)), "-n", "curl", "-s", "-m", "4", "http://127.0.0.1:8080" + path], capture_output=True, text=True).stdout
             try:
-                say("STATE", what=key, side=s, service=[d for d in json.loads(r)["decks"] if d.get("deck") == n])
+                say("STATE", what=key, side=s, service=[d for d in json.loads(r)["decks"] or [] if d.get("deck") == n])  # null: no lane left
             except (ValueError, KeyError):
                 say("STATE", what=key, side=s, service=r[:300])
 
@@ -1452,7 +1485,108 @@ def only_lock(dj: Dj, w: Watch) -> None:
     say("ONLY", name="lock", done=True)
 
 
-ONLY = {"lock": only_lock, "stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed}
+def only_copy_gap(dj: Dj, w: Watch) -> None:
+    """A deck of A plays and B shows it. Its lane there has to stay: (1) while A's screen is held up for set times, as by a long
+    job on it (GAP_HOLDS, ms), with A's audio playing on; (2) while songs are loaded on A's other deck again and again (GAP_LOADS
+    of them, from the stick and, with --stream, from the stand-in for TIDAL). With the loads: GAP_LOAD_HOLD=2500 holds A's screen
+    that long at each; GAP_SLOW=3.2 with GAP_SLOWPY=<a script that slows a process's threads> makes A's Engine and service slower;
+    GAP_STICK_MS=30 makes every request to A's stick wait. Last, the other deck is ejected GAP_EJECTS times."""
+    a, b = U["A"], U["B"]
+
+    def lane_changes(since_ms: float) -> list:
+        """(ms, ready) of B's copy of deck 1, from since_ms on."""
+        return [(ms, v) for ms, n, k, v in list(b.hist) if n == 1 and k == "ready" and ms >= since_ms]
+
+    def wait_lane(seconds: float = 40) -> bool:
+        end = time.time() + seconds
+        while time.time() < end and not (b.get(1, "ready") and dj.playing(1)):
+            time.sleep(0.1)
+        return bool(b.get(1, "ready"))
+
+    def hold_screen(ms: int) -> float:
+        """A's screen does nothing for that long, starting at once; when it began (ms)."""
+        return float(a.js("var k=Qt.createQmlObject('import QtQml;Timer{interval:20;running:true;property var cb;onTriggered:{cb();destroy()}}',root);"
+                          f"k.cb=function(){{var t=Date.now();while(Date.now()-t<{ms}){{}}}};return String(Date.now()+20)", timeout=60))
+
+    w.acted[1] = w.acted[3] = time.time() + 10 ** 6  # this script judges by itself
+    dj.load(1, STICK_A[0], "STICKA", "browse")
+    dj.play(1)
+    seeked = time.time()
+    if not wait_lane():
+        say("GAP", failed="no copy of the playing deck")
+        return
+    time.sleep(2)
+    for hold in [int(x) for x in os.environ.get("GAP_HOLDS", "1500,2500,3500,5000,9000").split(",") if x]:
+        wait_lane()
+        time.sleep(1.5)
+        t0 = hold_screen(hold)
+        time.sleep(hold / 1000 + 10)
+        rows = lane_changes(t0)
+        off = [round(ms - t0) for ms, v in rows if not v]
+        on = [round(ms - t0) for ms, v in rows if v]
+        say("HOLD", screen_held_ms=hold, lane_taken_off_after_ms=off[0] if off else None, back_after_ms=on[0] if off and on else None, deck_plays=dj.playing(1))
+
+    slowers, stop = [], twin.WORK / "out/slow-stop"
+    stop.unlink(missing_ok=True)
+    if os.environ.get("GAP_SLOW"):
+        for pid in (cld.engine_pid("A"), sync_pid("A")):
+            if pid:
+                slowers.append(subprocess.Popen([sys.executable, os.environ["GAP_SLOWPY"], str(pid), os.environ["GAP_SLOW"], str(stop)]))
+        time.sleep(1)
+    songs = [t for t in STICK_A[1:] if t.file.split("-")[0] in ("bea", "cat", "dan", "fay", "eve", "hal")]
+    taken, done, longest = 0, 0, 0
+    stick_ms, load_hold = int(os.environ.get("GAP_STICK_MS") or 0), int(os.environ.get("GAP_LOAD_HOLD") or 0)
+    if stick_ms:
+        stick_delay(stick_ms)
+    try:
+        for i in range(int(os.environ.get("GAP_LOADS", "20"))):
+            if time.time() - seeked > 100 or not dj.playing(1):
+                a.js(f"W.P('/Engine/Deck{at(1)}/Track/SetSongPosition').value=0.02;W.P('/Engine/Deck{at(1)}/Play').state=true;return 'x'")
+                seeked = time.time()
+            if not wait_lane():
+                say("GAP", failed="the lane of the playing deck did not come back", load=i)
+                break
+            t, src = (STREAMED[(i // 3) % 2], "STICKA") if STREAM and i % 3 == 2 else (songs[i % len(songs)], "STICKA")
+            if stick_ms:  # a song that was not read for a while: nothing of the stick's files is in memory
+                in_ns("A", "sh", "-c", f"find {twin.WORK / 'A/root/media/STICKA'} -type f -exec dd if={{}} iflag=nocache count=0 status=none \\;", check=False)
+            stalls_before = len(a.stalls)
+            since = float(a.js("return String(Date.now())", timeout=60))
+            dj.load(3, t, src, "browse")
+            if load_hold:  # a long job on the screen with the load: GAP_LOAD_HOLD ms
+                hold_screen(load_hold)
+                time.sleep(load_hold / 1000 + 1)
+            time.sleep(1.5)
+            done += 1
+            stalls = [g for _, g in a.stalls[stalls_before:]]
+            longest = max([longest, *stalls])
+            rows = lane_changes(since)
+            off = [round(ms - since) for ms, v in rows if not v]
+            if off:
+                taken += 1
+                say("TAKEN", load=i, track=t.file, after_ms_from_load_start=off[0], back=[round(ms - since) for ms, v in rows if v][:1], a_stalls_ms=stalls)
+            else:
+                say("KEPT", load=i, track=t.file, a_stalls_ms=stalls)
+    finally:
+        if stick_ms:
+            stick_delay(0)
+        stop.write_text("stop")
+        for p in slowers:
+            p.wait(timeout=30)
+    emptied = []  # a deck that really loses its song: how soon its lane on B is empty
+    for i in range(int(os.environ.get("GAP_EJECTS", "5"))):
+        dj.load(3, songs[i % len(songs)], "STICKA", "browse")
+        time.sleep(1.5)
+        t = time.time()
+        a.js(f"W.P('/Engine/Deck{at(3)}/Unload').state=true;return 'x'")
+        while time.time() < t + 8 and b.get(3, "L"):
+            time.sleep(0.05)
+        emptied.append(None if b.get(3, "L") else round(time.time() - t, 2))
+    say("ONLY", name="copy-gap", loads=done, lane_taken_off=taken, longest_screen_stall_ms=longest, slow=os.environ.get("GAP_SLOW"), stick_ms=stick_ms or None,
+        load_hold_ms=load_hold or None, ejected_lane_empty_after_s=emptied)
+
+
+ONLY = {"lock": only_lock, "stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed,
+        "copy-gap": only_copy_gap}
 
 
 # ------------------------------------------------------------------------------------------------------------------ main
