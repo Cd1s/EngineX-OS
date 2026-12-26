@@ -224,9 +224,10 @@ func loudnessFinite(e LoudnessEntry) bool {
 	return !math.IsNaN(e.LUFS) && !math.IsInf(e.LUFS, 0) && !math.IsNaN(e.PeakDB) && !math.IsInf(e.PeakDB, 0)
 }
 
-// SameLoudness says whether two entries are the same reading (level, peak and file stamp; not when or where).
+// SameLoudness says whether two entries are the same reading (level, peak and file stamp; not when or where). One that
+// was only found by the file is not the same as one that was measured, for the other decks would measure it once more.
 func SameLoudness(a, b LoudnessEntry) bool {
-	return a.LUFS == b.LUFS && a.PeakDB == b.PeakDB && a.Stamp == b.Stamp
+	return a.LUFS == b.LUFS && a.PeakDB == b.PeakDB && a.Stamp == b.Stamp && a.Guess == b.Guess
 }
 
 // PreferLoudness says whether reading a of a track should replace reading b of the same track, from another copy.

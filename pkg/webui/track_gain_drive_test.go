@@ -274,6 +274,46 @@ func TestLoudnessDriveTwoDecksShareACard(t *testing.T) {
 	}
 }
 
+// After a new export deck A knows a song by its file only, and the card carries that mark. The song is heard on deck A and
+// is as loud as it was: the card says so from then on, and deck B takes a reading that needs no second measurement.
+func TestLoudnessDriveAHeardGuessIsMeasuredForTheOthersToo(t *testing.T) {
+	f := newTdFix(t, 2)
+	a := f.deck(t, "A")
+	guess := analyzer.LoudnessEntry{TrackLoudness: analyzer.TrackLoudness{LUFS: -11, PeakDB: -1, PeakKnown: true, Source: analyzer.LoudnessBS1770},
+		Stamp: tdStamp(t, f.files[1]), When: time.Now().Unix() - 60, Guess: true}
+	other := guess
+	other.Stamp = tdStamp(t, f.files[2])
+	a.use()
+	if n, err := analyzer.ImportLoudness(tdUUID, map[int64]analyzer.LoudnessEntry{1: guess, 2: other},
+		func(int64, analyzer.LoudnessEntry, bool, analyzer.LoudnessEntry) bool { return true }); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if res := a.sync(t, f); !res.wrote || !f.driveCopy(t)[1].Guess {
+		t.Fatalf("the guess on the card: %+v", res)
+	}
+	b := f.deck(t, "B")
+	if res := b.sync(t, f); res.imported != 2 {
+		t.Fatalf("deck B's import: %+v", res)
+	}
+	f.measure(t, a, 1, -11)
+	if res := a.sync(t, f); !res.wrote {
+		t.Fatalf("deck A has heard track 1: %+v", res)
+	}
+	if m := f.driveCopy(t); m[1].Guess || m[1].LUFS != -11 || !m[2].Guess {
+		t.Fatalf("the card: %+v", m)
+	}
+	b.sync(t, f)
+	b.use()
+	if e, ok := analyzer.LookupLoudnessEntry(tdUUID, 1); !ok || e.Guess || e.LUFS != -11 {
+		t.Fatalf("deck B, track 1: %v %+v", ok, e)
+	}
+	for _, d := range []*tdDeck{a, b, a} {
+		if res := d.sync(t, f); res.wrote || res.imported != 0 {
+			t.Fatalf("deck %s after both synced: %+v", d.name, res)
+		}
+	}
+}
+
 // tdLog collects log lines from every goroutine.
 type tdLog struct {
 	mu sync.Mutex
