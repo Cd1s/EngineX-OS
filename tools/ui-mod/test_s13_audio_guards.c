@@ -324,11 +324,11 @@ static void test_what_was_late(void) {
     gap_round(0, 0, 1000, 1000, 256);
     gap_round(0, 0, 1000, 1000, 256);
     assert(!sc_gap_read(&sound_gap, &turn, &t));               /* no gap */
-    gap_round(0, 30000, 1000, 0, -EPIPE);                      /* the block waited for somebody */
+    gap_round(0, 30000, 1100, 0, -EPIPE);                      /* the block waited for somebody; 100 us more than asked for below: getrusage cuts to whole us, twice */
     assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 31000 && t.work >= 1000 && t.work < 15000 && t.card >= 1000 && t.lasts == 10000);
     assert(!sc_gap_read(&sound_gap, &turn, &t));               /* told once */
     gap_round(0, 0, 0, 0, 256);
-    gap_round(0, 0, 30000, 0, -EPIPE);                         /* too much to do */
+    gap_round(0, 0, 30100, 0, -EPIPE);                         /* too much to do */
     assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 30000 && t.work >= 30000);
     gap_round(0, 0, 0, 0, 256);
     gap_round(25000, 0, 0, 0, -EPIPE);                         /* it was not let on, or Engine waited */
