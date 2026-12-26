@@ -14,6 +14,7 @@
  *  4. a held record holds the deck exactly still; a start is followed within 2 ms; a deck that was handed back to its
  *     jog during a long stop, and is taken over 13 to 150 ms after the record started, is exactly on the record again;
  *  5. any mix of capture and deck block sizes keeps the movement whole and adds no lasting delay;
+ *  7. a record that ran down to a stop under a hand or with its motor is told from a needle that was lifted while it turned;
  *  6. inputs: a record is told from music, noise and a mono tone; a deck goes to its record and stays there.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -400,6 +401,46 @@ static void no_angle(void) {
     CHECK(fabs(fabs(far) - 1000.0) < 10.0, "after a sample with nothing in it the record is followed for %.1f of 1000 turns", far);
 }
 
+/* How did the tone go? (#506) What the page goes by when a song was loaded while the record was silent: the needle is still in its groove, or it may come down anywhere. */
+struct ends { const char *name; int rests; double stop, back; int lift; double hum, hops; };
+static void rests(const char *profile, double level, double noise) {
+    static const struct ends all[] = {
+        {"a hand stops it in 15 ms", 1, 0.015, 0, 0, 8, 0}, {"in 40 ms", 1, 0.04, 0, 0, 8, 0}, {"in 0.2 s", 1, 0.2, 0, 0, 8, 0}, {"the motor runs down in 2 s", 1, 2.0, 0, 0, 8, 0}, {"with a loud hum", 1, 0.04, 0, 0, 100, 0},
+        {"held after a spin back", 1, 0.03, -3, 0, 8, 0}, {"after a fast one", 1, 0.03, -7, 0, 8, 0}, {"after one with a needle that hops", 1, 0.03, -6, 0, 8, 5000},
+        {"the needle is lifted", 0, 0, 0, 1, 8, 0}, {"lifted, with a loud hum", 0, 0, 0, 1, 100, 0}, {"lifted in a scratch", 0, 0, 2, 1, 8, 0}, {"lifted while it turns back", 0, 0, -1, 1, 8, 0},
+    };
+    struct tc_synth s;
+    assert(tc_synth_open(&s, profile, 90.0));
+    for (size_t n = 0; n < sizeof all / sizeof *all; n++) {
+        const struct ends *e = &all[n];
+        struct tc_turntable t = {.level = level, .gain_r = 0.9, .azimuth_cyc = 3.0 / 360.0, .noise = noise, .rumble = 100.0, .hum = e->hum * level / 6500.0, .rng = 11u, .input_hz = SR};
+        struct tc_hops hops = {.hz = e->hops, .grooves = 6.0, .air = TC_THUMPS, .rng = 77u};
+        struct dvs_motion m;
+        struct dvs_motion_coef k;
+        memset(&m, 0, sizeof m);
+        dvs_motion_coef_set(&k, SR, strcmp(profile, "mixvibes_v2") ? s.def->resolution : -s.def->resolution); /* as the decoder says it */
+        double at = 30.0;
+        int up = 0;
+        for (int i = 0; i < 7 * SR; i++) {
+            const double now = (double)i / SR, top = e->back != 0.0 ? e->back : 1.0, x = now - 2.4;
+            double v = now < 2.0 ? 1.0 : now < 2.05 ? 1.0 + (top - 1.0) * (now - 2.0) / 0.05 : now < 2.4 ? top : e->lift ? 0.0 : x < e->stop ? top * (1.0 - x / e->stop) : 0.0;
+            if (e->lift && now >= 2.4) up = 1;
+            int16_t f[2];
+            double arm[2] = {0.0, 0.0};
+            const double had = t.level;
+            t.level *= up ? 0.0 : tc_hops_sample(&hops, v * s.def->resolution, SR, had, arm);
+            tc_turntable_sample(&s, &t, (at + hops.out) * s.def->resolution, v, now, f);
+            t.level = had;
+            at += v / SR;
+            /* somebody knocks at the table afterwards: that says nothing */
+            const double knock = now > 5.0 && now < 5.3 ? 900.0 * exp(-(now - 5.0) * 25.0) * sin(2.0 * M_PI * 90.0 * now) : 0.0;
+            (void)dvs_motion_sample(&m, &k, (float)(f[0] + arm[0] + knock), (float)(f[1] + arm[1] + knock));
+            if (i == (int)(4.9 * SR) || i == 7 * SR - 1) CHECK(m.rests == e->rests && !m.speed, "%s, level %.0f: %s%s: rests %d", profile, level, e->name, i == 7 * SR - 1 ? ", and a knock at the table" : "", m.rests);
+        }
+    }
+    tc_synth_close(&s);
+}
+
 int main(void) {
     size_t n = (size_t)(TC_FEEL_SECONDS * SR);
     int16_t *pcm = malloc(n * 4u);
@@ -418,6 +459,9 @@ int main(void) {
     free(pcm); free(pos); free(moved);
     dvs_decoder_free_all_luts();
     if (fails) { printf("%d failed\n", fails); return 1; }
+    static const char *const makers[] = {"serato_2a", "serato_2b", "traktor_a", "traktor_b", "traktor_mk2_a", "traktor_mk2_b", "mixvibes_v2", "pioneer_a"};
+    for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) { rests(makers[i], 6500.0, 25.0); rests(makers[i], 14000.0, 10.0); rests(makers[i], 2500.0, 12.0); }
+    if (fails) { printf("%d FAILED\n", fails); return 1; }
     printf("PASS: test_dvs_motion (every record type: speed, direction, scratches, stop and start; coming back; block sizes; inputs)\n");
     return 0;
 }

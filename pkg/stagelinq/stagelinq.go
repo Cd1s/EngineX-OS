@@ -196,6 +196,8 @@ type Monitor struct {
 	token       [16]byte
 	state       MixerState
 	activeAddr  string
+	session     context.Context // the running session's own, nil: none
+	listener    context.Context // of the listener that began it
 	sessionStop context.CancelFunc
 }
 
@@ -263,7 +265,7 @@ func (m *Monitor) ListenAndServe(ctx context.Context, udpAddr string) error {
 	defer func() {
 		stopClose()
 		_ = pc.Close()
-		m.stopSession()
+		m.stopSession(ctx) // its own only: when a set follows at once the next listener may have one already
 	}()
 
 	buf := make([]byte, 4096)
@@ -287,10 +289,15 @@ func (m *Monitor) ListenAndServe(ctx context.Context, udpAddr string) error {
 	}
 }
 
-func (m *Monitor) stopSession() {
+// stopSession ends the session that this listener began, or whichever there is (nil).
+func (m *Monitor) stopSession(listener context.Context) {
 	m.mu.Lock()
+	if listener != nil && m.listener != listener {
+		m.mu.Unlock()
+		return
+	}
 	cancel := m.sessionStop
-	m.sessionStop = nil
+	m.sessionStop, m.session, m.listener = nil, nil, nil
 	m.activeAddr = ""
 	m.state.Connected = false
 	m.mu.Unlock()
@@ -306,11 +313,11 @@ func (m *Monitor) ObserveDiscovery(ctx context.Context, ip string, pkt Discovery
 		same := m.activeAddr == ip
 		m.mu.Unlock()
 		if same {
-			m.stopSession()
+			m.stopSession(nil)
 		}
 		return
 	}
-	if pkt.Action != ActionHowdy || pkt.Port == 0 {
+	if pkt.Action != ActionHowdy || pkt.Port == 0 || ctx.Err() != nil {
 		return
 	}
 	m.mu.Lock()
@@ -323,7 +330,7 @@ func (m *Monitor) ObserveDiscovery(ctx context.Context, ip string, pkt Discovery
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	m.activeAddr = ip
-	m.sessionStop = cancel
+	m.sessionStop, m.session, m.listener = cancel, sctx, ctx
 	// The faders of an earlier session say nothing about where they stand now.
 	m.state = MixerState{Channels: 4, Crossfader: 0.5, DeviceName: pkt.Source, Address: ip}
 	m.mu.Unlock()
@@ -334,9 +341,10 @@ func (m *Monitor) ObserveDiscovery(ctx context.Context, ip string, pkt Discovery
 func (m *Monitor) runSession(ctx context.Context, ip string, dirPort uint16, targetTok [16]byte) {
 	defer func() {
 		m.mu.Lock()
-		if ctx.Err() == nil && m.activeAddr == ip { // else stopSession cleared it, and the address may be a new session's
+		if m.session == ctx { // else it was stopped, and what stands there is a new one's
+			defer m.sessionStop()
 			m.activeAddr = ""
-			m.sessionStop = nil
+			m.sessionStop, m.session, m.listener = nil, nil, nil
 			m.state.Connected = false
 		}
 		m.mu.Unlock()
@@ -467,8 +475,10 @@ func (m *Monitor) runSession(ctx context.Context, ip string, dirPort uint16, tar
 	}
 
 	m.mu.Lock()
-	m.state.Connected = true
-	m.state.LastSeen = time.Now()
+	if m.session == ctx {
+		m.state.Connected = true
+		m.state.LastSeen = time.Now()
+	}
 	m.mu.Unlock()
 
 	for {
@@ -478,9 +488,11 @@ func (m *Monitor) runSession(ctx context.Context, ip string, dirPort uint16, tar
 			return
 		}
 		m.mu.Lock()
-		m.state.LastSeen = time.Now()
-		if isEmit {
-			applyMixerStateJSON(&m.state, name, rawJSON)
+		if m.session == ctx {
+			m.state.LastSeen = time.Now()
+			if isEmit {
+				applyMixerStateJSON(&m.state, name, rawJSON)
+			}
 		}
 		m.mu.Unlock()
 	}

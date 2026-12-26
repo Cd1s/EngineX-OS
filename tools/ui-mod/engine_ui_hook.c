@@ -115,6 +115,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "sound_gap.h"
+#include "flush_zero.h"
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
@@ -2125,6 +2126,13 @@ int snd_pcm_close(void *pcm) {
     return real ? real(pcm) : -ENOSYS;
 }
 
+/* flush_zero.h: Engine's threads have it from the thread that started them (edit_engine). The two that play and hear look at it again in every block: a library could switch it
+ * back in the thread that calls it. */
+static unsigned flush_zero_again;
+static void flush_zero_block(void) {
+    if (hf_on(HF_FLUSH_ZERO) && sc_flush_zero()) __atomic_add_fetch(&flush_zero_again, 1, __ATOMIC_RELAXED);
+}
+
 /* #506: what was late when the card ran dry. The thread that computes the sound (hook_master_output) is the one that writes it; nobody else touches this. */
 static struct sc_gap sound_gap;
 static pthread_t sound_gap_thread;
@@ -2170,6 +2178,7 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     int eng_dsp = is_engine() && hf_on(HF_DSP_GUARDS);
     int capture_ref = eng_dsp && alsa_pcm_enter_capture(pcm, &info);
     int dvs_ref = eng_dsp && dvs_pcm_enter_capture(pcm, &dvs_info);
+    if (eng_dsp) flush_zero_block();
     long rc = real(pcm, buffer, size);
     if (eng_dsp && (rc > 0 || rc == -EPIPE)) sc_gap_heard(&sound_gap, sound_gap_now(), rc == -EPIPE);
     if (rc <= 0) {
@@ -2216,6 +2225,7 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
     alsa_mmap_begin_fn real = (alsa_mmap_begin_fn)__atomic_load_n(&alsa_mmap_begin_cache, __ATOMIC_ACQUIRE);
     if (!real) real = (alsa_mmap_begin_fn)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
     if (!real) return -ENOSYS;
+    if (is_engine() && hf_on(HF_DSP_GUARDS)) flush_zero_block(); // as in snd_pcm_readi, the way every Engine up to 5.4.0 takes: none of them asks for this function
     int rc = real(pcm, areas, offset, frames);
     if (alsa_mmap_pending.pcm == pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
     if (rc < 0 || !is_engine() || !hf_on(HF_DSP_GUARDS) || !areas || !offset || !frames || !*frames)
@@ -4670,6 +4680,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
         h->pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
         if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
         if (p < 4u && p + 1u == __atomic_load_n(&dvs_ring.mics, __ATOMIC_RELAXED)) h->phono |= (uint8_t)(1u << d);
+        if (p < 4u && __atomic_load_n(&dvs_ring.motion[d].rests, __ATOMIC_RELAXED)) h->rests |= (uint8_t)(1u << d);
     }
     h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
     h->missing = __atomic_load_n(&dvs_missing_now, __ATOMIC_RELAXED);
@@ -6867,6 +6878,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     audio_callback_fn orig = (audio_callback_fn)dsp_originals[DSP_MASTER];
     uint32_t rc;
     struct timespec began, done; // what the whole block takes, for song_guard.h
+    flush_zero_block();
     clock_gettime(CLOCK_MONOTONIC, &began);
     const int gap_host = out && out_channels > 0 && frames > 0 && host == bt_key; // the output whose blocks are counted: a second one has a clock of its own
     if (gap_host)
@@ -11954,6 +11966,8 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     if (!is_engine()) return;
     if (!g_hook_initialized) return;
+    /* flush_zero.h: here Engine has one thread and has not looked yet whether this is on. */
+    if (hf_on(HF_FLUSH_ZERO)) sc_flush_zero();
     /* Resolve libc entry points before any interposed hook can run. */
     (void)next_symbol(&connect_cache, "connect");
     (void)next_symbol(&accept_cache, "accept");
@@ -13231,6 +13245,7 @@ static void lower_io_nice(pid_t tid, int nice, int background_io) {
 }
 
 static void guard_named_thread(pthread_t thread, const char *name) {
+    if (is_engine() && hf_on(HF_FLUSH_ZERO) && !strncmp(name, "Audio", 5) && pthread_equal(thread, pthread_self())) sc_flush_zero(); // a sound thread says who it is before its first block
     if (!is_engine() || !hf_on(HF_THREAD_TUNING)) return;
     int kind = thread_class(name);
     if (!kind) return;

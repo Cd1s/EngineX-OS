@@ -75,10 +75,12 @@ func (s *Server) startStandaloneObserver(rt *tracklistRuntime) {
 	done := make(chan struct{})
 	rt.stopObs = cancel
 	rt.obsDone = done
-	go s.tracklistObserverLoop(ctx, done)
+	var both sync.WaitGroup // stopStandaloneObserver waits for the two of them
+	both.Go(func() { s.tracklistObserverLoop(ctx) })
 	if opensDiscoveryPort(s.cfg.StateDir) {
-		go func() { _ = rt.stageLinQ.ListenAndServe(ctx, "") }()
+		both.Go(func() { _ = rt.stageLinQ.ListenAndServe(ctx, "") })
 	}
+	go func() { both.Wait(); close(done) }()
 }
 
 func (s *Server) stopStandaloneObserver(rt *tracklistRuntime) {
@@ -113,8 +115,7 @@ func (s *Server) StageLinQMonitor() *stagelinq.Monitor {
 	return s.tracklistState().stageLinQ
 }
 
-func (s *Server) tracklistObserverLoop(ctx context.Context, done chan struct{}) {
-	defer close(done)
+func (s *Server) tracklistObserverLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {

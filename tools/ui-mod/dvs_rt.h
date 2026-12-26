@@ -94,6 +94,7 @@ struct dvs_rt_ring {
     uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
     /* Audio-thread motion (dvs_motion.h): the tap writes, the deck's scratch code reads queue[]. */
     struct dvs_motion motion[4];
+    uint32_t input[4];     /* the pair that motion[] has heard, counted from 1; 0 = none: the deck is off, or has no input */
     struct dvs_motion_coef coef[4];
     struct dvs_motion_queue queue[4];
     struct dvs_curve curves[4];
@@ -361,6 +362,12 @@ static inline uint16_t dvs_rt_abs_sample(int16_t v) {
     return (uint16_t)(x > 65535 ? 65535 : x);
 }
 
+static inline void dvs_rt_input(struct dvs_rt_ring *ring, unsigned d, uint32_t input) {
+    if (ring->input[d] == input) return;
+    ring->input[d] = input;
+    dvs_motion_other(&ring->motion[d]);
+}
+
 /* Push every stereo pair into the SPSC ring, follow the active decks' records (dvs_motion.h) and mute their input in
  * place, and every pair in ring->hush. Returns 1 if the input of every active deck that has one was muted, 0 if DVS is off or
  * nothing was.
@@ -380,7 +387,10 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
     DVS_RT_STEP(2);
     hush |= __atomic_load_n(&ring->hush, __ATOMIC_ACQUIRE);
     DVS_RT_STEP(3);
-    if (!(active | hush)) return 0;
+    if (!(active | hush)) {
+        for (unsigned d = 0u; d < 4u; d++) dvs_rt_input(ring, d, 0u);
+        return 0;
+    }
 
     unsigned bps = dvs_rt_sample_bytes(format);
     const int packed = __atomic_load_n(&ring->packed_aux_mic, __ATOMIC_RELAXED) && format == DVS_ALSA_FMT_S32_LE && channels == 2u && frame_bytes == 8u;
@@ -391,6 +401,7 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         unsigned p = dvs_rt_deck_pair(ring, d);
         ch_l[d] = p * 2u;
         ch_r[d] = ch_l[d] + 1u;
+        dvs_rt_input(ring, d, p < 4u && (active & (UINT32_C(1) << d)) ? p + 1u : 0u);
         if (p >= 4u || !(active & (UINT32_C(1) << d))) continue;
         placed |= UINT32_C(1) << d;
         quiet |= UINT32_C(1) << p;
@@ -686,7 +697,8 @@ struct dvs_ipc_hdr {
     uint32_t dropped;         /* ring overruns since the hook loaded */
     uint32_t dup_frames;      /* mmap frames skipped as already tapped */
     uint8_t  phono;           /* bit i: deck i+1's record is on a microphone input: quiet, and perhaps from a cartridge without a preamp */
-    uint8_t  pad2[3];
+    uint8_t  rests;           /* bit i: when deck i+1's record was silent last it had run down to a stop, so the needle is still in its groove (dvs_motion.h) */
+    uint8_t  pad2[2];
 };
 
 /* From enginex-dvsd, on the same connection, whenever it changes: which record each deck reads. */

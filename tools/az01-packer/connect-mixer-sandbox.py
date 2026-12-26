@@ -36,6 +36,7 @@ p.add_argument("--board", default="JP13")
 p.add_argument("--players", type=int, default=1)
 p.add_argument("--channels", type=int, default=4, help="of the mixer; 0 starts none")
 p.add_argument("--stock", action="store_true", help="the official software on the players (the mixer always runs it)")
+p.add_argument("--settings", default="", help="more lines of settings.conf for the players, key=value,key=value")
 p.add_argument("--roles", default="13,24", help="of player 1 and 2 in the 4-deck layout")
 p.add_argument("--layout", choices=("stock", "4decks"), default="stock", help="4decks: player 1 has decks 1 and 3, player 2 has 2 and 4, the others are silent copies")
 p.add_argument("--rounds", type=int, default=1)
@@ -74,7 +75,7 @@ class Unit:
             self.role = ROLE[name]
             # what engine-ui-guard finds out before each start on a unit
             self.env["SFX_BEFORE"] = "mkdir -p /run/enginex-assignments; printf %%s %s > /run/enginex-assignments/role" % self.role
-            self.env["SFX_SETTINGS"] = "four_deck_waveform=1\\nfour_deck_role=%s\\n" % ROLE[name]
+            self.env["SFX_SETTINGS"] = "four_deck_waveform=1\\nfour_deck_role=%s\\n" % ROLE[name] + "".join(x + "\\n" for x in a.settings.split(",") if x)
         self.proc = None
 
     def cable(self):

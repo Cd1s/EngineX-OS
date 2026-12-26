@@ -68,7 +68,8 @@
     X(DVS, "dvs") \
     X(INPUT_WAIT, "input-wait") \
     X(SYNC_PHASE, "sync-phase") \
-    X(MOD_SOUND, "mod-sound")
+    X(MOD_SOUND, "mod-sound") \
+    X(FLUSH_ZERO, "flush-zero")
 
 enum {
     HF_ALWAYS = 0,

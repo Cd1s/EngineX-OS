@@ -63,8 +63,22 @@ class BookTest(unittest.TestCase):
             name, where = sites.places(Program(build))
             self.assertEqual(name, build)
             self.assertEqual({row for row, _, place, _, _ in sites.PLACES if not where(place)}, without, build)
-        checked = {line.split(" | ")[2].split(", ")[0] for line in self.rows() if "code check" in line.split(" | ")[5]}
+        asked = [line.split(" | ") for line in self.rows() if "code check" in line.split(" | ")[5]]
+        checked = {row[2].split(", ")[0] for row in asked if row[3] != "`flush-zero`"}
         self.assertEqual(checked, {str(row) for row, *_ in sites.PLACES})
+        self.assertEqual(len([row for row in asked if row[3] == "`flush-zero`"]), 1)  # the one that is no place but a missing instruction
+
+    @unittest.skipUnless(sites, "needs numpy")
+    def test_flush_to_zero_is_told_by_the_warning_and_by_what_sets_it(self):
+        warning = b"Flush to zero not applied. This may lead to audio dropouts and/or freezes."
+        nothing = [0xE1A00000, 0xEEF11A10, 0xEEF1FA10]  # nop, and two that only read it
+        for wide, words, sets in ((False, nothing, 0xEEE13A10), (True, [0xD503201F, 0xD53B4400], 0xD51B4403)):  # vmsr fpscr, r3; msr fpcr, x3
+            engine = type("Made", (), {"wide": wide, "file": warning, "words": sites.np.array(words, dtype="<u4")})
+            self.assertIn("still there", sites.flush_zero(engine))
+            engine.words = sites.np.array(words + [sets], dtype="<u4")
+            self.assertTrue(sites.flush_zero(engine).startswith("1 instructions"), sites.flush_zero(engine))
+            engine.file = b""
+            self.assertIn("no longer", sites.flush_zero(engine))
 
     @unittest.skipUnless(sites and GEN1 and SCLIVE4, "needs the official programs")
     def test_the_places_are_found_in_another_program(self):
