@@ -231,9 +231,9 @@ window.ENGINEX_INTRO = {
       },
       "points": [
         {
-          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘，并看到对方的波形。",
-          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟，並看到對方的波形。",
-          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives and see the other side's waveforms."
+          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER，并看到对方的波形。",
+          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟、交接 MASTER，並看到對方的波形。",
+          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms."
         },
         {
           "s": "Pro DJ Link 默认关闭，在 `设置 → 服务 → Pro DJ Link` 开启。",

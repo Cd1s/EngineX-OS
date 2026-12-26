@@ -54,7 +54,7 @@ TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Musi
 
 Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, covers and waveforms are there, and nothing is analysed again.
 
-- Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives and see the other side's waveforms.
+- Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms.
 - Pro DJ Link is off by default: `Settings → Services → Pro DJ Link`.
 - Works on: All 16 models
 - Guide: https://enginexdj.com/#rekordbox
