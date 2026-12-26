@@ -2,8 +2,8 @@
  * Keep copy short, picture-first, and plain for DJs. */
 (function () {
   const L = (s, t, e) => ({ s, t, e });
-  const V = "5.4.0.5";
-  const TAG = "v5.4.0.5";
+  const V = "5.4.0.6";
+  const TAG = "v5.4.0.6";
   const BASE = "https://github.com/Cd1s/EngineX-OS/releases/latest/download/";
 
   const MODELS = [
@@ -136,9 +136,9 @@
       nav: L("更新内容", "更新內容", "What's New"),
       blocks: [
         { k: "p", x: L(
-          "EngineX OS 5.4.0.5 基于官方 Engine OS 5.4.0，带来新功能与修复，并包含修复版 5.4.0.4 r2 至 r5 的全部内容。已装 5.4.0.4 或更早版本的碟机在 **设置 → 关于 / 更新 → 更新** 升级，音乐、曲库与设置都会保留。联机碟机请一起升级。",
-          "EngineX OS 5.4.0.5 基於官方 Engine OS 5.4.0，帶來新功能與修復，並包含修復版 5.4.0.4 r2 至 r5 的全部內容。已安裝 5.4.0.4 或更早版本的播放機在 **設定 → 關於 / 更新 → 更新** 升級，音樂、曲庫與設定都會保留。連線播放機請一起升級。",
-          "EngineX OS 5.4.0.5, built on official Engine OS 5.4.0, brings new functions and fixes, and everything of the fix releases 5.4.0.4 r2 to r5. Decks on 5.4.0.4 or older update in **Settings → About / Update → Update**; your music, library and settings are kept. Update linked players together."
+          "EngineX OS 5.4.0.6 基于官方 Engine OS 5.4.0，带来新功能与修复，并包含 5.4.0.5 r2 至 r10 的全部内容。已装 5.4.0.5 或更早版本的碟机在 **设置 → 关于 / 更新 → 更新** 升级，音乐、曲库与设置都会保留。联机碟机请一起升级。",
+          "EngineX OS 5.4.0.6 基於官方 Engine OS 5.4.0，帶來新功能與修復，並包含 5.4.0.5 r2 至 r10 的全部內容。已安裝 5.4.0.5 或更早版本的播放機在 **設定 → 關於 / 更新 → 更新** 升級，音樂、曲庫與設定都會保留。連線播放機請一起升級。",
+          "EngineX OS 5.4.0.6, built on official Engine OS 5.4.0, brings new functions and fixes, and everything of 5.4.0.5 r2 to r10. Decks on 5.4.0.5 or older update in **Settings → About / Update → Update**; your music, library and settings are kept. Update linked players together."
         ) },
         { k: "h", id: "v5405r10", x: L("5.4.0.5 r10 的更新", "5.4.0.5 r10 的更新", "New in 5.4.0.5 r10") },
         { k: "p", x: L("已经是 5.4.0.5 的碟机也在 **设置 → 关于 / 更新 → 更新** 升级。版本号和文件名仍显示 5.4.0.5，音乐、曲库与设置都会保留。r10 的改动只在测试台上用真实的 Engine 软件测试过，还没有在真机上运行过。",

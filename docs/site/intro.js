@@ -45,9 +45,9 @@ window.ENGINEX_INTRO = {
     }
   },
   "recorded": {
-    "s": "视频录自 EngineX {v} 的真实屏幕画面，在测试台上录制。",
-    "t": "影片錄自 EngineX {v} 的真實螢幕畫面，在測試台上錄製。",
-    "e": "The videos are recorded from EngineX {v}'s own screen on a test bench."
+    "s": "视频是 EngineX 的真实屏幕画面，在测试台上录制。",
+    "t": "影片是 EngineX 的真實螢幕畫面，在測試台上錄製。",
+    "e": "The videos are recorded from EngineX's own screen on a test bench."
   },
   "what": {
     "title": { "s": "它是什么", "t": "它是什麼", "e": "What it is" },
@@ -560,7 +560,7 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r8 至 r10 的新内容", "t": "{v} r8 至 r10 的新內容", "e": "New in {v} r8 to r10" },
+    "title": { "s": "5.4.0.5 r8 至 r10 的新内容", "t": "5.4.0.5 r8 至 r10 的新內容", "e": "New in 5.4.0.5 r8 to r10" },
     "items": [
       {
         "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
@@ -584,7 +584,7 @@ window.ENGINEX_INTRO = {
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2 至 r7 的新内容", "t": "{v}、r2 至 r7 的新內容", "e": "New in {v} and r2 to r7" },
+      "title": { "s": "5.4.0.5、r2 至 r7 的新内容", "t": "5.4.0.5、r2 至 r7 的新內容", "e": "New in 5.4.0.5 and r2 to r7" },
       "items": [
         {
           "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",

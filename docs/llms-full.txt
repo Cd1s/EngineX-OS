@@ -1,6 +1,6 @@
 # EngineX OS
 
-> EngineX OS 5.4.0.5 is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
+> EngineX OS 5.4.0.6 is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
 
 Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you already own.
 
