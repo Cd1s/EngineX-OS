@@ -213,7 +213,7 @@ mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@PORT@/$PORT/" "$HERE/stem-fx-probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
 printf 'lang=en\nsources=deezer\nscope=\n%b' "${SFX_SETTINGS:-}" > "$R/data/enginex/ui/settings.conf"
 # A renderer in the LAN, for Live Stems (case live): as stream-sync finds it, by its state file.
-ip addr add 192.168.77.1/32 dev lo # a loopback address is none in the LAN
+ip addr replace 192.168.77.1/32 dev lo # (a second start in the same network has it already) a loopback address is none in the LAN
 "$R/mnt/ex/stem-fx-parts" renderer 192.168.77.1:9130 > "$O/renderer.log" 2>&1 &
 printf '{"endpoint":"http://192.168.77.1:9130","backend":"htdemucs","realtime":true,"realtime_protocol":1,"online":true,"checked":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$R/data/enginex/state/stems-lan.json"

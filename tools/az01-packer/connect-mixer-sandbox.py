@@ -198,7 +198,8 @@ KNOWS = """(function () { const e = Planck.engineConnect; return { channels: e.n
 
 
 def ready(u):
-    up = until(lambda: u.js("1"), bool, 200, 1)
+    up = until(lambda: u.js("1") or u.proc.poll(), lambda v: v is not None, 120, 1) if u.proc.poll() is None else None
+    up = up and u.proc.poll() is None
     if not up:
         return False
     time.sleep(2)
