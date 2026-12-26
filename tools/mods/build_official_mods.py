@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-25"
+DATE = "2026-12-26"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -156,6 +156,15 @@ MODS = [
          description=tri("独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。", "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。", "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."),
          initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
          ),
+    dict(id="open-decks", version="1.1.0", category="ui", issueNumber=587, community=True,
+         standalone_go="open-decks-helper", helper_source="src/helper", license="MIT", compatibility="EngineX OS 5.4.0.5 r2 and later",
+         author="AEON", tags=["Open Decks", "Lineup", "Set Timer", "Control Center"],
+         name=tri("开放打碟管理", "開放打碟管理", "Open Decks Manager"),
+         summary=tri("记录开放打碟夜的 DJ 阵容与每位 DJ 的演出时间。", "記錄開放打碟夜的 DJ 陣容與每位 DJ 的演出時間。", "Keep the DJ lineup and each set's running time for an open-decks night."),
+         description=tri("社区 Mod：在控制中心、时钟或状态栏入口打开 DJ 阵容管理器，支持添加、排序、调整时长、开始/暂停、跳到下一位，以及琥珀色和红色时间提醒。状态保存在本 Mod 自己的文件中，不触碰播放、歌单或曲库。适用于全部 16 款机型，含 armhf 与 arm64；启用或停用后需重启 Engine。与同样改动时钟的 CPU 与内存负载、Automix DJ 同时启用时请关闭其中一个。",
+                     "社群 Mod：從控制中心、時鐘或狀態列入口開啟 DJ 陣容管理器，支援新增、排序、調整時長、開始/暫停、跳到下一位，以及琥珀色和紅色時間提醒。狀態保存在本 Mod 自己的檔案中，不觸碰播放、歌單或曲庫。適用全部 16 款機型，含 armhf 與 arm64；啟用或停用後需重新啟動 Engine。與同樣改動時鐘的 CPU 與記憶體負載、Automix DJ 同時啟用時請關閉其中一個。",
+                     "Community Mod by AEON (issue #587): open the lineup manager from Control Center, the clock, or its status-bar line to add and reorder DJs, change set lengths, start or pause a set, move to the next DJ, and see amber and red time warnings. It stores state in its own file and never touches playback, playlists, or the library. It is for all 16 models, with both armhf and arm64 helpers. Restart Engine after enabling or disabling. CPU & RAM Load and Automix DJ also change the clock; use only one of those overlays at a time."),
+         initialComments=[comment("nevaluoto", "Can the 587 mod be made compatible with all device models? Once it's done, put it in the mod list.", 587, "", "2026-12-26")]),
     # The Maestro build of DMX Studio (PR #357): its own id, helper, port and settings, packaged by
     # build_maestro_mod.py from the shared sources in docs/mods/src/dmx-studio.
     dict(id="maestro-dmx-studio", version="2.6.0", category="lighting", issueNumber=361, community=True, maestro=True,
@@ -286,11 +295,16 @@ def build_helpers(out):
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
-def build_standalone_go(out, mid, binary_name):
+def build_standalone_go(out, mod):
+    mid = mod["id"]
+    binary_name = mod["standalone_go"]
+    source_dir = mod.get("helper_source", f".")
+    build_cwd = ROOT / "docs/mods/src" / mid / source_dir if source_dir != "." else ROOT
+    package_dir = "." if source_dir != "." else f"./docs/mods/src/{mid}"
     for arch, env in HELPERS.items():
         target = out / f"{binary_name}-{arch}"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
-                        "-o", str(target), f"./docs/mods/src/{mid}"], cwd=ROOT, check=True,
+                        "-o", str(target), package_dir], cwd=build_cwd, check=True,
                        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
     return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
 
@@ -345,6 +359,9 @@ def package_files(mod, helpers, standalone_bins):
             "LICENSE": license_path.read_bytes(),
             "start.sh": (SRC / mid / "start.sh").read_bytes(),
         }
+        notice = SRC / mid / "NOTICE"
+        if notice.is_file():
+            files["NOTICE"] = notice.read_bytes()
         maintaining_path = SRC / mid / "MAINTAINING.md"
         if maintaining_path.is_file():
             files["MAINTAINING.md"] = maintaining_path.read_bytes()
@@ -352,9 +369,11 @@ def package_files(mod, helpers, standalone_bins):
             files[src_qml] = (SRC / mid / src_qml).read_bytes()
         for arch, blob in standalone_bins[mid].items():
             files[f"bin/{bin_name}-{arch}"] = blob
-        for source in sorted((SRC / mid).glob("*.go")):
+        source_root = SRC / mid / mod.get("helper_source", ".")
+        for source in sorted(source_root.rglob("*.go")):
             if not source.name.endswith("_test.go"):
-                files[f"src/{mid}/{source.name}"] = source.read_bytes()
+                rel = source.relative_to(SRC / mid).as_posix()
+                files[f"src/{mid}/{rel}"] = source.read_bytes()
         return files
     if mod.get("community"):
         # The author's manifest and QML verbatim, plus our README; no helper, script or repo LICENSE.
@@ -450,7 +469,7 @@ def main():
     registry["updatedAt"] = DATE
     with tempfile.TemporaryDirectory() as temp:
         helpers = build_helpers(Path(temp)) if need_shared_helper else {}
-        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
+        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod)
                            for mod in selected if mod.get("standalone_go")}
         if maestro:
             import sys
@@ -483,10 +502,11 @@ def main():
             else "background-helper" if (not community or has_standalone)
             else "declarative-qml"
         )
-        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "maestro", "license", "registry_override")},
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "helper_source", "maestro", "license", "compatibility", "registry_override")},
                      official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
+                     **({"compatibility": mod["compatibility"]} if mod.get("compatibility") else {}),
                      hardwareValidation="not-tested", stars=0, downloads=0,
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
                      sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + ("/dmx-studio" if mod.get("maestro") else f"/{mod['id']}" if (community or has_standalone) else ""),
