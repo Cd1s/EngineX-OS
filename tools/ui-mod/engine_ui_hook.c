@@ -18289,6 +18289,9 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
 
 #endif
 
+// A linked list's rows the screen thread asked for first are fetched on a thread of their own.
+static void rbb_ahead_begin(void) { start_thread(sc_rbb_ahead_run); }
+
 // Engine's column reads of a rekordbox stick's list rows (rekordbox_browse.h).
 static void install_rekordbox_browse(uintptr_t base, size_t page) {
     // Verified on both armhf Engines and the 64-bit one: sqlite3_api_routines slots [19]=column_blob, [20]=column_bytes,
@@ -18338,6 +18341,7 @@ static void install_rekordbox_browse(uintptr_t base, size_t page) {
     sc_rbb_sq.db_handle = (void *(*)(void *))(uintptr_t)api[49];
     sc_rbb_sq.sql = (const char *(*)(void *))(uintptr_t)api[153];
     sc_rbb_sq.db_filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
+    sc_rbb_ahead_begin = rbb_ahead_begin;
     sc_rbb_link_install((int (*)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **))(base + build->sqlite_exec));
 
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[19], sc_rbb_column_blob_hook, page);

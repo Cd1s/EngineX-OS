@@ -18,7 +18,9 @@
 //      threads (TrackLoad*, J:Searchingtrac, J:Fetchingperfo, J:Importingtrac, SceneGraph).
 //   4. The same for the list of a rekordbox stick in a linked deck (Engine Link, "net://<deck>/<volume>/..."): this deck
 //      has no ANLZ files, so the overview comes from this deck's service (rekordbox_list_link.h), which has the deck
-//      with the stick make the same picture. Only rows that deck has a picture for are answered.
+//      with the stick make the same picture. Only rows that deck has a picture for are answered. Engine's screen thread
+//      reads a list's row itself when it gets there before the list's own thread, which then leaves the row alone: there a
+//      linked row is answered from memory only, and a row not there yet is fetched by a thread of ours for its next read.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -154,6 +156,13 @@ struct sc_rbb_link {
 };
 static struct sc_rbb_link sc_rbb_links[SC_RBB_LINKS]; // under sc_rbb_mu
 static int sc_rbb_link_on;                            // relaxed atomic: Engine has opened a linked deck's library
+// Rows the screen thread asked for before they were here, for our own thread to fetch. Under sc_rbb_mu.
+enum { SC_RBB_AHEAD = 32 };
+static struct { uint64_t gen; int64_t id; int slot; } sc_rbb_ahead[SC_RBB_AHEAD];
+static unsigned sc_rbb_ahead_in, sc_rbb_ahead_out;
+static pthread_cond_t sc_rbb_ahead_cv = PTHREAD_COND_INITIALIZER;
+static void (*sc_rbb_ahead_begin)(void); // set by the hook: starts sc_rbb_ahead_run as it starts its threads
+static int sc_rbb_ahead_thread;          // 1 once started
 // Set by rekordbox_list_link.h: one row's picture from this deck's service, and a library's own id from its connection.
 static int (*sc_rbb_link_ask)(const char *db, const char *uuid, uint64_t epoch, int64_t id, uint8_t raw[SC_RBB_RAW_LEN]);
 static int (*sc_rbb_link_uuid)(void *db, char uuid[64]);
@@ -1321,6 +1330,58 @@ static int sc_rbb_fetch_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_
     return got == SC_RBB_ASK_PICTURE;
 }
 
+__attribute__((unused)) static void *sc_rbb_ahead_run(void *arg) {
+    (void)arg;
+    static uint8_t blob[SC_RBB_BLOB_LEN];
+    (void)prctl(PR_SET_NAME, "rbb-list-ahead", 0, 0, 0);
+    sc_rbb_in_hook++;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (;;) {
+        while (sc_rbb_ahead_out == sc_rbb_ahead_in) pthread_cond_wait(&sc_rbb_ahead_cv, &sc_rbb_mu);
+        const unsigned at = sc_rbb_ahead_out++ % SC_RBB_AHEAD;
+        const int slot = sc_rbb_ahead[at].slot;
+        const uint64_t gen = sc_rbb_ahead[at].gen;
+        const int64_t id = sc_rbb_ahead[at].id;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        (void)sc_rbb_fetch_link(slot, gen, id, blob);
+        pthread_mutex_lock(&sc_rbb_mu);
+    }
+    return NULL;
+}
+
+// A linked row's picture for the screen thread: what is in memory, never a wait. A row not there is queued once.
+static int sc_rbb_peek_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_RBB_BLOB_LEN]) {
+    if (slot < 0 || slot >= SC_RBB_LINKS || id <= 0) return 0;
+    int ok = 0, known = 0;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (int i = 0; sc_rbb_cache && i < SC_RBB_CACHE_CAP && !known; i++) {
+        struct sc_rbb_cache_entry *c = &sc_rbb_cache[i];
+        if (!c->state || c->drive_gen != gen || c->track_id != id) continue;
+        known = c->state != 2 || sc_rbb_mono_sec() < c->neg_until;
+        if (c->state == 1) {
+            c->lru_tick = ++sc_rbb_lru_seq;
+            memcpy(dst, c->rgb_blob, SC_RBB_BLOB_LEN);
+            ok = 1;
+        }
+    }
+    for (unsigned q = sc_rbb_ahead_out; !known && q != sc_rbb_ahead_in; q++)
+        known = sc_rbb_ahead[q % SC_RBB_AHEAD].id == id && sc_rbb_ahead[q % SC_RBB_AHEAD].gen == gen;
+    if (!known && sc_rbb_links[slot].gen == gen && sc_rbb_ahead_begin) {
+        if (!sc_rbb_ahead_thread) {
+            sc_rbb_ahead_thread = 1;
+            sc_rbb_ahead_begin();
+        }
+        if (sc_rbb_ahead_in - sc_rbb_ahead_out == SC_RBB_AHEAD) sc_rbb_ahead_out++; // the oldest is off the screen
+        const unsigned at = sc_rbb_ahead_in++ % SC_RBB_AHEAD;
+        sc_rbb_ahead[at].slot = slot;
+        sc_rbb_ahead[at].gen = gen;
+        sc_rbb_ahead[at].id = id;
+        pthread_cond_signal(&sc_rbb_ahead_cv);
+    }
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return ok;
+}
+
 // Parse Engine Library/Database2/OverviewData/<uuid>/<id>.rgb from rel.
 static int sc_rbb_parse_rgb_rel(const char *rel, char uuid_out[64], int64_t *id_out) {
     static const char pfx[] = "Engine Library/Database2/OverviewData/";
@@ -1866,26 +1927,36 @@ static __thread struct {
     const uint8_t *blob;
 } sc_rbb_tls_promise;
 
-static int sc_rbb_is_browse_thread(void) {
-    if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) && !__atomic_load_n(&sc_rbb_link_on, __ATOMIC_RELAXED)) return 0;
+enum { SC_RBB_THREAD_OTHER = -1, SC_RBB_THREAD_LIST = 1, SC_RBB_THREAD_SCREEN = 2 };
+
+// Which of Engine's threads this is, as far as its column reads matter here: 0 when none of them does right now.
+static int sc_rbb_reader_thread(void) {
+    const int linked = __atomic_load_n(&sc_rbb_link_on, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) && !linked) return 0;
     if (sc_rbb_in_hook) return 0;
     int use_cache = __atomic_load_n(&sc_rbb_thr_cache_on, __ATOMIC_RELAXED);
     uint32_t ep = 0;
+    int kind = SC_RBB_THREAD_OTHER;
     if (use_cache) {
         ep = __atomic_load_n(&sc_rbb_thr_epoch, __ATOMIC_ACQUIRE);
-        if (sc_rbb_thr_gen == ep) return sc_rbb_thr_is_browse > 0;
+        if (sc_rbb_thr_gen == ep) kind = sc_rbb_thr_is_browse;
     }
-    int ok = 0;
-    if (sc_rbb_is_sched_other()) {
-        char comm[16];
-        memset(comm, 0, sizeof comm);
-        if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0 && strcmp(comm, "Thread (pooled)") == 0) ok = 1;
+    if (!use_cache || sc_rbb_thr_gen != ep) {
+        if (sc_rbb_is_sched_other()) {
+            char comm[16];
+            memset(comm, 0, sizeof comm);
+            if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0) {
+                if (!strcmp(comm, "Thread (pooled)")) kind = SC_RBB_THREAD_LIST;
+                else if (!strcmp(comm, "EMain") || !strcmp(comm, "EPlanckApp")) kind = SC_RBB_THREAD_SCREEN;
+            }
+        }
+        if (use_cache) {
+            sc_rbb_thr_is_browse = (int8_t)kind;
+            sc_rbb_thr_gen = ep;
+        }
     }
-    if (use_cache) {
-        sc_rbb_thr_is_browse = (int8_t)(ok ? 1 : -1);
-        sc_rbb_thr_gen = ep;
-    }
-    return ok;
+    if (kind == SC_RBB_THREAD_LIST) return kind;
+    return kind == SC_RBB_THREAD_SCREEN && linked ? kind : 0;
 }
 
 static uint64_t sc_rbb_fast_sql_hash(const char *s, size_t *out_len) {
@@ -1956,7 +2027,18 @@ static int64_t sc_rbb_sql_inline_id(const char *sql) {
     return 0;
 }
 
-static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
+// The slot of a linked library already known (its id read by the list's thread), without any I/O; -1 without one.
+static int sc_rbb_link_known(const char *main, uint64_t *gen) {
+    int slot = -1;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (int i = 0; i < SC_RBB_LINKS && slot < 0; i++)
+        if (sc_rbb_links[i].uuid[0] && !strcmp(sc_rbb_links[i].db, main)) slot = i, *gen = sc_rbb_links[i].gen;
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return slot;
+}
+
+// screen: Engine's screen thread asks, which is answered about linked libraries only and never waits for a drive.
+static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt, int screen) {
     if (!stmt || !sc_rbb_sq.sql || !sc_rbb_sq.col_count || !sc_rbb_sq.col_name ||
         !sc_rbb_sq.db_handle || !sc_rbb_sq.db_filename)
         return NULL;
@@ -2033,7 +2115,7 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
         char mount[PATH_MAX];
         const char *rel = NULL;
         const int linked = fname && sc_rbb_link_ask && sc_rbb_is_link_main(fname);
-        const int drive = fname && sc_rbb_parse_mount(fname, mount, &rel) && !strcmp(rel, "Engine Library/Database2/m.db");
+        const int drive = !screen && fname && sc_rbb_parse_mount(fname, mount, &rel) && !strcmp(rel, "Engine Library/Database2/m.db");
         int slot = drive ? sc_rbb_ensure_drive(mount) : -1;
         if (linked || slot >= 0) {
             for (int i = 0; i < n; i++) {
@@ -2053,8 +2135,8 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
                 if (m.col_id >= 0 || m.inline_id > 0) {
                     if (linked) {
                         uint64_t gen = 0;
-                        const int link = sc_rbb_link_of(db, fname, &gen);
-                        if (link < 0) return NULL; // its id could not be read: look again next time
+                        const int link = screen ? sc_rbb_link_known(fname, &gen) : sc_rbb_link_of(db, fname, &gen);
+                        if (link < 0) return NULL; // its id could not be read (yet): look again next time
                         m.link = 1;
                         m.drive_slot = link;
                         m.drive_gen = gen;
@@ -2110,13 +2192,14 @@ static int sc_rbb_drive_has_track(int slot, uint64_t gen, int64_t tid) {
     return ok;
 }
 
+static __thread int sc_rbb_on_screen; // set around a column read of the screen thread
 static const uint8_t *sc_rbb_get_tls_overview(void *stmt, const struct sc_rbb_stmt_meta *m, int64_t tid) {
     if (sc_rbb_tls_cur.valid && sc_rbb_tls_cur.stmt == stmt &&
         sc_rbb_tls_cur.drive_gen == m->drive_gen && sc_rbb_tls_cur.track_id == tid) {
         return sc_rbb_tls_blobs[sc_rbb_tls_cur.slot];
     }
     unsigned slot = (sc_rbb_tls_cur.slot + 1u) % SC_RBB_TLS_BLOB_SLOTS;
-    if (m->link ? !sc_rbb_fetch_link(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot])
+    if (m->link ? !(sc_rbb_on_screen ? sc_rbb_peek_link : sc_rbb_fetch_link)(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot])
                 : !sc_rbb_fetch_overview(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot]))
         return NULL;
     sc_rbb_tls_cur.stmt = stmt;
@@ -2135,9 +2218,11 @@ static int sc_rbb_has_overview(void *stmt, const struct sc_rbb_stmt_meta *m, int
 
 __attribute__((unused)) static int sc_rbb_column_int_hook(void *stmt, int col) {
     int val = sc_rbb_sq.col_int(stmt, col);
-    if (val != 0 || !sc_rbb_is_browse_thread()) return val;
+    int who;
+    if (val != 0 || !(who = sc_rbb_reader_thread())) return val;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_analyzed) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         if (sc_rbb_has_overview(stmt, m, tid)) val = 1;
@@ -2148,9 +2233,11 @@ __attribute__((unused)) static int sc_rbb_column_int_hook(void *stmt, int col) {
 
 __attribute__((unused)) static long long sc_rbb_column_int64_hook(void *stmt, int col) {
     long long val = sc_rbb_sq.col_int64(stmt, col);
-    if (val != 0 || !sc_rbb_is_browse_thread()) return val;
+    int who;
+    if (val != 0 || !(who = sc_rbb_reader_thread())) return val;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_analyzed) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         if (sc_rbb_has_overview(stmt, m, tid)) val = 1;
@@ -2162,9 +2249,11 @@ __attribute__((unused)) static long long sc_rbb_column_int64_hook(void *stmt, in
 __attribute__((unused)) static int sc_rbb_column_type_hook(void *stmt, int col) {
     int ty = sc_rbb_sq.col_type(stmt, col);
     // SQLITE_NULL == 5, SQLITE_INTEGER == 1, SQLITE_BLOB == 4
-    if (ty != 5 || !sc_rbb_is_browse_thread()) return ty;
+    int who;
+    if (ty != 5 || !(who = sc_rbb_reader_thread())) return ty;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m) {
         if (col == m->col_analyzed) {
             int64_t tid = sc_rbb_stmt_track_id(stmt, m);
@@ -2180,9 +2269,11 @@ __attribute__((unused)) static int sc_rbb_column_type_hook(void *stmt, int col) 
 
 __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col) {
     int n = sc_rbb_sq.col_bytes(stmt, col);
-    if (n > 0 || !sc_rbb_is_browse_thread()) return n;
+    int who;
+    if (n > 0 || !(who = sc_rbb_reader_thread())) return n;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         const uint8_t *blob = tid > 0 ? sc_rbb_get_tls_overview(stmt, m, tid) : NULL;
@@ -2204,9 +2295,11 @@ __attribute__((unused)) static const void *sc_rbb_column_blob_hook(void *stmt, i
         sc_rbb_tls_promise.stmt = NULL;
         return sc_rbb_tls_promise.blob;
     }
-    if (!sc_rbb_is_browse_thread()) return p;
+    const int who = sc_rbb_reader_thread();
+    if (!who) return p;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         if (tid > 0) p = sc_rbb_get_tls_overview(stmt, m, tid);

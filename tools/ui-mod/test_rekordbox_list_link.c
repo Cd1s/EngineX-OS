@@ -175,6 +175,34 @@ static void same_picture_as_the_service(void) {
     printf("list-link: the hook's picture and the service's are held to the same files: PASS\n");
 }
 
+static void begin_ahead(void) {
+    pthread_t t;
+    assert(!pthread_create(&t, NULL, sc_rbb_ahead_run, NULL) && !pthread_detach(t));
+}
+
+// The screen thread's read of a row: answered from memory only. 1: it has its picture.
+struct screen_read {
+    int64_t id;
+    const char *file;
+    int got;
+    long long ms;
+};
+static void *screen_thread(void *arg) {
+    struct screen_read *s = arg;
+    name_thread("EMain");
+    struct row r = {s->file, s->id, 1, NULL, 0};
+    const long long t0 = ms();
+    s->got = drawn(&r, tone);
+    s->ms = ms() - t0;
+    return NULL;
+}
+static struct screen_read on_screen(int64_t id, const char *file) {
+    struct screen_read s = {id, file, -1, 0};
+    pthread_t t;
+    assert(!pthread_create(&t, NULL, screen_thread, &s) && !pthread_join(t, NULL));
+    return s;
+}
+
 int main(void) {
     same_picture_as_the_service();
     char dir[] = "/tmp/rbllXXXXXX", sock[64];
@@ -240,6 +268,24 @@ int main(void) {
     assert(!pthread_join(t, NULL) && two.got == 1 && count() == 4);
     printf("list-link: one question a row, whoever else reads it: PASS\n");
 
+    // Engine's screen thread gets to a row first: it is answered at once from memory, the row is fetched by a thread of
+    // ours, and the screen's next read has it. A row the list's thread fetched is the screen's too, without a question.
+    sc_rbb_ahead_begin = begin_ahead;
+    answer(SLOW);
+    struct screen_read first = on_screen(16, net);
+    assert(!first.got && first.ms < 30);
+    assert(!on_screen(16, net).got); // queued once, however often the screen reads it
+    for (int i = 0; i < 100 && !on_screen(16, net).got; i++) usleep(5000);
+    assert(on_screen(16, net).got && count() == 5);
+    answer(PICTURE);
+    assert(on_screen(15, net).got && on_screen(10, net).got && count() == 5);
+    // Rows rekordbox did not make, and libraries the list's thread has not been in, are not asked from the screen.
+    static const char elsewhere[] = "net://cccc0001-1111-2222-3333-444455556666/OTHER/Engine Library/Database2/m.db";
+    assert(!on_screen(17, elsewhere).got && !on_screen(17, unknown).got);
+    usleep(50000);
+    assert(count() == 5 && queries == 1);
+    printf("list-link: the screen thread never waits, and has the row at its next read: PASS\n");
+
     // A deck that does not answer: two rows wait their 250 ms, then the list is as fast as without it.
     answer(SILENT);
     for (int64_t id = 20; id < 22; id++) {
@@ -249,13 +295,13 @@ int main(void) {
         const long long took = ms() - t0;
         assert(took >= 230 && took < 900);
     }
-    assert(count() == 6);
+    assert(count() == 7);
     const long long t0 = ms();
     for (int64_t id = 22; id < 222; id++) {
         struct row s = {net, id, 1, NULL, 0};
         assert(!drawn(&s, 0));
     }
-    assert(ms() - t0 < 200 && count() == 6);
+    assert(ms() - t0 < 200 && count() == 7);
     // What is known already is still shown.
     assert(drawn(&r, 40));
     printf("list-link: a silent deck costs two rows 250 ms and is then left alone: PASS\n");
@@ -264,31 +310,31 @@ int main(void) {
     sc_rbb_link_opened();
     answer(PICTURE);
     tone = 90;
-    assert(drawn(&r, 90) && count() == 7);
+    assert(drawn(&r, 90) && count() == 8);
     // Another stick in its place, under the same name and on a connection at the same address: never the old picture.
     sc_rbb_link_opened();
     library_uuid = "7f3c2a10-0000-4000-8000-000000000002";
     tone = 120;
-    assert(drawn(&r, 120) && count() == 8 && strstr(last_body, "000000000002"));
+    assert(drawn(&r, 120) && count() == 9 && strstr(last_body, "000000000002"));
     printf("list-link: a library opened again, or another stick, never shows the old pictures: PASS\n");
 
     // Refused (an older EngineX, or no rekordbox library there): left alone at once.
     answer(REFUSED);
     struct row x = {net, 300, 1, NULL, 0}, y = {net, 301, 1, NULL, 0};
-    assert(!drawn(&x, 0) && !drawn(&y, 0) && count() == 9);
+    assert(!drawn(&x, 0) && !drawn(&y, 0) && count() == 10);
     // "Not yet" is not held against the deck.
     sc_rbb_link_opened();
     answer(LATER);
-    assert(!drawn(&x, 0) && !drawn(&y, 0) && count() == 11);
+    assert(!drawn(&x, 0) && !drawn(&y, 0) && count() == 12);
     answer(PICTURE);
     struct row z = {net, 302, 1, NULL, 0};
-    assert(drawn(&z, 120) && count() == 12);
+    assert(drawn(&z, 120) && count() == 13);
     // The service gone altogether: no wait, no crash.
     sc_rbb_link_opened();
     sc_rbs_ondemand_sock = "/nonexistent/socket";
     const long long t1 = ms();
     struct row w = {net, 303, 1, NULL, 0};
-    assert(!drawn(&w, 0) && ms() - t1 < 100 && count() == 12);
+    assert(!drawn(&w, 0) && ms() - t1 < 100 && count() == 13);
     printf("list-link: refused, busy and absent services are each taken as they are: PASS\n");
 
     unlink(sock);
