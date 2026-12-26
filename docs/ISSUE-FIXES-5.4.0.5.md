@@ -253,7 +253,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r10: #506, a held record's first beat is whole, SLIP goes on underneath (discussion 565)** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/dvs_motion.h`, `tools/ui-mod/dvs_rt.h`, `tools/dvs/dvsd.c`, `tools/ui-mod/build_packs.py` | 1349 | `20ffab16a` | hold the record 5 to 60 s at the first beat, with and without SLIP; the deck's own controls meanwhile |
 | **r10: #506, songs in quick succession are heard at once** | `tools/ui-mod/build_packs.py` (`scDvsSongGone`) | 1350 | `1a0540545` | ten LOADs in a row while the record runs |
 | **r10: #506, Track start keeps its mark when the needle slides, and does not go by one late reading** | `tools/ui-mod/build_packs.py` (`scDvsRecordIs`, `scDvsPlaced`, `scDvsWaits`) | 1351, 1352 | `4e1873d6d` | needle to and fro over the first grooves; ten drops before the beginning |
-| **r10: #579, MASTER both ways beside a CDJ-3000** | `pkg/prolink/export.go`, `export_song.go`, `prolink.go`, `pkg/webui/prolink.go`, `shadow.go` | 1353, 1354, 1355, 1356 | `c8d6b365f`, `01d39a80e`, `f31be5081`, `d8ae0f609` | a real CDJ-3000 beside the unit: MASTER both ways, BEAT SYNC on the CDJ. SYNC on our deck does not follow a CDJ yet |
+| **r10: #579, MASTER both ways beside a CDJ-3000** | `pkg/prolink/export.go`, `export_song.go`, `prolink.go`, `pkg/webui/prolink.go`, `shadow.go` | 1353, 1354, 1355, 1356 | `c8d6b365f`, `01d39a80e`, `f31be5081`, `d8ae0f609`, `21001e3db` | a real CDJ-3000 beside the unit: MASTER both ways, BEAT SYNC on the CDJ. SYNC on our deck does not follow a CDJ yet |
 
 ## 1b. Deferred to the next update
 
