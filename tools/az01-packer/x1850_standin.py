@@ -83,6 +83,7 @@ class Unit:
         self.ip, self.port, self.token, self.name = ip, port, token, name
         self.called = time.time()
         self.answers, self.wanted, self.sm, self.alive, self.answered_at, self.introduced = known.setdefault(ip, {}), [], None, True, None, False
+        self.beats = []  # [moves, tempo] of every entry of the last BeatInfo message
         self.send_lock = threading.Lock()
 
     def run(self):
@@ -113,7 +114,7 @@ class Unit:
             beat.sendall(struct.pack(">I", 0) + TOKEN + text("BeatInfo") + struct.pack(">H", 50012) + bytes.fromhex("0000000400000000"))
             sm.settimeout(None)  # an idle player says nothing for a long time
             beat.settimeout(None)
-            threading.Thread(target=self.swallow, args=(beat,), daemon=True).start()
+            threading.Thread(target=self.listen, args=(beat,), daemon=True).start()
             self.sm = sm
             threading.Thread(target=self.ask_all, daemon=True).start()
             while True:
@@ -137,11 +138,19 @@ class Unit:
         except (OSError, ConnectionError):
             self.close()
 
-    def swallow(self, s):
+    def listen(self, s):
+        """BeatInfo, about 30 times a second: tempo and place in the beat, one entry for each layer. The first two are what the mixer takes for Layers A and B."""
+        places = []
         try:
-            while s.recv(65536):
-                pass
-        except OSError:
+            while True:
+                b = exact(s, struct.unpack(">I", exact(s, 4))[0])
+                kind, _at, n = struct.unpack(">IqI", b[:16])
+                if kind != 2:
+                    continue
+                now = [struct.unpack(">ddd", b[16 + 24 * i:40 + 24 * i]) for i in range(n)]
+                places = (places + [[x[0] for x in now]])[-6:]  # 0.2 s
+                self.beats = [[len({p[i] for p in places if len(p) > i}) > 1, round(x[2], 1)] for i, x in enumerate(now)]
+        except (OSError, ConnectionError, struct.error):
             pass
 
     def close(self):
@@ -290,7 +299,7 @@ def hear(sock):
 
 def state():
     return {"assignment": {n: owner(n) for n in assignment}, "units": {ip: {"number": numbers.get(ip), "id": uuid(u.token), "open": [x for x in ASKS if x not in u.answers],
-                                                     "answers": u.answers, "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
+                                                     "answers": u.answers, "beats": u.beats, "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
 
 
 def main():

@@ -5853,6 +5853,7 @@ static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t layer_colours_jump[2];
 static uint32_t mixer_question_jump[2];
+static uint32_t mixer_beat_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
 static uint32_t input_wait_jump[2]; // prepare_input_wait
 static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
@@ -9854,6 +9855,53 @@ A32_ONLY static void prepare_mixer_question(uintptr_t base, size_t page) {
     mixer_question_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
 }
 
+// #583: the second way such a mixer hears of a player's two layers, about 30 times a second: BeatInfo, tempo and place in the beat, one entry for each deck.
+// A stock player has two of them. In our 4-deck layout they are four, and the first two are not this player's Layers A and B: a mixer is told of these two
+// alone, in a message that Engine's own function packs. The other player gets all four, its silent copies follow them. This is the thread that sends it:
+// the id of a unit is a plain field, no lock is taken.
+struct beat_deck { double beat, beats, tempo, place; };
+struct beat_message { int kind; int64_t at; int decks; char mark; struct beat_deck *deck, *end, *room; };
+struct engine_bytes { void *data; char *text; uint32_t size; }; // QByteArray
+static void (*beat_pack)(struct engine_bytes *packed, const struct beat_message *message); // 0xf52d98
+static void (*beat_out)(void *line, const struct engine_bytes *packed, int now); // 0x18946b0
+static void (*engine_bytes_end)(struct engine_bytes *bytes); // 0x3b4e94
+
+static void mixer_beat(void *line, const struct engine_bytes *packed, const struct beat_message *all, const char *listener) {
+    static const char mixer[8]; // an id that begins with zeros, as in mixer_question
+    const char *unit = *(const char *const *)(listener + 8);
+    if (!unit || memcmp(unit + 20, mixer, sizeof mixer) || all->kind != 2 || all->decks != 4 || all->end - all->deck != 4) {
+        beat_out(line, packed, 1);
+        return;
+    }
+    struct beat_deck own[2] = {all->deck[layer_deck(0)], all->deck[layer_deck(1)]};
+    const struct beat_message two = {all->kind, all->at, 2, all->mark, own, own + 2, own + 2};
+    struct engine_bytes bytes;
+    beat_pack(&bytes, &two);
+    beat_out(line, &bytes, 1);
+    engine_bytes_end(&bytes);
+}
+
+AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+A32_ONLY static void prepare_mixer_beat(uintptr_t base, size_t page) {
+    static const uint32_t call[] = {0x0a000002, 0xe3a02001, 0xe1a01007, 0xeb2504a7, 0xe2866008}, message[] = {0xe24b7070, 0xe24b1064, 0xe1a00007, 0xebfffed2},
+                          pack[] = {0xf2c00010, 0xe16d41fc, 0xe3a03000}, out[] = {0xe16d42f4, 0xe1cd60f8, 0xe1cda1f8}, end[] = {0xe5903000, 0xe16d41f0, 0xe1a04000};
+    if (!layer_colours_jump[1]) return;
+    uintptr_t site = base + 0xf53404u; // one listener of the stream: r0 is its line, r3 the listener, r7 the packed message, the one it was packed from is behind it
+    if (memcmp((const void *)(site - 4), call, sizeof call) || memcmp((const void *)(base + 0xf5323cu), message, sizeof message) ||
+        memcmp((const void *)(base + 0xf52d98u), pack, sizeof pack) || memcmp((const void *)(base + 0x18946b0u), out, sizeof out) ||
+        memcmp((const void *)(base + 0x3b4e94u), end, sizeof end)) return;
+    beat_pack = (void (*)(struct engine_bytes *, const struct beat_message *))(base + 0xf52d98u);
+    beat_out = (void (*)(void *, const struct engine_bytes *, int))(base + 0x18946b0u);
+    engine_bytes_end = (void (*)(struct engine_bytes *))(base + 0x3b4e94u);
+    uint32_t code[] = {
+        0xe1a01007, 0xe287200c, // mov r1, r7; add r2, r7, #12
+        0xe59fc008, 0xe12fff3c, // call mixer_beat in the place of the call behind the site
+        0xe51ff004, (uint32_t)(site + 12), (uint32_t)(uintptr_t)mixer_beat,
+    };
+    mixer_beat_jump[0] = 0xe51ff004;
+    mixer_beat_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+}
+
 // #207 / #369: armhf uses the edit-table trampoline below. AZ04 uses its stock
 // 64-bit Effects::Reverb implementation. The A64 setter decompiles to:
 //   state->decay = param; state->inv_decay = 1 / param;
@@ -10299,6 +10347,8 @@ static const struct engine_edit edits_540[] = {
     {0x1c9e8b0u, "\x08\x21\x1b\xe5\x3e\x22\xd2\xe5", (const char *)layer_colours_jump, 8, EDIT_ONE, HF_FOUR_DECK},
     // #583 what such a mixer asks of Deck1 and Deck2 is told of the player's own two layers
     {0x17425b4u, "\x07\x10\xa0\xe1\xcc\x00\x4b\xe2", (const char *)mixer_question_jump, 8, EDIT_ONE, HF_FOUR_DECK},
+    // #583 and what BeatInfo tells such a mixer about them, without a question
+    {0xf53404u, "\x01\x20\xa0\xe3\x07\x10\xa0\xe1", (const char *)mixer_beat_jump, 8, EDIT_ONE, HF_FOUR_DECK},
     // #207 Reverb (Classic) decay formula
     {0x1825ac8u, "\x67\x7a\x37\xee\x5f\x8a\x9f\xed", (const char *)reverb_time_jump, 8, EDIT_REVERB, HF_REVERB_TAIL},
     // #391 Outer-ring JogWheel PlayNudge (JP07/JP13) and MotorizedPlatter Motor-Off PlayNudge (JP08/JP14)
@@ -11903,6 +11953,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
         if (e->replacement == (const char *)layer_colours_jump && !layer_colours_jump[1]) continue;
         if (e->replacement == (const char *)mixer_question_jump && !mixer_question_jump[1]) continue;
+        if (e->replacement == (const char *)mixer_beat_jump && !mixer_beat_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
         if (e->replacement == (const char *)jog_wheel_jump && !jog_wheel_jump[1]) continue;
         if (e->replacement == (const char *)jog_motor_off_jump && !jog_motor_off_jump[1]) continue;
@@ -12171,6 +12222,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_layer_colours(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
     prepare_mixer_question(base, page);
+    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+    prepare_mixer_beat(base, page);
     AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
