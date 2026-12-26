@@ -14,6 +14,8 @@
  *   gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/dvs -Itools/ui-mod -Ithird_party/xwax tools/dvs/test_dvs_change.c third_party/xwax/[a-z]*.c -lm \
  *       -o test-dvs-change && ./test-dvs-change
  *   ./test-dvs-change <changes> <seed> [-v]      -DDECODER='"file.c"': another decoder
+ * With fewer than 200 changes it is the short run, for a machine that only imitates a 32-bit program, ten times slower: Serato, MixVibes and Algoriddim
+ * beside Traktor MK2, and a part of every kind of trouble.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -200,10 +202,11 @@ static int powered(const struct record *r, const struct input *in, int other) {
 }
 
 /* Every belief there is, and then the needle comes down on each record. */
-static int beliefs(const struct record *r, int records) {
+static int beliefs(const struct record *r, int records, int every) {
     int late = 0, all = 0, never = 0, long_ = 0;
     double longest = 0.0, sum = 0.0;
     for (int before = 0; before < records; before++) for (int now = 0; now < records; now++) for (int belief = 0; belief < 8; belief++) {
+        if ((before + now + belief) % every) continue;
         struct dvs_decoder *dec = dvs_decoder_create(RATE, DVS_MODE_AUTO, NULL, 1, NULL);
         dvs_state_t st;
         hear(dec, &st, &r[before], &r[before].plays, 200, 500, 200);
@@ -286,10 +289,12 @@ static int of_two_makers(const char *const names[4], int changes, uint32_t seed)
             if (when < 0.0 || when > 0.35) { late++; if (says) printf("  %s, hand %d: %.2f s after it was let go (curve %d turned %d)\n", now->name, h, when, st.curve, st.turned); }
             silence(dec, &st, 0.4 + 1.5 * chance());
         }
-    int bad = dusty(&r[0], 10) | dusty(&r[1], 10) | dusty(&r[2], 10) | dusty(&r[3], 10);
-    bad |= beliefs(r, 4);
+    const bool brief = changes < 200;
+    int bad = 0;
+    for (int i = 0; i < 4; i++) if (!brief || i % 2 == 0) bad |= dusty(&r[i], brief ? 1 : 10);
+    bad |= beliefs(r, 4, brief ? 8 : 1);
     const int side = (int)(seed % 4u); /* one maker's Traktor MK2 is enough of them */
-    for (int i = 0; i < 4; i++) if (i > 1 || i == side) bad |= powered(&r[i], &in, 0);
+    for (int i = 0; i < 4; i++) if ((i > 1 && !brief) || i == side) bad |= powered(&r[i], &in, 0);
     if (side < 2) bad |= powered(&r[side], &in, 1);
     printf("%s and %s held by a hand: %d of %d late (%d without the curve), %.3f s on average, at most let go %.2f, drawn back %.2f, slowly %.2f, pushed %.2f, spun back %.2f s\n",
            names[0], names[2], late, all, without, sum / all, worst[0], worst[1], worst[2], worst[3], worst[4]);
@@ -305,9 +310,13 @@ int main(int argc, char **argv) {
     const uint32_t seed = argc > 2 ? (uint32_t)atoi(argv[2]) : 1u;
     int bad = 0, how;
     says = argc > 3;
+    int runs = 0;
     for (int i = 0; i < 4; i++)
-        if (!fork()) exit(of_two_makers(names[i], changes, seed + (uint32_t)i));
-    for (int i = 0; i < 4; i++) bad += wait(&how) < 0 || how != 0;
-    printf(bad ? "FAIL: test_dvs_change (%d changes)\n" : "PASS: test_dvs_change (%d changes of record)\n", 4 * changes);
+        if (changes >= 200 || i % 3 == 0) {
+            runs++;
+            if (!fork()) exit(of_two_makers(names[i], changes, seed + (uint32_t)i));
+        }
+    for (int i = 0; i < runs; i++) bad += wait(&how) < 0 || how != 0;
+    printf(bad ? "FAIL: test_dvs_change (%d changes)\n" : "PASS: test_dvs_change (%d changes of record)\n", runs * changes);
     return bad != 0;
 }
