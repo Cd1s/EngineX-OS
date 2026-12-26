@@ -95,6 +95,7 @@
         { k: "installers" },
         { k: "h", id: "models", x: L("16 款机型固件（*-Update.img）", "16 款機型韌體（*-Update.img）", "All 16 Models (*-Update.img)") },
         { k: "models" },
+        { k: "support" },
       ],
     },
 

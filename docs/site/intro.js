@@ -685,6 +685,43 @@ window.ENGINEX_INTRO = {
     "issues": { "s": "报告问题", "t": "回報問題", "e": "Report a problem" },
     "talk": { "s": "按机型交流", "t": "按機型交流", "e": "Talk about your model" },
     "sponsor": { "s": "支持开发", "t": "支持開發", "e": "Support EngineX" },
+    "give": {
+      "nav": { "s": "支持", "t": "支持", "e": "Support" },
+      "title": { "s": "支持 EngineX", "t": "支持 EngineX", "e": "Support EngineX" },
+      "text": {
+        "s": "EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。",
+        "t": "EngineX 免費、開源。如果你用得開心，歡迎支持它的開發，多少都是心意。",
+        "e": "EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps."
+      },
+      "button": { "s": "在 Ko-fi 上支持", "t": "在 Ko-fi 上支持", "e": "Support on Ko-fi" },
+      "fine": {
+        "s": "Ko-fi 支持银行卡和 PayPal。没有任何功能需要付费：每个人用的都是同一个 EngineX。",
+        "t": "Ko-fi 支援信用卡和 PayPal。沒有任何功能需要付費：每個人用的都是同一個 EngineX。",
+        "e": "Ko-fi takes cards and PayPal. Nothing is locked behind it: everyone gets the same EngineX."
+      },
+      "line": {
+        "s": "EngineX OS 免费、开源。如果你用得开心，欢迎支持它的开发。",
+        "t": "EngineX OS 免費、開源。如果你用得開心，歡迎支持它的開發。",
+        "e": "EngineX OS is free and open source. If you enjoy using it, consider supporting its development."
+      },
+      "ways": [
+        {
+          "id": "kofi", "href": "https://ko-fi.com/enginex", "code": "kofi.svg",
+          "t": { "s": "Ko-fi", "t": "Ko-fi", "e": "Ko-fi" },
+          "d": { "s": "立即支持", "t": "立即支持", "e": "Support now" }
+        },
+        {
+          "id": "wechat", "code": "wechat.png",
+          "t": { "s": "微信赞赏", "t": "微信讚賞", "e": "WeChat Pay" },
+          "d": { "s": "用微信扫一扫", "t": "用微信掃一掃", "e": "Scan with WeChat" }
+        },
+        {
+          "id": "binance", "href": "https://app.binance.com/uni-qr/6gRTcGX9", "code": "binance.svg",
+          "t": { "s": "币安支付", "t": "幣安支付", "e": "Binance Pay" },
+          "d": { "s": "ID 565380652", "t": "ID 565380652", "e": "ID 565380652" }
+        }
+      ]
+    },
     "licence": {
       "s": "GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。",
       "t": "GPL-3.0-or-later。EngineX OS 是獨立的開源專案，與 inMusic Brands、Denon DJ、Numark 或 Rane 沒有關聯。本儲存庫不包含任何官方韌體。",
