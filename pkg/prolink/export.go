@@ -622,6 +622,7 @@ type exportRun struct {
 	discovery, status *net.UDPConn
 	beat              *net.UDPConn // nil when the port is taken
 	statusCast        *net.UDPConn // the status port's broadcasts (rekordbox's 0x29); nil in tests
+	beatOwn           *net.UDPConn // what players send to our address alone on the beat port, MASTER and SYNC; nil in most tests
 	deck              ExportDeck
 	decks             []ExportDeck       // each deck of this unit, a player of its own
 	players           []byte             // our player numbers, players[0] == player; empty while we have none
@@ -1179,6 +1180,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	} else {
 		r.wg.Add(1)
 		go r.receiveBeats()
+		r.listenOwnBeats(ip)
 	}
 	// rekordbox broadcasts its status (0x29, the master flag); Linux gives a broadcast
 	// only to a socket on the wildcard or the broadcast address, never to one on the
@@ -1199,6 +1201,24 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	go r.announceLoop(probe)
 	go r.beatLoop()
 	return r, nil
+}
+
+// listenOwnBeats opens the beat port on our own address. rb-bridge has the wildcard too, and of two such sockets the system gives a packet for one
+// address to a single one, that which was opened last: a CDJ that asked us for MASTER was never answered when it was the bridge's (#579). A
+// socket on the address itself comes before both.
+func (r *exportRun) listenOwnBeats(ip net.IP) {
+	at, ok := r.beat.LocalAddr().(*net.UDPAddr)
+	if !ok || !at.IP.IsUnspecified() {
+		return
+	}
+	c, err := listenLinkUDP(net.JoinHostPort(ip.String(), strconv.Itoa(at.Port)), false)
+	if err != nil {
+		log.Printf("prolink: what players send to us alone may get lost: %v", err)
+		return
+	}
+	r.beatOwn = c
+	r.wg.Add(1)
+	go r.receiveBeatsOn(c)
 }
 
 // beatAddress is where the export listens on the beat port. Players broadcast
@@ -1231,6 +1251,9 @@ func (r *exportRun) close() {
 	}
 	if r.beat != nil {
 		r.beat.Close()
+	}
+	if r.beatOwn != nil {
+		r.beatOwn.Close()
 	}
 	r.mu.Lock()
 	r.player, r.players = 0, nil
@@ -1611,11 +1634,13 @@ func digit(c byte) bool { return c >= '0' && c <= '9' }
 // receiveBeats passes CDJ-3000 absolute position packets straight to Observe:
 // at 30 ms they filled the status queue and status packets (play/pause) were
 // dropped, so a paused CDJ still looked like it was playing.
-func (r *exportRun) receiveBeats() {
+func (r *exportRun) receiveBeats() { r.receiveBeatsOn(r.beat) }
+
+func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 	defer r.wg.Done()
 	b := make([]byte, 512)
 	for {
-		n, addr, err := r.beat.ReadFromUDP(b)
+		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
 			return
 		}
