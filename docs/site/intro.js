@@ -119,6 +119,11 @@ window.ENGINEX_INTRO = {
           "e": "Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs)."
         },
         {
+          "s": "SC LIVE 4 与 SYSTEM ONE：第一台唱机经唱头放大器接 AUX，控制碟轨 1；第二台不用放大器，直接接 MIC 1（左，白）和 MIC 2（右，红），控制碟轨 2。这时两支麦克风没有声音。",
+          "t": "SC LIVE 4 與 SYSTEM ONE：第一台唱盤經唱頭放大器接 AUX，控制碟軌 1；第二台不用放大器，直接接 MIC 1（左，白）和 MIC 2（右，紅），控制碟軌 2。這時兩支麥克風沒有聲音。",
+          "e": "SC LIVE 4 and SYSTEM ONE: the first turntable goes to AUX through a phono preamp and plays Deck 1. The second one goes straight to MIC 1 (left, white) and MIC 2 (right, red), without a preamp, and plays Deck 2. Both microphones are silent meanwhile."
+        },
+        {
           "s": "默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 为碟轨 1 和 2）。",
           "t": "預設關閉，按碟軌開啟：`設定檔 → 播放 → DVS 碟軌 1` 至 `4`（SC LIVE 4 與 SYSTEM ONE 為碟軌 1 和 2）。",
           "e": "Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE)."
@@ -129,9 +134,9 @@ window.ENGINEX_INTRO = {
         "by": { "s": "一位 PRIME 4 用户，两台唱机", "t": "一位 PRIME 4 使用者，兩台唱盤", "e": "A PRIME 4 owner, two turntables" }
       },
       "note": {
-        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
-        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2 與 SYSTEM ONE 還沒有人在實機上試過。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
-        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or SYSTEM ONE on a real unit yet. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
+        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。如果 SC LIVE 4 背面的 `MIC 2 / AUX` 开关会切断其中一路输入，这款机型一次就只能接一台唱机。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
+        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。如果 SC LIVE 4 背面的 `MIC 2 / AUX` 開關會切斷其中一路輸入，這款機型一次就只能接一台唱盤。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
+        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. If the `MIC 2 / AUX` switch on the back of the SC LIVE 4 cuts one of the two inputs, that model takes one turntable at a time. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
       },
       "on": { "s": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "t": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "e": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE" }
     },
@@ -534,8 +539,8 @@ window.ENGINEX_INTRO = {
     "rows": [
       { "m": ["PRIME 4", "PRIME 4+"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
       { "m": ["PRIME 4 G2"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
-      { "m": ["SC LIVE 4"], "c": { "dvs": 1, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
-      { "m": ["SYSTEM ONE"], "c": { "dvs": 1, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
+      { "m": ["SC LIVE 4"], "c": { "dvs": 2, "decks": 4, "linked": "line", "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
+      { "m": ["SYSTEM ONE"], "c": { "dvs": 2, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
       { "m": ["SC LIVE 2"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
       { "m": ["PRIME 2", "PRIME GO", "PRIME GO+"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
       { "m": ["Mixstream Pro", "Mixstream Pro+", "Mixstream Pro Go"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": false, "outeq": true, "micfx": false } },
@@ -549,9 +554,9 @@ window.ENGINEX_INTRO = {
       "engine": { "s": "官方功能", "t": "官方功能", "e": "Official" }
     },
     "note": {
-      "s": "2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。",
-      "t": "2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。「官方功能」：由官方系統提供，EngineX 不更動。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。",
-      "e": "2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there."
+      "s": "DVS：PRIME 4、PRIME 4+ 与 PRIME 4 G2 的唱机接 CH3 和 CH4；SC LIVE 4 与 SYSTEM ONE 的第一台接 AUX（碟轨 1），第二台接 MIC 1 和 MIC 2（碟轨 2）。2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。",
+      "t": "DVS：PRIME 4、PRIME 4+ 與 PRIME 4 G2 的唱盤接 CH3 和 CH4；SC LIVE 4 與 SYSTEM ONE 的第一台接 AUX（碟軌 1），第二台接 MIC 1 和 MIC 2（碟軌 2）。2+2：自己的兩條碟軌，加上連線播放機的兩條。「LINE 通道」：連線的播放機或 CDJ 顯示在設為 LINE 的通道上。「官方功能」：由官方系統提供，EngineX 不更動。沒有列出 DVS 的機型，唱盤訊號到不了它們的軟體，所以那裡沒有這項設定。",
+      "e": "DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there."
     }
   },
   "news": {

@@ -37,14 +37,14 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **PRIME 4, PRIME 4+** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | – |
 | **PRIME 4 G2** | **2** | 4 | On LINE | ● | Official | ● | – | Official | Official |
-| **SC LIVE 4** | **1** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | 2 | – | ● | Official | ● | – | Official | Official |
+| **SC LIVE 4** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **2** | 2 | – | ● | Official | ● | – | Official | Official |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2, PRIME GO, PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
 | **Mixstream Pro, Mixstream Pro+, Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000, SC5000M, SC6000, SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
 
-2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.
+DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.
 
 ## Install in three steps
 
