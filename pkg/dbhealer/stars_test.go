@@ -10,8 +10,8 @@ import (
 )
 
 // Songs of a rekordbox stick had no stars: the import wrote rekordbox's 1 to 5, and Engine counts 20 for each. The next mount makes them
-// visible, in the library and in the history, without a sign of an edit; a song the DJ rated on the unit and one that is not from
-// rekordbox stay as they are; and the mount after it writes nothing.
+// visible in the history, without a sign of an edit; a song the DJ rated on the unit and one that is not from rekordbox stay as they are;
+// and the mount after it writes nothing. The library's own rows are left to pkg/bridge (TestStarsOfAnEarlierVersion there).
 func TestStarsOfRekordboxSongsAreShownAfterTheNextMount(t *testing.T) {
 	mount, hm := stockHistoryMount(t)
 	dir := filepath.Dir(hm)
@@ -41,7 +41,8 @@ func TestStarsOfRekordboxSongsAreShownAfterTheNextMount(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	want := []sql.NullInt64{1: {Int64: 60, Valid: true}, 2: {Int64: 100, Valid: true}, 3: {Int64: 20, Valid: true}, 4: {Int64: 60, Valid: true}, 5: {Int64: 0, Valid: true}, 6: {}, 7: {Int64: 3, Valid: true}, 8: {Int64: 100, Valid: true}}
-	look := func(name string) {
+	bare := []sql.NullInt64{1: {Int64: 3, Valid: true}, 2: {Int64: 5, Valid: true}, 3: {Int64: 1, Valid: true}, 4: {Int64: 60, Valid: true}, 5: {Int64: 0, Valid: true}, 6: {}, 7: {Int64: 3, Valid: true}, 8: {Int64: 100, Valid: true}}
+	look := func(name string, want []sql.NullInt64) {
 		t.Helper()
 		healed, err := sql.Open("sqlite", filepath.Join(dir, name))
 		if err != nil {
@@ -59,17 +60,17 @@ func TestStarsOfRekordboxSongsAreShownAfterTheNextMount(t *testing.T) {
 			}
 		}
 	}
-	look("m.db")
-	look("hm.db")
-	if r.Stars != 6 {
-		t.Errorf("Stars = %d, want 3 songs in each library", r.Stars)
+	look("m.db", bare)
+	look("hm.db", want)
+	if r.Stars != 3 {
+		t.Errorf("Stars = %d, want the 3 songs of the history", r.Stars)
 	}
-	before, _ := os.ReadFile(filepath.Join(dir, "m.db"))
+	before, _ := os.ReadFile(hm)
 	if r, err = HealMountDataOnly(mount, 1); err != nil || r.Stars != 0 {
 		t.Fatalf("the second mount: %+v %v", r, err)
 	}
-	if after, _ := os.ReadFile(filepath.Join(dir, "m.db")); !bytes.Equal(before, after) {
-		t.Error("the second mount wrote the library")
+	if after, _ := os.ReadFile(hm); !bytes.Equal(before, after) {
+		t.Error("the second mount wrote the history")
 	}
 }
 

@@ -540,11 +540,13 @@ func healWithHooksAndResizedContextPreChecked(
 		if err = healArtworkMetadata(ctx, tx, &txReport); err != nil {
 			return err
 		}
-		if err = healStars(ctx, tx, &txReport); err != nil {
-			return err
-		}
-		if txReport.Stars > 0 {
-			txReport.Warnings = append(txReport.Warnings, fmt.Sprintf("the stars of %d rekordbox songs can be seen now", txReport.Stars))
+		if isHistory { // the library's own rows are pkg/bridge's (stars.go there), in portions: they can be thousands
+			if err = healStars(ctx, tx, &txReport); err != nil {
+				return err
+			}
+			if txReport.Stars > 0 {
+				txReport.Warnings = append(txReport.Warnings, fmt.Sprintf("the history shows the stars of %d rekordbox songs now", txReport.Stars))
+			}
 		}
 		if !dataOnly {
 			if resized, err = resizeOversizedArtworkBlobsTx(ctx, tx, &txReport); err != nil {

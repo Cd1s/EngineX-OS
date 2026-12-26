@@ -1053,6 +1053,48 @@ func (b *Batch) UpdateTrack(ctx context.Context, id int64, r TrackRow, oldRating
 	return n > 0, err
 }
 
+// BareStars finds a rekordbox song whose row still holds rekordbox's number of stars, which Engine shows as none (EngineRating). Engine has an
+// index of the ratings: without such songs it is one look into it.
+const BareStars = `FROM Track WHERE rating BETWEEN 1 AND 5 AND IFNULL(pdbImportKey,0)<>0`
+
+// TracksWithBareStars is the rows of BareStars.
+func (l *Library) TracksWithBareStars(ctx context.Context) (ids []int64, err error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT id `+BareStars+` ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ShowStars makes rekordbox's number of stars in a row Engine's. It is no edit of the DJ's: the row keeps the time of the last one, which Engine's
+// trigger moves with the rating.
+func (b *Batch) ShowStars(ctx context.Context, id int64) error {
+	st, err := b.stmt(ctx, `SELECT rating,CAST(lastEditTime AS INTEGER) FROM Track WHERE id=? AND rating BETWEEN 1 AND 5`)
+	if err != nil {
+		return err
+	}
+	var stars int
+	var edited sql.NullInt64
+	if err = st.QueryRowContext(ctx, id).Scan(&stars, &edited); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err = b.exec(ctx, `UPDATE Track SET rating=? WHERE id=?`, EngineRating(stars), id); err != nil {
+		return err
+	}
+	_, err = b.exec(ctx, `UPDATE Track SET lastEditTime=? WHERE id=?`, edited, id)
+	return err
+}
+
 // MoveTracks gives rows new paths in one go; paths may be swapped among them (#4).
 func (b *Batch) MoveTracks(ctx context.Context, moves map[int64]string) error {
 	for id := range moves {

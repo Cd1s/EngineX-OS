@@ -5,9 +5,10 @@ import (
 	"database/sql"
 )
 
-// healStars makes the stars of rekordbox songs visible that were imported before 5.4.0.5 r10. The import wrote rekordbox's number of stars,
-// 1 to 5, and Engine counts 20 for each (enginedb.EngineRating), so it showed none. Engine itself only writes 0, 20, 40 ... 100: a song that
-// the DJ has rated on the unit is never touched. The row keeps the time of its last edit: a new one would mean that the DJ has changed the
+// healStars makes the stars of rekordbox songs visible in the history. The import before 5.4.0.5 r10 wrote rekordbox's number of stars, 1 to 5,
+// into the library, Engine counts 20 for each (enginedb.EngineRating), so it showed none, and Engine copies the row as it is into the history of an
+// evening. Engine itself only writes 0, 20, 40 ... 100: a song that the DJ has rated on the unit is never touched. The library's own rows are done by
+// pkg/bridge/stars.go, in portions: there can be thousands of them, and this is one transaction with all other repairs of the mount. The row keeps the time of its last edit: a new one would mean that the DJ has changed the
 // song, and the write-back and Engine DJ on a computer go by it.
 //
 // The rating has an index, so a library without such songs costs one look into it.
