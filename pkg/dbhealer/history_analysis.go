@@ -4,7 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 )
+
+// songsOf says in which library the songs of a history are looked for, and how.
+type songsOf struct {
+	library string
+	// Engine's own library of streamed songs (stm.db). The history of a song that is played from there names itself as its origin, so the song is known
+	// by its address, streaming://TIDAL/Track/<number>, which is the same song for good.
+	streamed bool
+	// The internal libraries, before Engine starts: nothing has looked at them yet. What a power cut has left half done in the library is finished first,
+	// and a history that is to be written is checked before that is kept.
+	internal bool
+}
 
 // healHistoryAnalysis gives the songs of the history the analysis that the library has of them. After thirty seconds of a song Engine copies its row
 // into the history, as it is at that moment, and never looks at the copy again. A song whose analysis was not finished by then (one that comes in
@@ -12,9 +27,9 @@ import (
 // the library has them all.
 //
 // Only what an analysis writes is copied, and only from the row that the history's own row says it is a copy of, for the same file: cues, loops, and
-// what the DJ has changed since stay as they were on that evening. The row keeps the time of its last edit (healStars says why). library is m.db
-// beside the history; without such a song in the history it is not opened.
-func healHistoryAnalysis(ctx context.Context, history *sql.DB, library string) (done int, err error) {
+// what the DJ has changed since stay as they were on that evening. The row keeps the time of its last edit (healStars says why). Without such a song
+// in the history the library is not opened.
+func healHistoryAnalysis(ctx context.Context, history *sql.DB, from songsOf) (done int, err error) {
 	for table, want := range map[string][]string{
 		"Track":           {"isanalyzed", "bpmanalyzed", "key", "length", "path", "uri", "origintrackid", "origindatabaseuuid", "lastedittime"},
 		"PerformanceData": {"trackid", "trackdata", "overviewwaveformdata", "beatdata"},
@@ -53,7 +68,7 @@ func healHistoryAnalysis(ctx context.Context, history *sql.DB, library string) (
 	if err != nil {
 		return 0, err
 	}
-	songs, err := openReadOnlyLocking(ctx, library, busyMS)
+	songs, err := openDatabaseWithOptions(ctx, from.library, !from.internal, false, busyMS)
 	if err != nil {
 		return 0, err
 	}
@@ -63,18 +78,26 @@ func healHistoryAnalysis(ctx context.Context, history *sql.DB, library string) (
 		return 0, err
 	}
 	defer tx.Rollback()
+	same := "t.originTrackId=? AND t.originDatabaseUuid=?"
+	if from.streamed {
+		same = "t.uri LIKE 'streaming://%'"
+	}
 	for _, c := range bare {
 		var length sql.NullInt64
 		var path, uri sql.NullString
 		if err = tx.QueryRowContext(ctx, "SELECT length,path,uri FROM main.Track WHERE id=?", c.id).Scan(&length, &path, &uri); err != nil {
 			return 0, err
 		}
+		known := []any{c.origin, c.uuid, length, path, uri}
+		if from.streamed {
+			known = known[2:]
+		}
 		var bpm sql.NullFloat64
 		var key sql.NullInt64
 		var track, overview, beats []byte
 		err = songs.QueryRowContext(ctx, `SELECT t.bpmAnalyzed,t.key,p.trackData,p.overviewWaveFormData,p.beatData FROM main.Track t JOIN main.PerformanceData p ON p.trackId=t.id
-			WHERE t.originTrackId=? AND t.originDatabaseUuid=? AND t.isAnalyzed=1 AND t.length IS ? AND t.path IS ? AND t.uri IS ?
-			AND length(p.trackData)>0 AND length(p.beatData)>0`, c.origin, c.uuid, length, path, uri).Scan(&bpm, &key, &track, &overview, &beats)
+			WHERE `+same+` AND t.isAnalyzed=1 AND t.length IS ? AND t.path IS ? AND t.uri IS ?
+			AND length(p.trackData)>0 AND length(p.beatData)>0`, known...).Scan(&bpm, &key, &track, &overview, &beats)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // the library has no analysis of it either, or has another song in that place
 		}
@@ -95,5 +118,40 @@ func healHistoryAnalysis(ctx context.Context, history *sql.DB, library string) (
 	if done == 0 {
 		return 0, nil
 	}
-	return done, tx.Commit()
+	if from.internal {
+		var said string
+		if err = tx.QueryRowContext(ctx, "PRAGMA main.quick_check(1)").Scan(&said); err == nil && said != "ok" {
+			err = fmt.Errorf("the history failed its check: %s", said)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return done, nil
+}
+
+// HealInternalHistory is that step for the history in the unit's own memory, which no mount repair sees: Engine writes it there when no drive is in, as
+// for a DJ who plays streamed songs only. Engine must not run.
+func HealInternalHistory(ctx context.Context, root string) (done int, err error) {
+	dir := filepath.Join(root, "Engine Library", "Database2")
+	history, err := OpenContext(ctx, filepath.Join(dir, "hm.db"), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer history.Close()
+	for _, from := range []songsOf{{library: "stm.db", streamed: true, internal: true}, {library: "m.db", internal: true}} {
+		from.library = filepath.Join(dir, from.library)
+		if _, e := os.Stat(from.library); errors.Is(e, fs.ErrNotExist) {
+			continue
+		}
+		n, e := healHistoryAnalysis(ctx, history, from)
+		done, err = done+n, errors.Join(err, e)
+	}
+	return done, err
 }

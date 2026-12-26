@@ -2208,7 +2208,7 @@ func libraryChanges(r Report) int {
 // historyAnalysis is healHistoryAnalysis as a part of the history's step. What it cannot do now waits for the next mount. It never fails that step: an
 // error can come from the library as well, and a history that is in order would be put aside for it.
 func historyAnalysis(ctx context.Context, history *sql.DB, library string, r *Report) {
-	n, err := healHistoryAnalysis(ctx, history, library)
+	n, err := healHistoryAnalysis(ctx, history, songsOf{library: library})
 	if err != nil {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("songs without their analysis wait for the next mount: %v", err))
 		return

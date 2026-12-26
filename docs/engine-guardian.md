@@ -19,7 +19,8 @@ engine-guardian --status --mount-root /media
 ```
 
 `--normalize-reserve`, the way Engine's start takes for the internal library, also
-writes that library's queued edits, after a check of it.
+writes that library's queued edits, after a check of it, and the analysis that its
+history lacks.
 
 Commands emit a JSON array and return nonzero for a failed library.
 `--status` always opens databases read-only and does not repair anything.
@@ -127,6 +128,12 @@ runs `--watch`, so the flag stays accepted.
   and the size and time of the song's file with what they were when the picture was
   made: when either differs, the song is looked at again. A picture that cannot be
   moved stays in the list for three mounts.
+- Engine copies a song's row into the history thirty seconds after the song has
+  begun and never again. A song whose analysis came later (it still came in, or
+  is long and new) gets BPM, key, beat grid and waveform there from the library's
+  row: on a drive at its next mount, in the unit's own memory when Engine starts
+  (`--normalize-reserve`; streamed songs are found in `stm.db` by their address).
+  Cues, loops and everything else in the row stay as they were when it was played.
 - History supports listId/historylistId references and recognized session date
   columns, with descending ID as a fallback/tiebreaker. An explicit full heal
   retains the newest 50 visible sessions by default (sessions deleted on the
