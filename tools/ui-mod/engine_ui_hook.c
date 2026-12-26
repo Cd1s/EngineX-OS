@@ -1023,6 +1023,7 @@ enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64,
  * for as long as it holds the key. No other part of Engine learns anything of it. */
 static void (*dvs_ts_start)(void *ts, const void *event), (*dvs_ts_stop)(void *ts, const void *event), (*dvs_ts_nudge)(void *ts, const void *event); /* all or none */
 static struct dvs_run dvs_runs[4];
+static uint32_t dvs_key_again[4];        /* how often a deck that keeps the key was told by Engine that a scratch begins */
 static uint32_t dvs_keys;                /* bit per deck that keeps the key; Engine works on its decks in several threads */
 /* The reader that takes such a deck's sound out of its stretcher, for hook_keylock_read. It is looked up again for every block and only compared, never followed. */
 static uintptr_t dvs_reader_class;       /* its vtable; 0: hook_keylock_read is not there */
@@ -1059,14 +1060,17 @@ static struct dvs_read *dvs_read_of(const void *reader) {
 static void dvs_key_hold(uint32_t d, unsigned char *ts, double speed) {
     const uint32_t bit = UINT32_C(1) << d;
     const void *reader = dvs_reader(ts);
-    if ((__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) == 0u || dvs_readers[d] != reader) {
+    const int keeps = (__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) != 0u;
+    if (!keeps || dvs_readers[d] != reader) {
         dvs_reads[d].shift = 0.0;
         __atomic_store_n(&dvs_readers[d], reader, __ATOMIC_RELAXED);
         __atomic_fetch_or(&dvs_keys, bit, __ATOMIC_RELAXED);
     }
     ts[DVS_TS_PLAYS] = 1;
     dvs_key_speed(ts, speed);
-    if (ts[DVS_TS_HELD]) dvs_ts_stop(ts, NULL);
+    if (!ts[DVS_TS_HELD]) return;
+    if (keeps) __atomic_store_n(&dvs_key_again[d], dvs_key_again[d] + 1u, __ATOMIC_RELAXED);
+    dvs_ts_stop(ts, NULL);
 }
 
 /* held: a scratch goes on for all the others. */
@@ -4952,6 +4956,31 @@ static int dvs_ipc_send_packet(int fd, const struct dvs_ipc_hdr *h, int16_t pcm[
     return 0;
 }
 
+/* How Key Lock fared on the decks that a record drives (#506): one line, and the next no sooner than a minute later, for whoever hears a song change its pitch for a
+ * moment. DVS worker. */
+static int dvs_key_tell(uint64_t now, char *line, size_t size) {
+    static uint64_t told;
+    static uint32_t before[4][5];
+    int used = 0;
+    if (told && now - told < 60000u) return 0;
+    for (unsigned d = 0u; d < 4u; d++) {
+        const struct dvs_run *r = &dvs_runs[d];
+        const uint32_t *const from[5] = {&r->hand.clicks, &r->hands, &r->wrong, &r->gone, &dvs_key_again[d]};
+        uint32_t n[5], any = 0u;
+        for (unsigned k = 0u; k < 5u; k++) {
+            const uint32_t is = __atomic_load_n(from[k], __ATOMIC_RELAXED);
+            any |= n[k] = is - before[d][k];
+            before[d][k] = is;
+        }
+        if (!any || used < 0 || (size_t)used >= size) continue;
+        if (n[2] > n[1]) n[1] = n[2]; /* it was let go of before the last line */
+        used += snprintf(line + used, size - (size_t)used, "%s deck %u let go of it for a hand %u, for a click %u, without its record %u; kept it over a click %u, over a scratch of Engine's %u",
+                         used ? ";" : "", d + 1u, n[1] - n[2], n[2], n[3], n[0], n[4]);
+    }
+    if (used) told = now;
+    return used;
+}
+
 /* PRIME 4 / PRIME 4+: hands CH3 over while a deck needs it (mixer_inputs.h). DVS worker. */
 static void mi_tick(uint64_t now_ms) {
     struct alsa_pcm_info take;
@@ -5127,6 +5156,8 @@ static void *dvs_worker_thread(void *arg) {
         if (!got_any) dvs_hush_tick(0u, now_ms);
         if (in.reply[1] && dvs_turned_within(&in, 1u, now_ms, DVS_HEARD_MS)) dvs_deck2_settle(in.reply_pair[1], now_ms);
 
+        char keys[600];
+        if (dvs_key_tell(now_ms, keys, sizeof keys)) fprintf(stderr, "engine-ui-hook: DVS: Key Lock:%s\n", keys);
         uint32_t driven = __atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
         if (driven != logged_decks) {
             for (unsigned d = 0u; d < 4u; d++)

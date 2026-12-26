@@ -988,10 +988,28 @@ static void test_key_lock(const char *dir) {
     for (int i = 0; i < 300; i++) key_block(1.03, 1);
     assert(!strcmp(told, "e"));
 
+    /* What the log says of it (#506): one line, the next a minute later, and nothing when there was nothing. A jump of the record's tone that is over in a hundredth of a
+     * second is a click, and the key is back before anybody hears another one; a hand is a hand. */
+    char line[600];
+    assert(dvs_key_tell(1000000, line, sizeof line) && strstr(line, " deck 4 let go of it for a hand 0, for a click 1, without its record 0; kept it over a click 0, over a scratch of Engine's 0"));
+    told[0] = 0; /* the stop above was over after 17 ms */
+    for (int i = 0; i < 2; i++) key_block(1.9, 1);
+    late = 0;
+    while (strcmp(told, "se")) { key_block(1.03, 1); assert(++late < 12); }
+    assert(!dvs_key_tell(1059999, line, sizeof line) && dvs_key_tell(1060000, line, sizeof line) && strstr(line, " for a hand 0, for a click 1,") && !strstr(line, "deck 3"));
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!dvs_key_tell(1200000, line, sizeof line));
+    told[0] = 0;
+    for (int i = 0; i < 60; i++) key_block(0.0, 1);
+    assert(!strcmp(told, "s"));
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "se") && dvs_key_tell(1210000, line, sizeof line) && strstr(line, " deck 4 let go of it for a hand 1, for a click 0, without its record 0;"));
+
     /* Engine tells it itself that a scratch starts anew (the page touches the platter again): once more from the beginning of the block. */
     TS[DVS_TS_HELD] = 1; told[0] = 0;
     key_block(1.03, 1);
     assert(!strcmp(told, "e") && !TS[DVS_TS_HELD]);
+    assert(dvs_key_tell(1300000, line, sizeof line) && strstr(line, "over a scratch of Engine's 1"));
     /* Key Lock goes off while the record runs. */
     told[0] = 0;
     key_block(1.03, 0);
