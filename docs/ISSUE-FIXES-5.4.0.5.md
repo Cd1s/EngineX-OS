@@ -221,7 +221,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #579, AAC songs that came in pieces are on the CDJ's card** | `pkg/deemixclient/mp4_plain.go`, `pkg/webui/cdj_streams.go` | 1312 | `9b0ea3953`, `e9d56efeb` | a SoundCloud song on a CDJ |
 | **r8: #506, what was late at a gap in the sound** | `tools/ui-mod/sound_gap.h`, `engine_ui_hook.c` | 1313 | `73990056d` | the line in the log after a drop-out |
 | **r8: #579, a CDJ loads songs of SoundCloud, NetEase and the DJ's own servers that are not on the unit yet** | `pkg/webui/cdj_lists.go`, `cdj_streams.go`, `jobs.go`, `pkg/prolink`, `pkg/providers` | 1314, 1315 | `7bf1ef7ba`, `a45bb4108`, `7f8f0fad4`, `5c6486be4`, `0e0070018`, `b86b79f20` | a CDJ: a song far down in a list of an own server, a SoundCloud song, both twice |
-| **r8: #506, #333, the DVS service keeps off the core of Engine's sound output** | `tools/dvs/dvsd.c` | 1316 | `cd8b379b9` | two records for an hour, no drop-outs; the line `runs on core 0 2` in the log |
+| **r8: #506, #333, the DVS service keeps off the core of Engine's sound output** | `tools/dvs/dvsd.c`, `tools/dvs/dvs_cores.h`, `tools/az01-packer/build-data-bundle.py` | 1316 | `cd8b379b9`, `a4f174877` | two records for an hour, no drop-outs; the line `runs on core ...` in the log |
+| **r8: #576, #548, Stems of an iTunes `.m4a` made on a computer lie on the song** | `tools/stems/drive_stems.py` | 1317 | `3296a4784` | a song bought in iTunes: one part alone and back, no jump |
+| **r8: discussion 554, the console asked for the code after every QR code, and for ever after HTTPS** | `pkg/webui/server.go`, `pkg/webui/index.html`, `pkg/webui/console_pin.go` | 1318, 1319 | `e5ddc77ab`, `d0549b546` | an iPhone that scans the code three times; HTTPS and then the usual address |
 
 ## 1b. Deferred to the next update
 
