@@ -230,6 +230,11 @@ assert.equal(u.root.scAmWhyShown, false, "the line goes away by itself")
 const said = u.root.scAmWhySaid; u.run(30000)
 assert.equal(u.root.scAmWhySaid, said, "one line for the song")
 
+// Done as told: the line goes with the next look, and the song that was waited for is mixed in.
+u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.root.scAmWhyShown); u.run(2000)
+u.touchMixer(2, "Volume/Level", 1); u.run(300); assert.equal(u.root.scAmWhyShown, false, "the fader is up: nothing more to say")
+u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [2, 2, "mix"]); assert.equal(u.root.scAmWhyShown, false)
+
 // The same line names a crossfader that sends this deck to the shut side.
 u = make({decks: 2, list}); u.touchMixer(0, "x", 0.02); u.mixer["2Crossfader/SendRight"] = true; u.begin(1, 0)
 u.until(s => s.root.scAmWhyShown)

@@ -51,6 +51,7 @@
 	property string scAmWhy: "" // one short, actionable reason for the current song
 	property string scAmWhySaid: "" // song|kind|deck: one line per song, even if the reason persists
 	property bool scAmWhyShown: false
+	property int scAmWhyDeck: 0 // whose fader it is about: the line goes as soon as that deck can be heard
 	property real scAmWhyAt: 0
 	function scAmWhyClosed(d) {
 		if (scIsPlayerBoard) return "" // the mixer beside a player is not visible to the player
@@ -73,7 +74,7 @@
 		if (!scAutoMixOn || !scAm.song || !kind || scAmWhySaid.indexOf(scAm.song + "|") === 0) return
 		const text = scAmWhyText(kind, d), key = scAm.song + "|" + kind + "|" + d
 		if (!text) return
-		scAmWhy = text; scAmWhySaid = key; scAmWhyShown = true; scAmWhyAt = scAmNow
+		scAmWhy = text; scAmWhySaid = key; scAmWhyDeck = d; scAmWhyShown = true; scAmWhyAt = scAmNow
 		if (typeof scAmWhyTimer !== "undefined" && scAmWhyTimer) scAmWhyTimer.restart()
 	}
 	Timer { id: scAmWhyTimer; interval: 12000; onTriggered: root.scAmWhyShown = false }
@@ -300,7 +301,7 @@
 	function scAmTick(now) {
 		if (root.isQuitting) return
 		scAmNow = now
-		if (scAmWhyShown && scAmWhyAt > 0 && now - scAmWhyAt >= 12000) scAmWhyShown = false
+		if (scAmWhyShown && (now - scAmWhyAt >= 12000 || (scAmWhyDeck && !scAmWhyClosed(scAmWhyDeck)))) scAmWhyShown = false
 		scAmFullAsk()
 		if (!scAutoMixOn) { scAmQuick = Object.keys(scAmOwed).length > 0; return } // switched off, and only that is still waited for
 		if (scDvsOn[scAm.out] || scDvsOn[scAm.into]) scAmSteered()
