@@ -192,8 +192,10 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+# A drive is a mount: the hook makes no library for a plain folder under /media.
+mount -t tmpfs tmpfs "$R/media/STICK"
 drives=(-extraDriveDir=/media/STICK)
-case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
+case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; mount -t tmpfs tmpfs "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
 cg=
 if [ -n "${TIDAL_STICK:-}" ]; then
     cp --sparse=always "$TIDAL_STICK" "$O/stick.img"

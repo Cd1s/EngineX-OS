@@ -181,6 +181,8 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/data/music" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+# A drive is a mount: the hook makes no library for a plain folder under /media.
+mount -t tmpfs tmpfs "$R/media/STICK"
 [ -z "${SFX_KEEP:-}" ] || { mkdir -p "$SFX_KEEP/data" "$SFX_KEEP/home" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/data" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/home" "$R/tmp/home"; }
 cp "$B"/*.so "$B/enginex-suite" "$B/stem-fx-parts" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it

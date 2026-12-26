@@ -617,6 +617,7 @@ if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four 
 fi
 if [ "${SBX_DRIVE:-0}" = 1 ]; then # for Engine's recorder. With it Engine keeps no analysis of a song here: no Stems then
     mkdir -p "$R/media"; mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/STICK"
+    mount -t tmpfs tmpfs "$R/media/STICK" # A drive is a mount: the hook makes no library for a plain folder under /media.
     [ -z "${SBX_STICK:-}" ] || cp -a "$SBX_STICK/." "$R/media/STICK/"
     EXTRA=(-extraDriveDir=/media/STICK)
 fi
