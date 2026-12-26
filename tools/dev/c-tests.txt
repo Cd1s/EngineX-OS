@@ -259,6 +259,11 @@ dvs-missing any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-m
 dvs-missing-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_missing.c -o $O && $O
 dvs-motion any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
 dvs-motion-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
+dvs-rest any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_rest.c $DVS_SRC -lm -o $O && $O
+dvs-rest-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_rest.c $DVS_SRC -lm -o $O && $O
+# a platter and its deck are joined and parted by several threads: every order of the steps; and what the hook calls and replaces there, in the official programs themselves
+platter-join any python3 tools/ui-mod/test_platter_join.py
+dvs-scratch-site any ln -s $ENGINE_GEN1 $W/engine-5.4.0-gen1 && ln -s $ENGINE_SCLIVE4 $W/engine-5.4.0-sclive4 && ln -s $ENGINE_AZ04 $W/engine-5.4.0-az04 && ENGINEX_ENGINES=$W python3 tools/ui-mod/test_dvs_scratch_site.py
 dvs-run any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-run-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-read any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_read.c -lm -o $O && $O
