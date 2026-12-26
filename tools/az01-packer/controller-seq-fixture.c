@@ -606,6 +606,18 @@ static int reaches_at(const struct handle *h, const seq_event *e, int client, in
 static int reaches(const struct handle *h, const seq_event *e, int port) { return reaches_at(h, e, ctl_client, port); }
 
 // ---- the displays in the jog wheels. Caller holds mu.
+// A display confirms a piece once it has decoded it, never before Engine has counted the pieces it sent: Engine misses such an early one and
+// waits three seconds.
+struct confirm { int client; unsigned char msg[11]; };
+static void *confirm_later(void *p) {
+    struct confirm c = *(struct confirm *)p;
+    free(p);
+    usleep(20000);
+    pthread_mutex_lock(&mu);
+    inject_at(c.client, 0, "DISPIN", c.msg, sizeof c.msg);
+    pthread_mutex_unlock(&mu);
+    return NULL;
+}
 static void display_whole(int d, const unsigned char *b, unsigned n) {
     const int client = DISPLAY_CLIENT + d;
     if (n == 6 && b[1] == 0x7e && b[3] == 0x06 && b[4] == 0x01) {
@@ -627,7 +639,12 @@ static void display_whole(int d, const unsigned char *b, unsigned n) {
     if (b[6] == 0x10) inject_at(client, 0, "DISPIN", (const unsigned char[]){0xf0, 0x00, 0x02, 0x0b, b[4], b[5], 0x10, 0x00, 0x00, 0xf7}, 10);
     if (n <= 32) return;
     const int refuse = display_refuse > 0 && --display_refuse == 0, lose = display_lose > 0 && --display_lose == 0; // a piece of a cover
-    if (!lose) inject_at(client, 0, "DISPIN", (const unsigned char[]){0xf0, 0x00, 0x02, 0x0b, b[4], b[5], 0x0f, 0x00, 0x01, (unsigned char)refuse, 0xf7}, 11);
+    struct confirm *c = lose ? NULL : malloc(sizeof *c);
+    pthread_t thread;
+    if (!c) return;
+    *c = (struct confirm){client, {0xf0, 0x00, 0x02, 0x0b, b[4], b[5], 0x0f, 0x00, 0x01, (unsigned char)refuse, 0xf7}};
+    if (pthread_create(&thread, NULL, confirm_later, c)) free(c);
+    else pthread_detach(thread);
 }
 static void display_message(int d, const unsigned char *b, unsigned n) { // a long SysEx comes in several events
     if (!display_in[d].msg && !(display_in[d].msg = malloc(DISPLAY_MAX))) return;

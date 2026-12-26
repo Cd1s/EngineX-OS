@@ -72,7 +72,7 @@ def in_library(song):
 
 
 def loaded(case, song, before):
-    """Waits for the song and for a display that has been quiet for a second, and writes the line."""
+    """Waits for the song and for a display that has been quiet for longer than Engine waits for a piece (3 s), and writes the line."""
     v = until(on_deck, lambda v: v["loaded"] and not v["busy"] and (song is None or v["song"] == song) and v["song"] != "", 25, 0.1)
     end = time.time() + (12 if os.path.exists(DISPLAY) else 0)
     last = (-1, -1)
@@ -82,7 +82,7 @@ def loaded(case, song, before):
         now = (len(w.covers), w.covers[-1]["pieces"] if w.covers else 0, w.cover())
         if now != last:
             last, still = now, time.time()
-        if time.time() - still > 1.5:
+        if time.time() - still > 3.5:
             break
         time.sleep(0.15)
     v = on_deck()
