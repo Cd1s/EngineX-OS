@@ -46,6 +46,7 @@ type window struct {
 	browseDirty    bool                    // live snapshot saved or committed in OnDemand mode
 	left           bool                    // work that would not end before the kill was left to the job
 	built          bool                    // library was built fresh from exports; holds no legacy artwork
+	first          bool                    // the stick had no library to keep: whatever is written is its first one (noroom.go)
 	missingCovers  int                     // tracks with artwork missing AlbumArt linkage left for next/window
 	pendingRepairs int                     // stock-OA rows left over on an OnDemand mount that hit its deadline
 	owedLeft       int                     // rows whose cues are owed the window did not look at (cues_owed.go)
@@ -175,6 +176,7 @@ func (w *window) run() (err error) {
 	if err = w.open(); err != nil {
 		return err
 	}
+	w.first = w.lib == nil
 	prevStamp := w.snap.Stamp
 	if w.lib != nil && prevStamp != "" && prevStamp != w.view.Stamp {
 		w.exportChanged = true

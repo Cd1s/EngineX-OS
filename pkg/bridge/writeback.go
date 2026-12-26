@@ -782,8 +782,14 @@ func noteDjayOneLibraryCtx(ctx context.Context, mount string) (savedSnapshot, er
 // WriteBackCues writes changed deck cues, loops, and editable metadata to the ANLZ files and
 // every source library named by the snapshot (design 1.6). It never uses pdbImportKey.
 func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions) (WriteBackResult, error) {
+	res, _, err := writeBackCues(ctx, mountPath, opts)
+	return res, err
+}
+
+// writeBackCues is WriteBackCues that also says why a pass did not run ("" when it did).
+func writeBackCues(ctx context.Context, mountPath string, opts WriteBackOptions) (WriteBackResult, string, error) {
 	if bridgeDisabled(mountPath) {
-		return WriteBackResult{}, nil
+		return WriteBackResult{}, "disabled", nil
 	}
 	start := time.Now()
 	p := &pass{opts: opts, phase: map[string]time.Duration{}}
@@ -799,7 +805,7 @@ func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions)
 	}
 	if skip != "" {
 		log.Printf("rb-bridge: cue write-back skipped on %s: %s", mountPath, skip)
-		return res, err
+		return res, skip, err
 	}
 	kind, outcome := "manual", "done"
 	if opts.DryRun {
@@ -823,7 +829,7 @@ func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions)
 		}
 		log.Printf("rb-bridge: cue write-back %s changed track %d (%s): %s", mountPath, ch.EngineID, ch.Rel, strings.Join(ch.Fields, ", "))
 	}
-	return res, err
+	return res, "", err
 }
 
 // pass is one write-back pass on a stick.
