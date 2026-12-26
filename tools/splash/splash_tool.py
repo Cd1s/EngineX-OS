@@ -297,11 +297,12 @@ def _digit_two():
     return polys
 
 
-def _arc(cx, cy, rx, ry, t, a0, a1, steps=12):
-    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down)."""
+def _arc(cx, cy, rx, ry, t, a0, a1, steps=12, lap=0.15):
+    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down). lap: the part of a quad that lies on the one before it; under
+    a pixel of it leaves specks at the joints."""
     polys, a0, a1 = [], math.radians(a0), math.radians(a1)
     for i in range(steps):
-        t0 = a0 + (a1 - a0) * max(0.0, i - 0.15) / steps
+        t0 = a0 + (a1 - a0) * max(0.0, i - lap) / steps
         t1 = a0 + (a1 - a0) * (i + 1) / steps
         polys.append([(cx + rx * math.cos(t0), cy - ry * math.sin(t0)),
                       (cx + rx * math.cos(t1), cy - ry * math.sin(t1)),
@@ -317,9 +318,29 @@ def _digit_three():
             + [[(8.0, 748.0), (16.0, 748.0), (16.0, 754.0), (8.0, 754.0)]])
 
 
+def _digit_six():
+    """Sans-serif '6' for DIGIT_W=30, rows 727-775, ~6 px stroke: a round bowl and a stem that bends into it."""
+    return (_arc(15.0, 760.0, 15.0, 15.0, 6.0, 0, 370, steps=24, lap=0.5)
+            + _arc(30.0, 760.0, 30.0, 33.0, 6.0, 184, 104, lap=0.5))
+
+
+def _digit_eight():
+    """Sans-serif '8': the smaller bowl on top of the larger one."""
+    return (_arc(15.0, 738.5, 13.0, 11.5, 6.0, 0, 370, steps=24, lap=0.5)
+            + _arc(15.0, 760.5, 15.0, 14.5, 6.0, 0, 370, steps=24, lap=0.5))
+
+
+def _digit_nine():
+    """The '6' upside down."""
+    return [[(DIGIT_W - x, DIGIT_TOP + DIGIT_BOT - y) for x, y in quad] for quad in _digit_six()]
+
+
 DRAWN_GLYPHS = {
     "2": _digit_two(),
     "3": _digit_three(),
+    "6": _digit_six(),
+    "8": _digit_eight(),
+    "9": _digit_nine(),
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal

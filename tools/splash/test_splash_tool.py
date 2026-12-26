@@ -131,10 +131,29 @@ class StockSlotsNeverReusedForAnotherDigit(unittest.TestCase):
             stock = os.path.join(d, "stock.bin")
             st._write(stock, st.encode_bin(W, H, layout_stock(ART_540)[2]))
             with self.assertRaises(SystemExit) as cm:
-                st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.6",
+                st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.x",
                          "--bin", os.path.join(d, "o.bin")])
-            self.assertIn("'6'", str(cm.exception.code))
+            self.assertIn("'x'", str(cm.exception.code))
             self.assertFalse(os.path.exists(os.path.join(d, "o.bin")))
+
+    def test_no_version_number_waits_for_a_digit(self):
+        # 5.4.0.6 was refused for want of a 6. Lit and dark places of 6, 8 and 9, 30 pixels wide, rows 727 to 774.
+        places = {
+            "6": ([(10, 740), (22, 731), (15, 748), (3, 760), (27, 760), (15, 772)], [(15, 760), (27, 740), (4, 731)]),
+            "8": ([(15, 730), (4, 738), (26, 738), (15, 748), (3, 760), (27, 760), (15, 772)], [(15, 738), (15, 760)]),
+            "9": ([(15, 730), (3, 742), (27, 742), (15, 754), (20, 762), (8, 771)], [(15, 742), (3, 762), (26, 771)]),
+        }
+        for art in (ART_540, ART_530):
+            for d in "0123456789":
+                st.resolve_version_glyphs(layout_stock(art), "5.4.0." + d)
+        for d, (lit, dark) in places.items():
+            c = st.render_splash(layout_stock(ART_540), "5.4.0." + d, art=flat_art(10, 10, 10))
+            at = lambda x, y: c[(y * W + 1228 + x) * 4]  # noqa: E731
+            for x, y in lit:
+                self.assertGreater(at(x, y), 160, (d, x, y))
+            for x, y in dark:
+                self.assertLessEqual(at(x, y), 10, (d, x, y))
+            self.assertLessEqual(max(at(x, y) for x in range(30) for y in (*range(700, 725), *range(777, 799))), 10, d)
 
     def test_drawn_3_is_a_3(self):
         c = st.render_splash(layout_stock(ART_540), "3", art=flat_art(10, 10, 10))
@@ -264,7 +283,7 @@ class Presets(unittest.TestCase):
 
     def test_unknown_version_glyph(self):
         with self.assertRaises(ValueError):
-            st.render_splash(fake_stock(10), "5.3.6")
+            st.render_splash(fake_stock(10), "5.3.x")
         with self.assertRaises(SystemExit):  # no stale default version
             st.main(["render", "--preset", "enginex", "--stock", "x.bin", "--bin", "y.bin"])
 
