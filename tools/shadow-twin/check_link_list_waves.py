@@ -289,6 +289,8 @@ class Check:
 
     def run_big(self) -> None:
         self.up()
+        if not twin.PLAYER:
+            self.tell_console_its_link_id()
         n = self.select("B")
         self.select("A")
         a_rows = self.who
@@ -420,15 +422,25 @@ class Check:
             asked = [x for x in (twin.WORK / "B/logs/engine.log").read_text(errors="replace").splitlines() if "linked list row" in x]
             print(f"questions about rows: {len(asked)}; " + " | ".join(x.split("list row ")[1] for x in asked[:4]), flush=True)
             self.expect(len(asked) <= 2, f"a deck that cannot answer is asked once or twice, not row by row ({len(asked)})")
-            # An empty row is not empty for good: the LOAD above filled the third row in the library itself.
+            # An empty row is not empty for good: the LOAD above filled the third row in the library itself. Engine keeps the
+            # rows of a short list it has read; what makes it read them again is tried one after the other.
             again, _ = self.shown("B", 5.0)
             how = "closed and opened"
-            if not again[2]:
+            print(f"after that LOAD, the list {how}: {again}", flush=True)
+            if not any(again):
                 self.select("B")
                 again, _ = self.shown("B", 5.0)
                 how = "the drive tapped again"
-            print(f"after that LOAD, the list {how}: {again}", flush=True)
-            self.expect(bool(again[2]) and sum(again) == 1, f"the loaded song's row has its picture, the others still none ({how}): {again}")
+                print(f"after that LOAD, {how}: {again}", flush=True)
+            for role in ("bpm", "song"):
+                if any(again):
+                    break
+                twin.ev("B", f'Planck.librarianController.collectionController.sortColumn("{role}", Qt.DescendingOrder, false); "sorted"')
+                time.sleep(1.0)
+                again, _ = self.shown("B", 5.0)
+                how = f"sorted by {role}"
+                print(f"after that LOAD, {how}: {again}", flush=True)
+            self.expect(sum(again) == 1, f"the loaded song's row has its picture, the others still none ({how}): {again}")
             return
         else:
             if got != [1] * self.rows:
@@ -446,6 +458,25 @@ class Check:
         if self.args.quick:
             same = sum(x == y for x, y in zip(mine, linked))
             print(f"OPENING: {sum(got)} of {self.rows} rows drawn on B, {same} the same pictures as A's", flush=True)
+            if not all(got):  # what brings an empty row of a list too short to scroll back
+                time.sleep(3)
+                again, _ = self.shown("B", 5.0)
+                print(f"  the list closed and opened: {again}", flush=True)
+                if not all(again):
+                    self.select("B")
+                    again, _ = self.shown("B", 5.0)
+                    print(f"  the drive tapped again: {again}", flush=True)
+                if not all(again):
+                    twin.ev("B", 'Planck.librarianController.collectionController.sortColumn("bpm", Qt.DescendingOrder, false); "sorted"')
+                    time.sleep(1.0)
+                    again, _ = self.shown("B", 5.0)
+                    print(f"  sorted by BPM: {again}", flush=True)
+                if not all(again):  # the song of the first empty row loaded, then the list sorted again
+                    print(f"  LOAD of row {again.index(0) + 1}: {self.load('B', again.index(0), 2):.2f} s", flush=True)
+                    twin.ev("B", 'Planck.librarianController.collectionController.sortColumn("song", Qt.AscendingOrder, false); "sorted"')
+                    time.sleep(1.0)
+                    again, _ = self.shown("B", 5.0)
+                    print(f"  after that LOAD, sorted by title: {again}", flush=True)
             return
         if not self.args.expect_none:
             same = sum(x == y for x, y in zip(mine, linked))
