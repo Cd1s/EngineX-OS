@@ -217,6 +217,7 @@ rekordbox-clock any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-functio
 rekordbox-unwind-armhf arm32 sh tools/ui-mod/test_rekordbox_unwind.sh
 shadow-analysis any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_shadow_analysis.c -lsqlite3 -lpthread -o $O && $O
 shadow-master-armhf arm32 $A32 -O2 tools/ui-mod/test_shadow_master.c $LIBS -o $O && $O $ENGINE_GEN1
+layer-colours-armhf arm32 $A32 -O2 tools/ui-mod/test_layer_colours.c $LIBS -o $O && $O $ENGINE_GEN1
 shadow-position-follow-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_position_follow.c $LIBS && $O
 shadow-line-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_line.c $LIBS && $O
 

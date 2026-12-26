@@ -11,6 +11,9 @@ Cases: look (what a player knows of the mixer), preview (as it stands), check (P
 assign (player 1: A on CH2, B on CH1; player 2: A on CH3, B on CH4, as in the report), faders (own ones up, one after the other), playing (Layer A plays), lost (does the mixer's answer come by itself, or when asked for again?), rule (where a preview goes, by the faders), cycle (the mixer is switched off and on in the middle of a set; the players
 hang on its network switch, so they lose each other too), restart (the players' own software restarts, as after a changed setting or an update).
 Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
+--mixer real takes x1850_standin.py instead of Engine's own mixer: written after a recording of a real one (it calls the players, asks its own questions first,
+writes the player number, keeps its id over a restart). Its case is `real`: what the DJ of #583 does, and what each player shows at 5, 30 and 60 seconds.
+--first players leaves the mixer's network switch dead until the players have started, as it is when the mixer is off.
 The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
 Results in <work-dir>/connect.jsonl, one line per case.
 """
@@ -34,7 +37,10 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument("work")
 p.add_argument("--board", default="JP13")
 p.add_argument("--players", type=int, default=1)
+p.add_argument("--watch", default="5,30", help="seconds after which the case real looks at the players")
 p.add_argument("--channels", type=int, default=4, help="of the mixer; 0 starts none")
+p.add_argument("--mixer", choices=("engine", "real"), default="engine", help="Engine's own -simulateMixer, or the stand-in made after a real one's recording")
+p.add_argument("--rule", choices=("colours", "answers", "open"), default="colours", help="of the stand-in: what a player has to answer before it is told the channels")
 p.add_argument("--stock", action="store_true", help="the official software on the players (the mixer always runs it)")
 p.add_argument("--settings", default="", help="more lines of settings.conf for the players, key=value,key=value")
 p.add_argument("--roles", default="13,24", help="of player 1 and 2 in the 4-deck layout")
@@ -155,6 +161,26 @@ class Unit:
         return [round(20 * float(np.log10(max(level[2 * i:2 * i + 2].max(), 1e-6))), 1) for i in range(OUTPUTS // 2)]
 
 
+class RealMixer(Unit):
+    """x1850_standin.py in a network of its own; as in the real one, the switch between the players lives and dies with it."""
+
+    def start(self):
+        sh("ip -n %s link set sw0 up" % SWITCH)
+        self.proc = subprocess.Popen(["ip", "netns", "exec", self.ns, "python3", "-I", str(HERE / "x1850_standin.py"), "--ip", self.ip, "--name", self.host, "--rule", a.rule,
+                                      "--channels", str(a.channels), "--log", str(W / "standin.jsonl")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+
+    def stop(self, power_cut=True):
+        if power_cut and self.proc and self.proc.poll() is None:
+            sh("ip -n %s link set sw0 down" % SWITCH)
+        self.proc.kill()
+        self.proc.wait()
+
+    def ask(self, line):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
+
+
 def until(get, ok, seconds, every=0.3):
     end = time.time() + seconds
     while True:
@@ -199,6 +225,8 @@ KNOWS = """(function () { const e = Planck.engineConnect; return { channels: e.n
 
 
 def ready(u):
+    if isinstance(u, RealMixer):
+        return True
     up = until(lambda: u.js("1") or u.proc.poll(), lambda v: v is not None, 120, 1) if u.proc.poll() is None else None
     up = up and u.proc.poll() is None
     if not up:
@@ -536,7 +564,39 @@ def _guard(f, u):
         return repr(e)[:300]
 
 
-CASES = {"check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+SHOWN = """(function () { const e = Planck.engineConnect, m = String(e.mixerUuid), p = get('/Client/Preferences/Player'), at = function (n) {
+        const q = Planck.getProperty('/RemoteState/' + m + '/RemoteProperties/Mixer/ChannelAssignment' + n); return q && q.translator ? q.translator.string : null }
+    return { mixer: m !== '', channels: e.numberOfMixerChannels, number: p && p.string, assigned: m ? [1, 2, 3, 4].map(at) : [], page: (get('/Client/EngineConnect/StartConnectTo') || {}).string !== '',
+        role: typeof root.scFourDeckRole === 'string' ? root.scFourDeckRole : null, conflict: root.scRoleConflict || 0,
+        buttons: find(o => o.objectName === 'EngineConnectLayer' || /^[1-4]$|^None$/.test(o.text) && 'font' in o && shown(o)).map(o => o.text) } })()"""
+
+
+def case_real(players, mixer):
+    """What each player shows of a mixer that behaves like a real one, then its Engine Connect button is held, then it is switched off and on alone."""
+    def watch(note, seconds=tuple(int(x) for x in a.watch.split(","))):
+        t0 = time.time()
+        for s in seconds:
+            time.sleep(max(0, t0 + s - time.time()))
+            now = both(players, lambda u: u.js(SHOWN))
+            ids = {u.name: u.js("get('/Network/NetworkId').string") for u in players}
+            for v in now.values():
+                v["assigned"] = [next((x.replace(i, n) for n, i in ids.items() if x and i in x), x) for x in v["assigned"]]
+            called = {u["id"]: u for u in mixer.ask("state")["units"].values()} if mixer.proc.poll() is None else {}
+            say("real", note=note, after=s, players=now, mixer={"open questions": {n: called[i]["open"] if i in called else "not called" for n, i in ids.items()}})
+    watch("switched on, first " + a.first)
+    mixer.ask("connect")
+    watch("Engine Connect held", (3,))
+    mixer.ask("release")
+    mixer.stop()
+    watch("the mixer is off", (12,))
+    mixer.start()
+    watch("the mixer is on again")
+    mixer.ask("connect")
+    watch("Engine Connect held again", (3,))
+    mixer.ask("release")
+
+
+CASES = {"real": case_real, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():
@@ -545,18 +605,20 @@ def main():
         print(json.dumps(Unit(name, 1, True).js(code), ensure_ascii=False, indent=1))
         return 0
     players = [Unit("p%d" % (n + 1), n + 1, a.stock) for n in range(a.players)]
-    mixer = Unit("mx", 9, True, "-simulateMixer %d" % a.channels, "DN-X1850Prime") if a.channels else None
+    mixer = (RealMixer("mx", 9, True, host="DN-X1850Prime") if a.mixer == "real" else Unit("mx", 9, True, "-simulateMixer %d" % a.channels, "DN-X1850Prime")) if a.channels else None
     units = players + ([mixer] if mixer else [])
     (W / "stop").unlink(missing_ok=True)
     (W / "connect.jsonl").unlink(missing_ok=True)
+    (W / "standin.jsonl").unlink(missing_ok=True)
     try:
-        sh("ip netns add %s && ip -n %s link add name sw0 type bridge && ip -n %s link set sw0 up" % (SWITCH, SWITCH, SWITCH))
+        sh("ip netns add %s && ip -n %s link add name sw0 type bridge && ip -n %s link set sw0 %s" % (SWITCH, SWITCH, SWITCH, "down" if mixer and a.first == "players" else "up"))
         for u in units:
             shutil.rmtree(u.dir, ignore_errors=True)
             u.cable()
         groups = {"together": [units], "mixer": [[mixer], players], "players": [players, [mixer]]}[a.first] if mixer else [units]
         up = {}
         for g in groups:
+            sh("ip -n %s link set sw0 %s" % (SWITCH, "up" if not mixer or mixer in g or mixer.proc else "down"))
             for u in g:
                 u.start()
             up.update(both(g, ready))
