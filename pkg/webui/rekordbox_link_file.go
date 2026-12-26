@@ -182,6 +182,7 @@ func (s *Server) serveRekordboxFile(w http.ResponseWriter, r *http.Request, what
 
 // answerRekordboxFile answers from a drive in this deck.
 func (s *Server) answerRekordboxFile(w http.ResponseWriter, ctx context.Context, what string, req rbFileRequest) {
+	defer s.noteRBLoad()()
 	mount, enginePath, found := fileOnStick(req.File, s.onDemandMediaRoot())
 	if !found || bridge.Off(mount) {
 		w.Header().Set("X-RB-Status", "not_found")

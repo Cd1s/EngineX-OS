@@ -8804,6 +8804,10 @@ SERVICES_MAIN = """
 			if (typeof scUiWriteGen !== "undefined") scUiPollGen = scUiWriteGen
 			if (typeof root !== "undefined" && root) root.scUiPollEpochGen = root.scUiEpochGen || 0
 			scUiPoll.open("GET", "http://127.0.0.1:8080/v1/enginex/ui")
+			// Which deck of the Engine Link this unit is, in every model and layout: a linked deck names it when it asks for
+			// what is on a drive here (discussion 567).
+			const scNet = typeof root !== "undefined" && root && typeof root.scTr === "function" ? root.scTr("/Network/NetworkId") : null
+			if (scNet && scNet.string && typeof scUiPoll.setRequestHeader === "function") scUiPoll.setRequestHeader("X-EngineX-Link", scNet.string)
 			if (typeof scUiPoll.setRequestHeader === "function" && typeof scUiEtag !== "undefined" && scUiEtag && !scScopePending && scUiPollScope === scScope && Date.now() - scUiAppliedAt < 30000 && !(typeof root !== "undefined" && root && root.scPendingTap)) {
 				scUiPoll.setRequestHeader("If-None-Match", scUiEtag)
 			}

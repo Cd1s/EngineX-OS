@@ -221,6 +221,7 @@ track-turns-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/t
 waveform-guard arm gcc -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 waveform-guard-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 rekordbox-browse any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_rekordbox_browse.c -lpthread -o $O && $O
+rekordbox-list-link any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -pthread tools/ui-mod/test_rekordbox_list_link.c -o $O && $O
 rekordbox-clock any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -pthread tools/ui-mod/test_rekordbox_clock.c -o $O && $O
 rekordbox-unwind-armhf arm32 sh tools/ui-mod/test_rekordbox_unwind.sh
 shadow-analysis any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_shadow_analysis.c -lsqlite3 -lpthread -o $O && $O
