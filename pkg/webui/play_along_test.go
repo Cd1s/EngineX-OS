@@ -82,7 +82,8 @@ type alongLine struct {
 	mu    sync.Mutex
 	songs map[string][]byte
 	rate  float64
-	cut   int // the next answer breaks off after so many bytes
+	cut   int          // the next answer breaks off after so many bytes
+	held  atomic.Int32 // so many bytes at a song's end are not sent
 	asked atomic.Int32
 }
 
@@ -104,6 +105,18 @@ func newAlongLine(t *testing.T, rate float64, songs map[string][]byte) *alongLin
 		start := time.Now()
 		for at := 0; at < len(b); {
 			n := min(8<<10, len(b)-at)
+			for l.held.Load() > 0 {
+				if n = min(n, len(b)-int(l.held.Load())-at); n > 0 {
+					break
+				}
+				_ = http.NewResponseController(w).Flush()
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				n = len(b) - at
+			}
 			if cut > 0 && at+n > cut {
 				panic(http.ErrAbortHandler)
 			}
@@ -141,8 +154,21 @@ type alongUnit struct {
 
 func newAlongUnit(t *testing.T, line *alongLine) *alongUnit {
 	t.Helper()
+	return newAlongUnitIn(t, line, t.TempDir(), 0)
+}
+
+// newAlongUnitIn has everything of the unit in base. engine is the process number of an Engine that runs already, with its page; 0: a new one.
+func newAlongUnitIn(t *testing.T, line *alongLine, base string, engine int) *alongUnit {
+	t.Helper()
 	u := &alongUnit{T: t, line: line}
-	root, run := t.TempDir(), t.TempDir()
+	dir := func(name string) string {
+		d := filepath.Join(base, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	root, run := dir("data"), dir("run")
 	u.dir = filepath.Join(root, "downloads", "TIDAL")
 	oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldFree := shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, freeBytes
 	shadowDataRoot, alongPagePath, alongDecode = root, filepath.Join(run, "play-along"), openWAVDecoder
@@ -155,9 +181,13 @@ func newAlongUnit(t *testing.T, line *alongLine) *alongUnit {
 		shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, freeBytes = oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldFree
 	})
 	alongTry = 20 * time.Millisecond
-	u.engine(os.Getpid())
-	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir(), AllowLossy: true}})
-	u.s = New(Config{StateDir: t.TempDir(), UIDir: t.TempDir(), StreamDir: jobs.p.Deemix.DownloadDir}, jobs)
+	if engine == 0 {
+		u.engine(os.Getpid())
+	} else if u.pid, u.page = engine, openAlongPage(alongPagePath, engine); u.page == nil {
+		t.Fatal("that Engine has no page")
+	}
+	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: dir("Stream"), AllowLossy: true}})
+	u.s = New(Config{StateDir: dir("state"), UIDir: dir("ui"), StreamDir: jobs.p.Deemix.DownloadDir}, jobs)
 	t.Cleanup(func() {
 		endsWithin(t, 30*time.Second, "the service", u.s.Close)
 		endsWithin(t, 30*time.Second, "the downloads", jobs.Close)

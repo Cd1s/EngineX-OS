@@ -48,7 +48,6 @@ const (
 	alongLongest  = 1200 << 20       // two hours in 16 bits
 	alongMarkSize = 64 << 10         // the answer that Engine's download gets: more than Engine keeps back before it writes
 	alongMarkSeen = 1 << 10          // so much of it in a file says that the file is Engine's download
-	alongPatience = 90 * time.Second // a song that a deck has is fetched on for so long without a byte
 	alongUnwanted = 20 * time.Second // nobody came for a song that is ready: another one was loaded
 	alongNoDeck   = 5 * time.Second  // no deck has had the song for so long
 	alongLast     = 2 * time.Second  // before Engine gets an error for an answer that takes too long
@@ -58,8 +57,9 @@ const (
 // Variables so that tests can have other ones.
 var (
 	alongPagePath  = "/run/enginex/play-along"
-	alongFind      = 3 * time.Second // Engine writes the first bytes of a download at once
-	alongTry       = 2 * time.Second // between two downloads of a song that a deck has
+	alongFind      = 3 * time.Second  // Engine writes the first bytes of a download at once
+	alongTry       = 2 * time.Second  // between two downloads of a song that a deck has
+	alongPatience  = 90 * time.Second // it is fetched on for so long without a byte
 	alongHookState = readHookRunState
 	alongDecode    = func(ctx context.Context, r io.Reader, started func(pid int)) (alongDecoder, error) {
 		return analyzer.OpenComing(ctx, r, started)
