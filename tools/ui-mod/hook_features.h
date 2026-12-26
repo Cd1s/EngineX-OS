@@ -72,7 +72,8 @@
     X(FLUSH_ZERO, "flush-zero") \
     X(ON_AIR, "on-air") \
     X(LEAN_MIX, "lean-mix") \
-    X(PLAY_ALONG, "play-along")
+    X(PLAY_ALONG, "play-along") \
+    X(FIELD_GUARD, "field-guard")
 
 enum {
     HF_ALWAYS = 0,
