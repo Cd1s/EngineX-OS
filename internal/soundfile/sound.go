@@ -1,9 +1,13 @@
-package audioheader
+// Package soundfile tells a sound file from something that a server sent in its place. It stands beside audioheader and not in it, because the
+// published Mods have that one in their helper program, whose bytes are to stay as they are.
+package soundfile
 
 import (
 	"encoding/binary"
 	"io"
 	"slices"
+
+	"github.com/Cd1s/EngineX-OS/internal/audioheader"
 )
 
 // The first four bytes of sound files of the kinds we know, and the names of the boxes that an MP4 or QuickTime file can begin with.
@@ -18,7 +22,7 @@ const soundScan = 64 << 10
 // BeginsAsSound says whether a file of size bytes begins like a sound file of a kind we know, whatever its name is. It is for telling a song from
 // something that a server sent in its place: it does not say that the file is sound to its end.
 func BeginsAsSound(r io.ReadSeeker, size int64) bool {
-	at, err := SkipID3Seeker(r, size)
+	at, err := audioheader.SkipID3Seeker(r, size)
 	if err != nil {
 		var tag [3]byte
 		_, seek := r.Seek(0, io.SeekStart)
@@ -46,11 +50,11 @@ func BeginsAsSound(r io.ReadSeeker, size int64) bool {
 		return true
 	}
 	for at := 0; at+4 <= n; at++ { // an MP3 with something in front of its first frame: two frames that fit together
-		_, rate, size, ok := LayerIIIFrame(binary.BigEndian.Uint32(b[at:]))
+		_, rate, size, ok := audioheader.LayerIIIFrame(binary.BigEndian.Uint32(b[at:]))
 		if !ok || at+size+4 > n {
 			continue
 		}
-		if _, next, _, ok := LayerIIIFrame(binary.BigEndian.Uint32(b[at+size:])); ok && next == rate {
+		if _, next, _, ok := audioheader.LayerIIIFrame(binary.BigEndian.Uint32(b[at+size:])); ok && next == rate {
 			return true
 		}
 	}

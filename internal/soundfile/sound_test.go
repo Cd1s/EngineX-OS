@@ -1,11 +1,11 @@
-package audioheader_test
+package soundfile_test
 
 import (
 	"bytes"
 	"math/rand/v2"
 	"testing"
 
-	"github.com/Cd1s/EngineX-OS/internal/audioheader"
+	"github.com/Cd1s/EngineX-OS/internal/soundfile"
 	"github.com/Cd1s/EngineX-OS/internal/testaudio"
 )
 
@@ -31,7 +31,7 @@ func TestBeginsAsSound(t *testing.T) {
 		"MPEG layer II": frames(0xfd, 0x90, 417), "AAC": frames(0xf1, 0x50, 300), "AAC behind a tag": append(bytes.Clone(id3), frames(0xf1, 0x50, 300)...), "AAC in LOAS": {0x56, 0xe1, 0x20, 0, 0, 0, 0, 0},
 		"a tag that is cut off": {'I', 'D', '3', 3, 0, 0, 0x7f, 0x7f, 0, 0, 0, 0},
 	} {
-		if !audioheader.BeginsAsSound(bytes.NewReader(b), int64(len(b))) {
+		if !soundfile.BeginsAsSound(bytes.NewReader(b), int64(len(b))) {
 			t.Error(name)
 		}
 	}
@@ -40,7 +40,7 @@ func TestBeginsAsSound(t *testing.T) {
 		"PNG": append([]byte("\x89PNG\r\n\x1a\n"), random...), "gzip": append([]byte{0x1f, 0x8b, 8, 0}, random...), "zeros": make([]byte, 100_000), "nothing": nil, "three bytes": {1, 2, 3},
 		"text in UTF-16": {0xff, 0xfe, '<', 0, 'h', 0, 't', 0, 'm', 0, 'l', 0}, "a page": []byte("<html><body>Sign in</body></html>"), "anything": random,
 	} {
-		if audioheader.BeginsAsSound(bytes.NewReader(b), int64(len(b))) {
+		if soundfile.BeginsAsSound(bytes.NewReader(b), int64(len(b))) {
 			t.Error(name)
 		}
 	}

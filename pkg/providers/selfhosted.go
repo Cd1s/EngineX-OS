@@ -24,7 +24,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/Cd1s/EngineX-OS/internal/audioheader"
+	"github.com/Cd1s/EngineX-OS/internal/soundfile"
 )
 
 const defaultMaxCache = 5000
@@ -644,7 +644,7 @@ func NotASong(path, ending string) bool {
 		return true
 	}
 	st, err := f.Stat()
-	return err == nil && slices.Contains(soundNames, strings.ToLower(ending)) && !audioheader.BeginsAsSound(f, st.Size())
+	return err == nil && slices.Contains(soundNames, strings.ToLower(ending)) && !soundfile.BeginsAsSound(f, st.Size())
 }
 
 var errNotASong = errors.New("the server's answer is not a song")
