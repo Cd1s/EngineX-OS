@@ -24,8 +24,9 @@ Connect your own turntables, put on a timecode record, and the track in the unit
 
 - Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output.
 - Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs).
+- SC LIVE 4 and SYSTEM ONE: the first turntable goes to AUX through a phono preamp and plays Deck 1. The second one goes straight to MIC 1 (left, white) and MIC 2 (right, red), without a preamp, and plays Deck 2. Both microphones are silent meanwhile.
 - Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE).
-- Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or SYSTEM ONE on a real unit yet. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
+- Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. If the `MIC 2 / AUX` switch on the back of the SC LIVE 4 cuts one of the two inputs, that model takes one turntable at a time. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
 - Works on: PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE
 - Guide: https://enginexdj.com/#dvs
 
@@ -202,14 +203,14 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **PRIME 4, PRIME 4+** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | – |
 | **PRIME 4 G2** | **2** | 4 | On LINE | ● | Official | ● | – | Official | Official |
-| **SC LIVE 4** | **1** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | 2 | – | ● | Official | ● | – | Official | Official |
+| **SC LIVE 4** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **2** | 2 | – | ● | Official | ● | – | Official | Official |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2, PRIME GO, PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
 | **Mixstream Pro, Mixstream Pro+, Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000, SC5000M, SC6000, SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
 
-2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.
+DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.
 
 ## Install in three steps
 

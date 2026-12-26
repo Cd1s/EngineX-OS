@@ -168,7 +168,17 @@ class SiteIntroSyncTest(unittest.TestCase):
         every, players = set(PREFIX.values()), go_set(update, "playerBoards")
         az04 = go_set(update, "az04Boards")
         self.assertEqual(have("dvs"), go_set(update, "dvsBoards"))
-        self.assertEqual(have("dvs", 2), {"PRIME4", "PRIME4PLUS", "PRIME4G2"})
+        # Two turntables wherever there is DVS: on CH3 and CH4, or on AUX and the two microphone inputs. The three models with two stood here by name, so the table went
+        # on saying 1 for SC LIVE 4 and SYSTEM ONE when r8 gave them two: it comes from the code now, and the note says how these two are connected.
+        self.assertEqual(have("dvs", 2), go_set(update, "dvsBoards"))
+        self.assertIn("return 2", re.search(r"case dvsMicBoards\[board\]:\n(.*)", update).group(1))
+        mics = [m for m in cells if PREFIX[m] in go_set(update, "dvsMicBoards")]
+        self.assertEqual(sorted(mics), ["SC LIVE 4", "SYSTEM ONE"])
+        dvs = next(f for f in self.intro["features"] if f["id"] == "dvs")
+        for texts in (self.intro["models"]["note"], *[p for p in dvs["points"] if "MIC 1" in p["e"]]):
+            for lang in ("s", "t", "e"):
+                for word in (*mics, "AUX", "MIC 1", "MIC 2"):
+                    self.assertIn(word, texts[lang])
         self.assertEqual(have("decks", 4) | have("decks", "2+2"), go_set(update, "fourDeckBoards"))
         self.assertEqual(have("linked", "line"), go_set(update, "consoleLineBoards"))
         self.assertEqual(have("linked", "full"), players)

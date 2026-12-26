@@ -37,9 +37,10 @@
 
 - 支持 Serato、Traktor 等时间码唱片和 CD，自己找到输入，也自己认出唱片种类。时间码的声音不会进入任何输出。
 - PRIME 4、PRIME 4+ 与 PRIME 4 G2 可接两台唱机（CH3 和 CH4），SC LIVE 4 与 SYSTEM ONE 也可接两台（AUX，以及两个麦克风输入）。
+- SC LIVE 4 与 SYSTEM ONE：第一台唱机经唱头放大器接 AUX，控制碟轨 1；第二台不用放大器，直接接 MIC 1（左，白）和 MIC 2（右，红），控制碟轨 2。这时两支麦克风没有声音。
 - 默认关闭，按碟轨开启：`配置 → 播放 → DVS 碟轨 1` 至 `4`（SC LIVE 4 与 SYSTEM ONE 为碟轨 1 和 2）。
 
-两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2 与 SYSTEM ONE 还没有人在真机上试过。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。
+两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。如果 SC LIVE 4 背面的 `MIC 2 / AUX` 开关会切断其中一路输入，这款机型一次就只能接一台唱机。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。
 
 **适用机型**：PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [在指南中查看](https://enginexdj.com/?lang=s#dvs)
 
@@ -305,14 +306,14 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **PRIME 4<br>PRIME 4+** | **2** | 4 | LINE 通道 | ● | ● | ● | ● | ● | – |
 | **PRIME 4 G2** | **2** | 4 | LINE 通道 | ● | 官方功能 | ● | – | 官方功能 | 官方功能 |
-| **SC LIVE 4** | **1** | 4 | LINE 通道 | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | 2 | – | ● | 官方功能 | ● | – | 官方功能 | 官方功能 |
+| **SC LIVE 4** | **2** | 4 | LINE 通道 | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **2** | 2 | – | ● | 官方功能 | ● | – | 官方功能 | 官方功能 |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
 | **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 两轨或四轨 | – | ● | – | – | – | – |
 
-<sub>2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。</sub>
+<sub>DVS：PRIME 4、PRIME 4+ 与 PRIME 4 G2 的唱机接 CH3 和 CH4；SC LIVE 4 与 SYSTEM ONE 的第一台接 AUX（碟轨 1），第二台接 MIC 1 和 MIC 2（碟轨 2）。2+2：自己的两条碟轨，加上联机播放器的两条。“LINE 通道”：联机的播放器或 CDJ 显示在设为 LINE 的通道上。“官方功能”：由官方系统提供，EngineX 不改动。没有列出 DVS 的机型，唱机信号到不了它们的软件，所以那里没有这项设置。</sub>
 
 <a id="whats-new"></a>
 
@@ -477,9 +478,9 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 新功能与修复，并包含 5.4.0.4 r2 至 r5 的全部内容。已装 5.4.0.4 或更早版本的碟机在 `设置 → 关于 / 更新 → 更新` 即可升级；音乐、曲库与设置都会保留。
 
 <!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
-- **DVS 在 PRIME 4 G2 与 SYSTEM ONE 上可以使用了**：PRIME 4 G2 可以用两台唱机，接 CH3 和 CH4；SYSTEM ONE 可以在 AUX 接一台。以前 DVS 在这两款机型上听的是麦克风输入，所以一直用不了。尚未在实机上验证。
+- **DVS 在 PRIME 4 G2 与 SYSTEM ONE 上可以使用了**：PRIME 4 G2 可以用两台唱机，接 CH3 和 CH4；SYSTEM ONE 可以在 AUX 接一台（从 r8 起两台）。以前 DVS 在这两款机型上听的是麦克风输入，所以一直用不了。尚未在实机上验证。
 - **PRIME 4 与 PRIME 4+ 在 CH3 上使用 DVS 的限制大大减少**：为其他碟轨开关 DVS 时，正在跟随唱片的碟轨会继续播放；`自动增益` 可以保持开启；**ZONE** 也能正常使用，开启期间 DVS 只使用 CH4。Deck 4 以外的碟轨使用 DVS 时，各碟轨的音量仍低 6 dB。
-- **DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。SC LIVE 4 与 SYSTEM ONE 只有一个唱机输入，所以只为 Deck 1 提供这项设置。
+- **DVS 只出现在真正能用的机型上**：PRIME GO、PRIME GO+、PRIME 2、SC LIVE 2 与 Mixstream 系列不再显示这项设置。它们的软件收不到单独的唱机信号；在 PRIME GO、PRIME GO+ 与 PRIME 2 上，开启 DVS 还会让录音和直播没有声音。我们以前说这些机型也能用，这是错的。以前开启过的设置会被忽略。SC LIVE 4 与 SYSTEM ONE 只为 Deck 1 提供这项设置（从 r8 起也为 Deck 2 提供）。
 - **SC5000 与 SC6000 可以直接输出 48 kHz**：`配置 → 播放 → 输出重采样器` 新增第三个选项 `48 kHz 直出`。Engine 内部以 48 kHz 工作，选它之后到输出端不再做任何转换。默认不开启，切换会重启 Engine。已有用户在真实的 SC5000M 上使用：数字输出以 48 kHz 锁定，没有杂音。如果没有声音、变慢或有杂音，请换回 `5.4 Sinc`。
 - **EQ 旋钮也能留下回声**：`配置 → 播放 → 分轨 EQ 模式` 与 `分轨效果打击垫` 都开启时，把 EQ 旋钮快速拧到底会去掉对应的分轨，并像打击垫一样留下按拍重复的回声：高频对应人声，中频对应旋律与贝斯，低频对应鼓组。慢慢拧到底则只是淡出，不留回声；往回拧，分轨立即恢复（带混音台的 32 位机型）。
 - **PRIME 4 G2 与 SYSTEM ONE 的分轨打击垫也及时生效**：分轨从 U 盘或存储卡载入较慢时，打击垫已经变暗，对应的分轨却还在响。其他机型已在 r5 修复。
