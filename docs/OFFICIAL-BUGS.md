@@ -173,6 +173,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | Playlists are gone on the unit after an export with Engine DJ Desktop 5.0.0 | reported; read: 5.3.0 asks for a mark that this export leaves out | 454, #336 | runs when a drive is mounted | `pkg/dbhealer/db.go`, `healPlaylistPersistence()` | no check yet | - |
 | A song that was just analysed counts as new again, its key is missing | measured 5.4.0 (10 of 240 on a slow drive); 5.3.0 saves in the same way, its tempo job was not checked | 1103 | `sqlite-tuning` | `tools/ui-mod/track_turns.h` | code check | - |
 | A song shows its cover at the first load and never again, neither on the deck nor on the jog wheel | measured 5.4.0 (6 of 12 songs with covers of 3000 x 3000, none of 36 with smaller ones); 5.3.0 has the same jobs, not measured | 1331, #584 | `sqlite-tuning` | `tools/ui-mod/track_turns.h`: the job that writes the tempo waits for the one that makes the cover | code check; in Engine: `wheel-cover-driver.py` with `SFX_STOCK=1` and large covers (`wheel-cover-songs.py <dir> 60 12`) | - |
+| A drive is missing from Source when it is put in again, or one of its songs has no grid, cues and loops, after that song was asked for while the drive was out | measured 5.4.0 (7 of 7) | 1397 | `readonly-sticks` | `tools/ui-mod/engine_ui_hook.c`, `path_without_a_drive_cstr()`: no library under `/media` where nothing is mounted | no check yet | - |
 | Songs appear twice in a playlist, or a playlist cannot be exported | reported | 453, #336 | runs when a drive is mounted | `pkg/dbhealer/chains.go`, `healPlaylistEntityIntegrity()` | no check yet | - |
 | Songs with accents, Vietnamese or Korean names are red after a sync on a Mac | measured (official program, FAT and exFAT); explained by inMusic in 2022 | 406, #322 | runs when a drive is mounted | `pkg/dbhealer/dropbox.go`, `runMountTrackPass()` | no check yet | - |
 | Songs whose names have trailing spaces, dots or odd signs are red after a sync on a Mac | reported | 466, #336 | runs when a drive is mounted | the same pass | no check yet | - |
@@ -263,7 +264,8 @@ Our debt: for these a new official version cannot be asked quickly whether it st
 1. **The master goes silent after a pop** (437): never reproduced; needs a bench in which the sound card stops.
 2. **The library is damaged during a set** (465): nobody knows what damages it.
 3. **Hangs at the start after a power cut** (7, 502): known how to do it by hand, only done with 5.3.0; belongs into a script.
-4. **A drive is pulled while a playlist is removed or dragged** (955, 956, 974): it was measured by hand; there is no script that does it with the official software alone.
+4. **A drive is pulled while a playlist is removed or dragged** (955, 956, 974), **or one of its songs is asked for by its path while it is out** (1397): measured by hand; there is no script that
+   does it with the official software alone.
 5. **LINE throws the song out** (765) and **Instant Double misses the other unit's deck** (480): only our side is tested.
 6. **Red songs, double entries and vanished playlists after a sync** (406, 453, 454, 466, 429), **a library that is not opened** (147), **missing covers** (428, 543), **the history that only
    grows** (426), slow playlists of a big library, the rekordbox update that adds nothing, folder names that end with a space: the tests begin with a damaged library and check our repair,
