@@ -8,6 +8,8 @@
 
 [Features](#features) · [Models](#models) · [What's new](#whats-new) · **[Download & install](#install)** · [Website and guide](https://enginexdj.com/?lang=e) · [Mod Hub](https://enginexdj.com/?lang=e#mods)
 
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-en.png" height="42" alt="Support EngineX (Ko-fi)"></a>
+
 </div>
 
 **EngineX OS 5.4.0.5** is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
@@ -693,29 +695,23 @@ If something does not work, open an issue on GitHub with your model and version 
 [Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Talk about your model](https://github.com/Cd1s/EngineX-OS/discussions) · [Read the guide](https://enginexdj.com/?lang=e#faq)
 <!-- intro:end support -->
 
+<!-- intro:begin give -->
 <a id="sponsor"></a>
 
-## Sponsor & Support
+<div align="center">
 
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-wechat.jpg" height="260" alt="WeChat Appreciation QR Code"><br>
-<b>WeChat Pay</b><br>
-<sub>Scan with WeChat</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-binance-pay.jpg" height="260" alt="Binance Pay QR Code"><br>
-<b>Binance Pay</b><br>
-<sub>Binance ID: <code>565380652</code> (0 fee)</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-evm-usdt.jpg" height="260" alt="USDT EVM QR Code"><br>
-<b>USDT / USDC (EVM Chains)</b><br>
-<sub><code>0x35e0c53dd887b37cd5db0064291f7c5a7442bc91</code></sub>
-</td>
-</tr>
-</table>
+## Support EngineX
+
+EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps.
+
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/en/kofi.png" width="250" alt="Ko-fi: Support now"></a>
+<a href="https://enginexdj.com/?lang=e#h-support"><img src="./docs/assets/support/en/wechat.png" width="250" alt="WeChat Pay: Scan with WeChat"></a>
+<a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/en/binance.png" width="250" alt="Binance Pay: ID 565380652"></a>
+
+<sub>Binance Pay: ID 565380652 · Ko-fi takes cards and PayPal. Nothing is locked behind it: everyone gets the same EngineX.</sub>
+
+</div>
+<!-- intro:end give -->
 
 <!-- intro:begin licence -->
 <div align="center">

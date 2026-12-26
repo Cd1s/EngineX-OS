@@ -8,6 +8,8 @@
 
 [功能](#features) · [機型](#models) · [新內容](#whats-new) · **[下載與安裝](#install)** · [官網與使用指南](https://enginexdj.com/?lang=t) · [Mod 社群](https://enginexdj.com/?lang=t#mods)
 
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-zh.png" height="42" alt="支持 EngineX (Ko-fi)"></a>
+
 </div>
 
 **EngineX OS 5.4.0.5** 是一套免費的開源系統，支援 Denon DJ、Numark 與 Rane 的 16 款獨立設備。它在官方 Engine OS 5.4.0 的基礎上增加功能，不更動你的音樂和曲庫。
@@ -693,29 +695,23 @@ r3 之後的小修正。已經是 5.4.0.5 的播放機也在 `設定 → 關於 
 [回報問題](https://github.com/Cd1s/EngineX-OS/issues) · [按機型交流](https://github.com/Cd1s/EngineX-OS/discussions) · [在指南中查看](https://enginexdj.com/?lang=t#faq)
 <!-- intro:end support -->
 
+<!-- intro:begin give -->
 <a id="sponsor"></a>
 
-## 讚賞與支持
+<div align="center">
 
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-wechat.jpg" height="260" alt="微信讚賞碼"><br>
-<b>微信讚賞碼</b><br>
-<sub>微信掃碼讚賞</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-binance-pay.jpg" height="260" alt="Binance Pay 收款碼"><br>
-<b>幣安支付 (Binance Pay)</b><br>
-<sub>幣安 ID：<code>565380652</code>（0 手續費）</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-evm-usdt.jpg" height="260" alt="USDT EVM 收款碼"><br>
-<b>USDT / USDC（EVM 鏈）</b><br>
-<sub><code>0x35e0c53dd887b37cd5db0064291f7c5a7442bc91</code></sub>
-</td>
-</tr>
-</table>
+## 支持 EngineX
+
+EngineX 免費、開源。如果你用得開心，歡迎支持它的開發，多少都是心意。
+
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/zh-TW/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
+<a href="https://enginexdj.com/?lang=t#h-support"><img src="./docs/assets/support/zh-TW/wechat.png" width="250" alt="微信讚賞: 用微信掃一掃"></a>
+<a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/zh-TW/binance.png" width="250" alt="幣安支付: ID 565380652"></a>
+
+<sub>幣安支付: ID 565380652 · Ko-fi 支援信用卡和 PayPal。沒有任何功能需要付費：每個人用的都是同一個 EngineX。</sub>
+
+</div>
+<!-- intro:end give -->
 
 <!-- intro:begin licence -->
 <div align="center">

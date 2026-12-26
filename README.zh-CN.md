@@ -8,6 +8,8 @@
 
 [功能](#features) · [机型](#models) · [新内容](#whats-new) · **[下载与安装](#install)** · [官网与使用指南](https://enginexdj.com/?lang=s) · [Mod 社区](https://enginexdj.com/?lang=s#mods)
 
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-zh.png" height="42" alt="支持 EngineX (Ko-fi)"></a>
+
 </div>
 
 **EngineX OS 5.4.0.5** 是一套免费的开源系统，支持 Denon DJ、Numark 与 Rane 的 16 款独立设备。它在官方 Engine OS 5.4.0 的基础上增加功能，不改动你的音乐和曲库。
@@ -693,29 +695,23 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 [报告问题](https://github.com/Cd1s/EngineX-OS/issues) · [按机型交流](https://github.com/Cd1s/EngineX-OS/discussions) · [在指南中查看](https://enginexdj.com/?lang=s#faq)
 <!-- intro:end support -->
 
+<!-- intro:begin give -->
 <a id="sponsor"></a>
 
-## 赞赏与支持
+<div align="center">
 
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-wechat.jpg" height="260" alt="微信赞赏码"><br>
-<b>微信赞赏码</b><br>
-<sub>微信扫码赞赏</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-binance-pay.jpg" height="260" alt="Binance Pay 收款码"><br>
-<b>币安支付 (Binance Pay)</b><br>
-<sub>币安 ID：<code>565380652</code>（0 手续费）</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-evm-usdt.jpg" height="260" alt="USDT EVM 收款码"><br>
-<b>USDT / USDC（EVM 链）</b><br>
-<sub><code>0x35e0c53dd887b37cd5db0064291f7c5a7442bc91</code></sub>
-</td>
-</tr>
-</table>
+## 支持 EngineX
+
+EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。
+
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/zh-CN/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
+<a href="https://enginexdj.com/?lang=s#h-support"><img src="./docs/assets/support/zh-CN/wechat.png" width="250" alt="微信赞赏: 用微信扫一扫"></a>
+<a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/zh-CN/binance.png" width="250" alt="币安支付: ID 565380652"></a>
+
+<sub>币安支付: ID 565380652 · Ko-fi 支持银行卡和 PayPal。没有任何功能需要付费：每个人用的都是同一个 EngineX。</sub>
+
+</div>
+<!-- intro:end give -->
 
 <!-- intro:begin licence -->
 <div align="center">
