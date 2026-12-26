@@ -23,8 +23,10 @@ const (
 	dotPDBPath           = ".PIONEER/rekordbox/export.pdb"
 	maxPDB               = 64 << 20
 	maxANLZ              = 16 << 20
-	mediaFetch           = 4 * time.Second // bounds how long Observe holds the discovery lock
 )
+
+// mediaFetch bounds one round of reading; a library that takes longer goes on in the next. A variable for the tests.
+var mediaFetch = 4 * time.Second
 
 var remotePDBCandidates = []string{pdbPath, dotPDBPath}
 
@@ -54,7 +56,15 @@ type MediaCache struct {
 	libraries map[string]mediaLibrary
 	resolved  map[string]mediaResolved
 	probes    map[string]mediaProbe
+	begun     mediaBegun
 	parses    atomic.Uint64
+}
+
+// mediaBegun is a library that did not come in one round. The next one reads on from there: from the start again, a large library on a slow
+// player would never be here, and the player would be read for as long as it plays.
+type mediaBegun struct {
+	root, stamp string
+	data        []byte
 }
 
 func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, string, string) {
@@ -121,7 +131,11 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 	var data []byte
 	var lib *rekordbox.Library
 	if changed {
-		data, _, err = c.Fetch(ctx, export, "/"+remotePDB, maxPDB)
+		if m.begun.root != root || m.begun.stamp != stamp {
+			m.begun = mediaBegun{root: root, stamp: stamp}
+		}
+		data, err = c.FetchOn(ctx, export, "/"+remotePDB, m.begun.data, maxPDB)
+		m.begun.data = data
 		if err != nil {
 			return nil, "", ""
 		}
@@ -189,6 +203,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			clear(m.libraries)
 		}
 		m.libraries[root] = mediaLibrary{version, lib}
+		m.begun = mediaBegun{}
 	}
 	var analysis *rekordbox.Analysis
 	var title, artist string
