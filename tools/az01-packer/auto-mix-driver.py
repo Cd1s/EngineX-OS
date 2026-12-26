@@ -967,6 +967,7 @@ if a.board == "RMZ2":
     for d_ in DECKS:
         tr("/Engine/Deck%d/ExternalPlatterMotorOn" % d_, False)
 console()
+until(lambda: os.path.exists(PCM), bool, 60, 0.5)  # the sound card's recording begins with Engine's first block, on a busy host after its screen
 n0, t_ = frames(), time.time()
 time.sleep(2)
 RATE = min((44100, 48000), key=lambda r: abs(r - (frames() - n0) / (time.time() - t_)))
