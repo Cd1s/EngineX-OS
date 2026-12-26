@@ -93,6 +93,7 @@
 #include "flac_guard.h"
 #include "hook_features.h"
 #include "drive_protect.h"
+#include "play_along.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
 #ifndef SC_TAP_PATH
@@ -10469,7 +10470,7 @@ static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static int install_library_analyze(uintptr_t base, size_t page, const char *path);
 static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
-static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
+static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache, *pal_read_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
@@ -11975,6 +11976,12 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     /* Off for the QML row too (hf_publish) wherever the sites or the board are not verified. */
     if (install_track_gain(base, page) == TG_NOT_AVAILABLE) hf_runtime_off(HF_TRACK_GAIN);
+    (void)next_symbol(&pal_read_cache, "read");
+    (void)next_symbol(&dp_statvfs_cache, "statvfs");
+    (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
+    if (!hf_on(HF_PLAY_ALONG)) (void)syscall(SYS_unlinkat, AT_FDCWD, pal_path, 0); // an earlier Engine's page
+    else if ((*(void **)&pal_thread = dlsym(RTLD_DEFAULT, "_ZN7QThread13currentThreadEv")) && pal_make()) fprintf(stderr, "engine-ui-hook: play-along: songs can play while they come in\n");
+    else hf_runtime_off(HF_PLAY_ALONG);
     hf_publish();
     /* Resolve RT ALSA entry points even when DSP guards are disabled. The
      * interposed callbacks remain present in every feature mask, so a late
@@ -11999,10 +12006,6 @@ __attribute__((constructor)) static void edit_engine(void) {
     phono_read_initial_settings();
     dp_read_initial_setting();
     (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
-    if (hf_on(HF_DRIVE_PROTECT)) {
-        (void)next_symbol(&dp_statvfs_cache, "statvfs");
-        (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
-    }
 #if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     prepare_aux(base, page);
@@ -15273,6 +15276,7 @@ __attribute__((constructor)) static void lower_offline_analyzer(void) {
     exe[n] = 0;
     const char *name = strrchr(exe, '/');
     if (strcmp(name ? name + 1 : exe, "OfflineAnalyzer")) return;
+    if (hf_on(HF_PLAY_ALONG)) (void)pal_join();
     if (hf_on(HF_THREAD_TUNING)) {
         struct sched_param param = {.sched_priority = 0};
         sched_setscheduler(0, SCHED_OTHER, &param);
@@ -19180,6 +19184,7 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     char mapped[PATH_MAX];
     if (is_engine()) {
         path = folder_list_journal(stems_processor_path(path));
+        pal_opening(path, flags);
         int rbb_fd = -1;
         if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) && rbb_try_open(dirfd, path, flags, mode, &rbb_fd))
             return rbb_fd;
@@ -19389,6 +19394,36 @@ OPEN_WRAPPER(hook_open64, O_LARGEFILE)
 OPENAT_WRAPPER(hook_openat, 0)
 OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
 
+// play_along.h: a part of a song that is still coming in is waited for. Every other read, and every read while no song comes in, is the
+// real call after one look at the page (at a pointer that is NULL in all processes but Engine and OfflineAnalyzer).
+HF_INTERPOSE(HF_PLAY_ALONG)
+ssize_t read(int fd, void *buf, size_t n) {
+    if (__builtin_expect(pal_me.song != NULL, 0)) pal_reads(fd);
+    struct pal_page *p = pal_busy();
+    if (__builtin_expect(p != NULL, 0)) {
+        const int why = errno;
+        if (!pal_ready(p, fd, &n)) { errno = EIO; return -1; }
+        errno = why;
+    }
+    ssize_t (*real)(int, void *, size_t) = next_symbol(&pal_read_cache, "read");
+    return real ? real(fd, buf, n) : (ssize_t)syscall(SYS_read, fd, buf, n);
+}
+
+// Engine's threads that wait for something to do (QSemaphore::acquire). A deck's Streamer that had to bring silence for a part of a song uses the time
+// to look whether that part is here (play_along.h, 5). Every other thread: the real call after one look at a number of its own.
+void hook_semaphore_acquire(void *semaphore, int n) __asm__("_ZN10QSemaphore7acquireEi");
+HF_INTERPOSE(HF_PLAY_ALONG)
+void hook_semaphore_acquire(void *semaphore, int n) {
+    static void *acquire, *in_time;
+    void (*real)(void *, int) = next_symbol(&acquire, "_ZN10QSemaphore7acquireEi");
+    if (__builtin_expect(!pal_me.looked, 0)) pal_look(semaphore, next_symbol(&in_time, "_ZN10QSemaphore10tryAcquireEii") != NULL);
+    if (__builtin_expect(pal_me.looked == 2, 0)) {
+        _Bool (*wait)(void *, int, int) = next_symbol(&in_time, "_ZN10QSemaphore10tryAcquireEii");
+        if (wait && pal_sleep(semaphore, n, wait)) return;
+    }
+    if (real) real(semaphore, n);
+}
+
 // Two throw-away files of Engine are not written out to the memory at once: FileCachingThread's copy of a track, every 2 MiB (Drive
 // Removal Protection, drive_protect.h), and the folder list, every transaction (folder_list_fd). Any other file, feature off, or in
 // any other process: the real call, untouched. synchronous=OFF is no way to do this for a database: Engine's own file layer hands the
@@ -19420,6 +19455,11 @@ HF_INTERPOSE(HF_DRIVE_PROTECT)
 int hook_statvfs(const char *path, void *buf) {
     int (*real)(const char *, void *) = next_symbol(&dp_statvfs_cache, "statvfs");
     int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && pal_no_copy()) { // a song that is still coming in
+        (void)sc_dp_take_copy_check();
+        if (!rc && buf) ((struct dp_statvfs_native *)buf)->bavail = 0;
+        return rc;
+    }
     if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
         struct dp_statvfs_native *s = buf;
         uint64_t from = s->bavail;
@@ -19432,6 +19472,11 @@ HF_INTERPOSE(HF_DRIVE_PROTECT)
 int hook_statvfs64(const char *path, void *buf) {
     int (*real)(const char *, void *) = next_symbol(&dp_statvfs64_cache, "statvfs64");
     int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && pal_no_copy()) { // a song that is still coming in
+        (void)sc_dp_take_copy_check();
+        if (!rc && buf) ((struct dp_statvfs_64 *)buf)->bavail = 0;
+        return rc;
+    }
     if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
         struct dp_statvfs_64 *s = buf;
         uint64_t from = s->bavail;

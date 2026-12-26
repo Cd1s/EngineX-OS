@@ -68,7 +68,8 @@
     X(DVS, "dvs") \
     X(INPUT_WAIT, "input-wait") \
     X(SYNC_PHASE, "sync-phase") \
-    X(MOD_SOUND, "mod-sound")
+    X(MOD_SOUND, "mod-sound") \
+    X(PLAY_ALONG, "play-along")
 
 enum {
     HF_ALWAYS = 0,
@@ -241,6 +242,7 @@ static void hf_log(const char *text) {
 
 static uint64_t hf_with_needs(uint64_t mask) {
     if (mask & (UINT64_C(1) << HF_SSO)) mask |= UINT64_C(1) << HF_GATEWAY;
+    if (mask & (UINT64_C(1) << HF_GATEWAY)) mask |= UINT64_C(1) << HF_PLAY_ALONG;
     if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= UINT64_C(1) << HF_PHONO_OUT;
     return mask;
 }

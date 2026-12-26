@@ -1070,6 +1070,9 @@ func (s *Server) enqueueStreamOverviewDeck(d deckState) {
 	if strings.HasSuffix(strings.ToLower(d.Path), ".temp") {
 		return
 	}
+	if s.along.playing(d.Path) != nil { // half a song; the finished file gets its overview (alongSong.bring)
+		return
+	}
 	if d.streamURI != "" {
 		var id int64
 		provider := "streaming"

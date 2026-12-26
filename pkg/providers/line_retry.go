@@ -20,31 +20,45 @@ var linePauses = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond,
 // it takes: a deck that is offline says so soon.
 const lineGoneLimit = 7 * time.Second
 
+// lineLongLimit is the same for a song that a deck plays already while it comes in: the sooner it goes on, the shorter the silence.
+const lineLongLimit = 90 * time.Second
+
 type lineKey struct{}
 
 type linePatience struct {
 	mu   sync.Mutex
-	gone time.Time // the first failure since the last answer
+	gone time.Time   // the first failure since the last answer
+	long func() bool // lineLongLimit counts at present; nil: never
 }
 
 // WithLinePatience marks ctx as a load: a request that gets no answer because the line is
 // gone is sent again for a few seconds. A list the DJ looks at says at once that it failed.
 func WithLinePatience(ctx context.Context) context.Context {
-	return context.WithValue(ctx, lineKey{}, &linePatience{})
+	return WithLinePatienceWhile(ctx, nil)
+}
+
+// WithLinePatienceWhile is WithLinePatience for a load that is worth a longer wait while long says so.
+func WithLinePatienceWhile(ctx context.Context, long func() bool) context.Context {
+	return context.WithValue(ctx, lineKey{}, &linePatience{long: long})
 }
 
 // LinePause waits before the next try of a load the line cut, attempt (from 0) being the
 // one that failed. It reports false when there is no further try, or nobody waits for it.
 func LinePause(ctx context.Context, attempt int) bool {
+	p, _ := ctx.Value(lineKey{}).(*linePatience)
+	limit := lineGoneLimit
+	if p != nil && p.long != nil && p.long() {
+		limit, attempt = lineLongLimit, min(attempt, len(linePauses)-1)
+	}
 	if attempt >= len(linePauses) {
 		return false
 	}
-	if p, _ := ctx.Value(lineKey{}).(*linePatience); p != nil {
+	if p != nil {
 		p.mu.Lock()
 		if p.gone.IsZero() {
 			p.gone = time.Now()
 		}
-		over := time.Since(p.gone) >= lineGoneLimit
+		over := time.Since(p.gone) >= limit
 		p.mu.Unlock()
 		if over {
 			return false

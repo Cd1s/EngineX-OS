@@ -3581,7 +3581,11 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 			ext = "mp4"
 		}
 	} else if g.s.jobs != nil {
-		switch strings.ToLower(path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))) {
+		kind := path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))
+		if x := g.s.along.coming(ref); kind == "" && x != nil {
+			kind = "." + x.kind()
+		}
+		switch strings.ToLower(kind) {
 		case ".flac":
 			codec, ext = "flac", "flac"
 		case ".mp3":
@@ -3715,7 +3719,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	fetchCtx, cancel := context.WithTimeout(forDeck(r.Context()), timeout)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
-	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
+	local, along, err := g.fetchFor(fetchCtx, r, ref)
 	if err != nil {
 		g.logManifestError(id, ref.track, err)
 		if anotherPlayers(ref.track) { // no service signed in here has it
@@ -3731,7 +3735,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			return false
 		}
 	}
-	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
+	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && (local != "" || along != nil) {
 		if id == 0 {
 			g.mu.Lock()
 			id = g.ids[refKey(ref)]
@@ -3742,11 +3746,16 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			if _, _, ok := rowServer(ref.track); ok {
 				_, rawID, _ = splitServerID(ref.track.ID)
 			}
-			var fileSize int64
-			if st, statErr := os.Stat(local); statErr == nil {
-				fileSize = st.Size()
+			var durMS, fileSize int64
+			if along != nil {
+				durMS, fileSize = along.lasts()
+			} else {
+				if st, statErr := os.Stat(local); statErr == nil {
+					fileSize = st.Size()
+				}
+				durMS = compat.AudioDurationFile(local)
 			}
-			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), fileSize, rawID, j.selfHostedFor(ref.track))
+			g.setWebDAVDuration(id, ref, durMS, fileSize, rawID, j.selfHostedFor(ref.track))
 		}
 	}
 	return true
@@ -4167,10 +4176,22 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	p, err := g.s.jobs.FetchAt(forDeck(r.Context()), ref.session, ref.track, ref.guest, ref.gen)
+	p, along, err := g.fetchFor(r.Context(), r, ref)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 		g.failFetch(w, err)
+		return
+	}
+	if along != nil { // a deck can have it before it is whole (play_along.go)
+		if !along.handOver(w, r, id) {
+			panic(http.ErrAbortHandler) // Engine asks again at once, and gets the whole song
+		}
+		log.Printf("stream-sync: load track=%d provider=%s step=stream result=along elapsed=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond))
+		if g.coverStaged(id) {
+			touchCoverLoading()
+		} else {
+			g.stageAlbumArtLater(id, ref.track)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", streamAudioMIME(p))

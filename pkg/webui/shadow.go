@@ -2377,6 +2377,13 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not loaded", http.StatusConflict)
 		return
 	}
+	if s.along.playing(path) != nil {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		if err := s.along.hold(r.Context(), path); err != nil {
+			http.Error(w, "gone", http.StatusConflict)
+			return
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		http.Error(w, "gone", http.StatusConflict)
@@ -3570,6 +3577,9 @@ func (s *Server) rememberStreamPerf(d deckState, uri string, enc *shadowEncodedP
 		return
 	}
 	sh := s.shadow
+	if s.along.playing(d.Path) != nil { // half a song has another fingerprint than the whole one
+		return
+	}
 	fp, err := sh.streamFingerprint(d.Path, st)
 	if err != nil {
 		return
@@ -3603,7 +3613,7 @@ func (s *Server) recallStreamPerf(d deckState, uri string, enc *shadowEncodedPai
 	sh.streamPerfMu.Lock()
 	m, ok := sh.streamPerf[uri]
 	sh.streamPerfMu.Unlock()
-	if !ok || m.size != st.Size() {
+	if !ok || m.size != st.Size() || s.along.playing(d.Path) != nil {
 		return false
 	}
 	if fp, err := sh.streamFingerprint(d.Path, st); err != nil || fp != m.fingerprint {
