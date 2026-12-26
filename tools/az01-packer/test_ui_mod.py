@@ -19667,6 +19667,37 @@ assert.deepStrictEqual(commit('busy'), ['T:Please wait...', [['stream', 99]]]);
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_row_without_a_preview_draws_the_deck_that_holds_its_song(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            new = "".join(n for _, n in bp.edits(False).get(bp.ROOT + self.ROW + "Components/Overview.qml", []))
+        finally:
+            bp.ROOT = old_root
+        # A row with its own preview keeps it and never looks at the decks.
+        self.assertIn("readonly property var deckTrackData: ownTrackData ? null : deckTrackDataOf(row.absolutePath)", new)
+        self.assertIn("readonly property var previewTrackData: ownTrackData || deckTrackData", new)
+        # Engine tells whether there is data only while it draws the item: a row that takes the deck's must not stay hidden.
+        self.assertIn("readonly property bool hasValidData: !!deckTrackData || waveformOverviewLibrary.hasValidData", new)
+        function = new[new.index("function deckTrackDataOf(path)"):]
+        script = """
+const assert = require('assert');
+const Planck = {trackDataDeck1: {path: '/media/A/one.mp3'}, trackDataDeck2: {path: '/media/A/two.mp3'}, trackDataDeck3: null};
+""" + function + """
+assert.strictEqual(deckTrackDataOf('/media/A/two.mp3'), Planck.trackDataDeck2);
+assert.strictEqual(deckTrackDataOf('/media/A/one.mp3'), Planck.trackDataDeck1);
+assert.strictEqual(deckTrackDataOf('/media/B/two.mp3'), null);  // the same name on another drive is another song
+assert.strictEqual(deckTrackDataOf(''), null);  // a button or a streamed row
+Planck.trackDataDeck2 = {path: ''};
+assert.strictEqual(deckTrackDataOf(''), null);
+assert.strictEqual(deckTrackDataOf('/media/A/two.mp3'), null);  // taken off the deck
+Planck.trackDataDeck4 = {path: '/media/A/four.mp3'};
+assert.strictEqual(deckTrackDataOf('/media/A/four.mp3'), Planck.trackDataDeck4);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_row_edits_are_in_the_patch_table_without_lab(self):
         old_root = bp.ROOT
         try:
