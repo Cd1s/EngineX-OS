@@ -1,8 +1,10 @@
 package webui
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -334,5 +336,36 @@ process.stdout.write(rows.filter(r=>!r.hidden).map(r=>r.dataset.automix).join(' 
 		if out, err := exec.Command(node, "-e", script, c.v, c.off).CombinedOutput(); err != nil || string(out) != c.want {
 			t.Errorf("%s %s:\n got %s (%v)\nwant %s", c.v, c.off, out, err, c.want)
 		}
+	}
+}
+
+// #590: a tester's log said nothing about why songs were faded beside the beat. One line for every transition, and only the words we know get into it.
+func TestAutoMixLine_590(t *testing.T) {
+	old := autoMixFeedPath
+	autoMixFeedPath = filepath.Join(t.TempDir(), "enginex", "auto-mix")
+	defer func() { autoMixFeedPath = old }()
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	s := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	for q, want := range map[string]string{
+		"d1=out:7500:8000&d2=in:7500&bpm=120.0:124.0":                          "Auto Mix: deck 1 to deck 2 in 7.5 s, 120.0 to 124.0 BPM, on the beat; the sound output does not answer",
+		"d2=out:7500:8000&d1=in:7500&apart=1&why=range&bpm=96.0:128.0":         "Auto Mix: deck 2 to deck 1 in 7.5 s, 96.0 to 128.0 BPM, not on the beat: the tempos are further apart than the pitch range; the sound output does not answer",
+		"d1=out:7500:8000&d2=in:7500&apart=1&why=%0Aroot%20login&bpm=nan:%0A1": "Auto Mix: deck 1 to deck 2 in 7.5 s, not on the beat: no reason given; the sound output does not answer",
+		"d1=out:7500:8000&d2=in:7500&apart=1":                                  "Auto Mix: deck 1 to deck 2 in 7.5 s, not on the beat: no reason given; the sound output does not answer",
+		"d1=free&d2=free":                                                      "",
+		"d2=silent:1:15000":                                                    "",
+	} {
+		said.Reset()
+		s.autoMixFadePost(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/enginex/automix/fade?"+q, nil))
+		got := said.String()
+		if want == "" && got != "" || !strings.HasSuffix(got, want+"\n") && want != "" || strings.Count(got, "\n") > 1 {
+			t.Errorf("%s: %q", q, got)
+		}
+	}
+	q, _ := url.ParseQuery("d1=out:7500:8000&d2=in:7500&bpm=120.0:124.0")
+	wants, err := parseAutoMixWants(q)
+	if line := autoMixLine(q, wants, true); err != nil || line != "Auto Mix: deck 1 to deck 2 in 7.5 s, 120.0 to 124.0 BPM, on the beat" {
+		t.Errorf("%v %q", err, line)
 	}
 }

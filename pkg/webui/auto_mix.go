@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -497,5 +499,56 @@ func (s *Server) autoMixFadePost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	respond(w, map[string]bool{"taken": autoMixTaken(r.Context(), f, serials)})
+	taken := autoMixTaken(r.Context(), f, serials)
+	if line := autoMixLine(r.URL.Query(), wants, taken); line != "" {
+		log.Print("stream-sync: " + line)
+	}
+	respond(w, map[string]bool{"taken": taken})
+}
+
+// autoMixApart is what can stand against a transition on the beat, by the word of the screen (scAmUnfit in tools/ui-mod/auto_mix.qml).
+var autoMixApart = map[string]string{
+	"off":         "Auto Mix in Time is off",
+	"late":        "too near the end of the song",
+	"old-unknown": "the song that ends is not analysed",
+	"old-grid":    "no steady beat grid at the end of the song that ends",
+	"new-unknown": "the song that comes in is not analysed",
+	"new-grid":    "no steady beat grid at the start of the song that comes in",
+	"range":       "the tempos are further apart than the pitch range",
+	"led":         "another player leads",
+	"not-taken":   "the deck did not take SYNC",
+}
+
+// autoMixLine is one line for the log for every transition: on the beat, or why not (#590). "" for anything that is no transition.
+func autoMixLine(q url.Values, wants []autoMixWant, taken bool) string {
+	var out, in autoMixWant
+	for _, w := range wants {
+		switch autoMixKinds[w.kind] {
+		case "out":
+			out = w
+		case "in":
+			in = w
+		}
+	}
+	if out.deck == 0 || in.deck == 0 {
+		return ""
+	}
+	how := "on the beat"
+	if in.apart != 0 {
+		if how = autoMixApart[q.Get("why")]; how == "" {
+			how = "no reason given"
+		}
+		how = "not on the beat: " + how
+	}
+	if a, b, ok := strings.Cut(q.Get("bpm"), ":"); ok {
+		was, err1 := strconv.ParseFloat(a, 64)
+		next, err2 := strconv.ParseFloat(b, 64)
+		if err1 == nil && err2 == nil && was >= 0 && was < 1000 && next >= 0 && next < 1000 {
+			how = fmt.Sprintf("%.1f to %.1f BPM, %s", was, next, how)
+		}
+	}
+	if !taken {
+		how += "; the sound output does not answer"
+	}
+	return fmt.Sprintf("Auto Mix: deck %d to deck %d in %.1f s, %s", out.deck, in.deck, float64(in.ms)/1000, how)
 }

@@ -52,6 +52,10 @@ function unit(source, opts) {
     sim.load = (d, s, play) => { const x = D[d]; if (!s) return; x.coming = s; x.loadingUntil = sim.now + (s.loadMs === undefined ? o.loadMs : s.loadMs); x.playAfter = !!play }
     const beatOf = d => D[d].song ? (D[d].pos - D[d].song.first) / 60000 * D[d].song.bpm : 0
     sim.beat = beatOf; sim.bpm = bpm
+    // The DJ moves the song that plays. Engine's beat clock for a deck that stands ready with SYNC lit stays where it was (seen in the real one), and lies
+    // right again only when SYNC goes off and on: started before that, the song is beside the beat.
+    sim.beside = []
+    sim.move = (d, ms) => { D[d].pos = ms; for (let i = 1; i <= 4; i++) if (i !== d && D[i].song && !D[i].plays && D[i].sync !== "Off") D[i].adrift = true }
     const props = (d, n) => {
         const x = D[d], s = x.song, rate = 44100
         // As the real Engine does it: the last song's path stays when a deck is emptied. When the next one is loaded, its path is there first, while the deck
@@ -71,6 +75,7 @@ function unit(source, opts) {
         case "PlayState": return {state: sim.stale ? sim.stale[d].plays : x.plays}
         case "Play": return {get state() { return x.plays }, set state(v) { sim.log.push([sim.now, (v ? "play " : "stop ") + d]); if (s && !v) x.latch = false
             if (!v) sim.later.push([sim.now + 40, () => { x.plays = false }]); else x.plays = !!s // a stop takes a moment
+            if (v && x.adrift) sim.beside.push(d)
             if (v && x.sync !== "Off") { const m = D.findIndex((y, i) => y && i !== d && y.master && y.plays); if (m > 0) x.speed = Math.max(0, Math.min(1, 0.5 + (bpm(m) / s.bpm - 1) * 50 / o.range)) } }}
         case "OriginalBPM": return {unnormalized: s ? s.bpm : 0}
         case "CurrentBPM": return {unnormalized: bpm(d)}
@@ -113,7 +118,7 @@ function unit(source, opts) {
             if (m[2] === "Track/NextTrack") sim.load(d, sim.advance(d), !!D[d].latch)
             if (m[2] === "RequestMaster") for (let i = 1; i <= 4; i++) D[i].master = i === d
             if (m[2] === "Sync" && !o.syncDead) { const mode = sim.syncMode.string; sim.later.push([sim.now + 30, () => { D[d].sync = mode === "Tempo" ? "TempoSync" : "BeatOrBarSync" }]) }
-            if (m[2] === "UnSync") D[d].sync = "Off"
+            if (m[2] === "UnSync") { D[d].sync = "Off"; D[d].adrift = false }
             if (m[2] === "Unload") { D[d].latch = D[d].plays && !!D[d].song; D[d].song = null } // emptied while it plays: PLAY stays lit, and the next song starts by itself
         },
         scCall(q) { sim.log.push([sim.now, "call " + q]) },
@@ -126,7 +131,7 @@ function unit(source, opts) {
                 if (path === "fade") {
                     for (let d = 1; d <= 4; d++) if (q.get("d" + d)) {
                         const [kind, ms, keep] = q.get("d" + d).split(":")
-                        sim.fades.push([sim.now, d, kind, Number(ms || 0), q.get("apart") === "1"])
+                        sim.fades.push([sim.now, d, kind, Number(ms || 0), q.get("apart") === "1", q.get("why") || "", q.get("bpm") || ""])
                         if (o.hook && !(o.hookDies && sim.fades.length > o.hookDies)) D[d].fade = {kind, ms: Number(ms || 0), keep: Number(keep || 0), at: sim.now, from: D[d].gain}
                     }
                     answer({taken: o.hook && !(o.hookDies && sim.fades.length > o.hookDies)})
@@ -173,6 +178,9 @@ function unit(source, opts) {
                 if (x.pos >= x.song.len) { x.pos = x.song.len; x.plays = false; sim.log.push([sim.now, "end " + d]); if (sim.cont) sim.load(d, sim.advance(d), true) }
             }
             x.was = x.plays
+            // Engine tells the page of a PLAY, a stop and a load (its Connections), also while Auto Mix is off
+            const told = x.plays + "|" + !!props(d, "Track/SongLoaded").state
+            if (told !== x.told) { x.told = told; if (root.scAmBeforeTold) root.scAmBeforeTold(d, sim.now) }
         }
         const heard = [1, 2, 3, 4].filter(d => D[d].plays && D[d].gain > 0.02)
         if (heard.length > 1) sim.over += ms

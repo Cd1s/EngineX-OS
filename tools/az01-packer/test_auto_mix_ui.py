@@ -193,6 +193,35 @@ v.until(s => s.starts.length === 2) // the first one is that song itself
 assert.deepEqual(v.starts[1].slice(1), [2, 2, "mix"])
 """)
 
+    def test_a_song_played_before_auto_mix_was_chosen_is_over(self):
+        # #590, a unit with two decks: "it works, but no automatic sync is applied", and it worked once the free deck was empty before Auto Mix was chosen.
+        self.sim(self.LIST + """
+const others = [song(77, 121, 200000)]
+const set = (ms, more) => { // a set by hand: song 77 on deck 1, then song 1 of the list on deck 2, deck 1 stopped; now Auto Mix
+  const u = make({decks: 2, list, others}); u.root.scAutoMixOn = false
+  u.deck[1].song = others[0]; u.deck[1].plays = true; u.run(ms)
+  u.begin(2, 0); u.run(5000); u.deck[1].plays = false; u.run(1000)
+  if (more) more(u)
+  u.root.scAutoMixOn = true; u.root.scAmSwitched(); u.until(s => s.starts.some(x => x[1] !== 2 || x[2] !== 1) && s.starts[s.starts.length - 1][2] === 2)
+  return u.starts[u.starts.length - 1].slice(1)
+}
+assert.deepEqual(set(90000), [1, 2, "mix"], "the deck of the song that was mixed out before is free")
+assert.deepEqual(set(30000), [2, 2, "continue"], "listened to for half a minute: it stays, and Continue goes on")
+assert.deepEqual(set(90000, u => { u.deck[1].song = null; u.run(50); u.deck[1].song = others[0]; u.run(1000) }), [2, 2, "continue"], "loaded again by hand: the DJ's next one")
+// three quarters of a minute, a stop, and half a minute more
+const u = make({decks: 2, list, others}); u.root.scAutoMixOn = false
+u.deck[1].song = others[0]; u.deck[1].plays = true; u.run(45000); u.deck[1].plays = false; u.run(9000); assert.equal(u.root.scAmWasPlayed(1, u.root.scAmLook(1).song), false)
+u.deck[1].plays = true; u.run(30000); u.deck[1].plays = false; u.run(100); assert.equal(u.root.scAmWasPlayed(1, u.root.scAmLook(1).song), true)
+// a short one, or one that was played faster, to its end
+const v = make({decks: 2, list, others: [song(78, 120, 40000)]}); v.root.scAutoMixOn = false; v.cont = false
+v.deck[1].song = song(78, 120, 40000); v.deck[1].plays = true; v.run(39000); assert.equal(v.root.scAmWasPlayed(1, v.root.scAmLook(1).song), false)
+v.run(2000); assert.equal(v.deck[1].plays, false); assert.equal(v.root.scAmWasPlayed(1, v.root.scAmLook(1).song), true)
+""")
+        page = PAGE.read_text()
+        for deck in "1234":
+            for name in ("PlayState", "Track/SongLoaded"):
+                self.assertIn('Connections { target: root.scTr("/Engine/Deck%s/%s"); ignoreUnknownSignals: true; function onStateChanged() { root.scAmBeforeTold(%s, Date.now()) } }' % (deck, name, deck), page)
+
     def test_a_channel_that_is_shut_is_no_free_deck(self):
         self.sim(self.LIST + """
 // the fader of the other deck is down: the music would stop with the transition. Continue does it, on the same deck
@@ -416,15 +445,36 @@ assert.deepEqual(late.starts.map(s => [s[2], s[3]]), [[3, "continue"], [2, "mix"
 
     def test_wild_grid_and_a_tempo_out_of_reach_are_plain_fades(self):
         self.sim("""
-for (const [b, sync] of [[song(2, 124, 75000, {wild: true}), true], [song(2, 150, 75000), true], [song(2, 124, 75000), false], [song(2, 124, 75000, {unknown: true}), true]]) {
+for (const [b, sync, why] of [[song(2, 124, 75000, {wild: true}), true, "new-grid"], [song(2, 150, 75000), true, "range"], [song(2, 124, 75000), false, "off"], [song(2, 124, 75000, {unknown: true}), true, "new-unknown"]]) {
   const u = make({list: [song(1, 120, 80000), b, song(3, 118, 90000)]}); u.root.scAutoMixSync = sync; u.begin(1, 0)
   u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix"); assert.equal(u.root.scAm.inTime, false)
   u.until(s => s.root.scAm.phase === "wait")
   assert.equal(u.said("press Sync").length, 0); assert.equal(u.deck[u.starts[0][1]].speed, 0.5, "its own tempo")
   assert.equal(u.root.scAm.glide, null)
   for (const f of u.fades.filter(f => f[2] === "in" || f[2] === "out")) assert.ok(f[4], "songs beside each other need the curve of equal power")
+  const mix = u.fades.filter(f => f[2] === "in")[0]; assert.deepEqual([mix[5], mix[6]], [why, "120.0:" + b.bpm + ".0"], "the log says why (#590)")
 }
 """)
+
+    def test_every_plain_fade_says_why_and_the_service_knows_the_word(self):
+        # #590: "no automatic sync is applied". The log had nothing about it; now every transition has a line with the reason.
+        self.sim("""
+const why = (opts, more) => { const u = make(opts); u.begin(1, 0); if (more) more(u); u.until(s => s.fades.some(f => f[2] === "in")); const f = u.fades.filter(f => f[2] === "in")[0]; return [f[4], f[5]] }
+const next = song(2, 124, 75000), last = song(3, 118, 90000)
+assert.deepEqual(why({list: [song(1, 120, 80000), next, last]}), [false, ""])
+assert.deepEqual(why({list: [song(1, 120, 80000, {wild: true}), next, last]}), [true, "old-grid"])
+assert.deepEqual(why({list: [song(1, 120, 80000, {unknown: true}), next, last]}), [true, "old-unknown"])
+assert.deepEqual(why({list: [song(1, 120, 80000), next, last]}, u => { u.root.scAutoMixBars = 8; u.deck[1].pos = 65000 }), [true, "late"]) // the place for it is behind it already
+assert.deepEqual(why({list: [song(1, 120, 80000), next, last], syncDead: true}), [true, "not-taken"])
+assert.deepEqual(why({list: [song(1, 120, 80000), next, last], player: true, led: true}), [true, "led"])
+assert.deepEqual(why({list: [song(1, 120, 80000), next, last], player: true, led: true, syncMode: 2}, u => { u.deck[1].sync = "TempoSync" }), [true, "led"])
+""")
+        said = set(re.findall(r'(?:return|\?|:|unfit =) "([a-z-]+)"', re.search(r"function scAmUnfit\(.*?\n\t\}", PAGE.read_text(), re.S).group(0)))
+        said |= set(re.findall(r'scAm\.unfit = "([a-z-]+)"', PAGE.read_text()))
+        service = (HERE.parents[1] / "pkg/webui/auto_mix.go").read_text()
+        known = set(re.findall(r'^\t"([a-z-]+)":\s+"', re.search(r"var autoMixApart = .*?\n\}", service, re.S).group(0), re.M))
+        self.assertEqual(said, known)
+        self.assertEqual(len(known), 9)
 
     def test_the_units_sync_mode(self):
         self.sim(self.LIST + """
@@ -480,6 +530,36 @@ assert.equal(v.deck[e].speed, 0.7); assert.equal(v.root.scAm.glide, null)
 // not wanted: the tempo of the transition stays
 const w = make({list}); w.root.scAutoMixReturn = false; w.begin(1, 0); w.until(x => x.starts.length === 1); w.run(40000)
 assert.ok(Math.abs(w.bpm(w.starts[0][1]) - 120) < 0.01)
+""")
+
+    def test_a_sync_the_dj_has_lit_stays_lit_and_the_tempo_goes_back_all_the_same(self):
+        # #590: "if sync is on, no return to the initial tempo"
+        self.sim("""
+const list = [song(1, 120, 80000), song(2, 126, 200000), song(3, 118, 200000)]
+const lit = (opts, more) => { const u = make(Object.assign({decks: 2, list}, opts)); for (let d = 1; d <= 2; d++) u.deck[d].sync = "BeatOrBarSync"; u.begin(1, 0); if (more) more(u); return u }
+let u = lit()
+for (const [n, bpm] of [[1, 126], [2, 118]]) { // the first one comes in on deck 2, the second on deck 1
+  u.until(s => s.starts.length === n && s.root.scAm.phase === "wait")
+  const d = u.starts[n - 1][1]; assert.equal(u.root.scAm.inTime, true)
+  assert.ok(Math.abs(u.bpm(d) - bpm) > 5, "it came in at the other one's tempo"); assert.ok(u.root.scAm.glide)
+  u.speeds = []; u.until(s => !s.root.scAm.glide)
+  assert.equal(u.deck[d].speed, 0.5, "back at its own tempo"); assert.equal(u.bpm(d), bpm)
+  assert.equal(u.deck[d].sync, "BeatOrBarSync", "and SYNC is as the DJ has left it")
+  assert.equal(u.said("press Sync").length, n, "off and on again before each transition"); assert.equal(u.said("press UnSync").length, n)
+  for (let i = 1; i < u.speeds.length; i++) assert.ok(Math.abs(u.speeds[i][2] - u.speeds[i - 1][2]) * 16 < 0.05)
+}
+// the DJ moves the song that plays while the next one stands ready: Engine's beat clock for that deck stays where it was until SYNC goes off and on
+u = lit({}, x => x.until(s => s.root.scAm.phase === "ready" && s.deck[2].song && !s.deck[2].coming)); u.move(1, 45000); assert.ok(u.deck[2].adrift)
+u.until(s => s.starts.length === 1); assert.deepEqual(u.beside, [], "it starts on the beat"); assert.equal(u.root.scAm.inTime, true); assert.equal(u.deck[2].sync, "BeatOrBarSync")
+// the song that plays is taken off in just that moment: SYNC is lit again
+u = lit(); u.until(s => s.said("press UnSync").length === 1); assert.equal(u.deck[2].sync, "Off"); u.deck[1].plays = false; u.run(300)
+assert.equal(u.root.scAm.phase, "wait"); assert.equal(u.deck[2].sync, "BeatOrBarSync"); assert.equal(u.starts.length, 0)
+// another player leads: the deck is bound to that one, and its tempo is not ours
+u = lit({player: true, led: true}); u.until(s => s.starts.length === 1 && s.root.scAm.phase === "wait"); u.speeds = []; u.run(10000)
+assert.equal(u.root.scAm.glide, null); assert.deepEqual(u.speeds, [])
+// MASTER goes to another deck or player on the way back: the rest of the way is not ours either
+u = lit(); u.until(s => s.root.scAm.glide && s.root.scAm.glide.from >= 0); u.run(5000)
+Object.assign(u.deck[1], {song: list[2], plays: true, master: true}); u.deck[2].master = false; u.run(100); const there = u.deck[2].speed; assert.equal(u.root.scAm.glide, null); u.run(3000); assert.equal(u.deck[2].speed, there)
 """)
 
     def test_a_deck_gets_its_own_pitch_back_when_its_song_is_over(self):
