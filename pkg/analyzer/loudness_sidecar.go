@@ -73,9 +73,9 @@ type LoudnessEntry struct {
 
 // ValidFor says whether the reading still stands for the file fi. A line without a stamp (a library analysis
 // writes none) is trusted, as it always was; one with a stamp holds only while the file has the same size and
-// modification time.
+// modification time (sameFileTime: as a FAT32 drive tells it).
 func (e LoudnessEntry) ValidFor(fi os.FileInfo) bool {
-	return e.Stamp == FileStamp{} || e.Stamp == StampOf(fi)
+	return e.Stamp == FileStamp{} || e.Stamp.Size == fi.Size() && sameFileTime(e.Stamp.MTime, fi.ModTime().Unix())
 }
 
 func sidecarPath(dir, uuid string) string {
@@ -232,6 +232,7 @@ func ImportLoudness(uuid string, in map[int64]LoudnessEntry, keep func(id int64,
 	if err != nil {
 		return 0, err
 	}
+	loudnessImports.Add(1)
 	return n, nil
 }
 
@@ -362,7 +363,8 @@ func rewriteSidecar(path string, last map[int64]sidecarLine) error {
 // PruneLoudness drops the readings of library uuid's tracks that are no longer in it (#504): live says whether a
 // track id is still a row of the library. The caller has read every Track row of every mounted copy of the library;
 // the files of other libraries (drives that are not plugged in) are never touched. Engine never gives a deleted
-// track's id to another track, so a reading whose row is gone can serve nothing. The file is rewritten only when a
+// track's id to another track, so a reading whose row is gone serves nobody under that id; it is put aside for the song that
+// comes back under another one (loudness_byfile.go). The file is rewritten only when a
 // track is dropped. It returns the number of tracks dropped.
 func PruneLoudness(uuid string, live func(int64) bool) (int, error) {
 	path := sidecarPath(LoudnessDir, uuid)
@@ -378,20 +380,23 @@ func PruneLoudness(uuid string, live func(int64) bool) (int, error) {
 		}
 		return 0, err
 	}
-	dropped := 0
-	for id := range last {
+	var dropped []sidecarLine
+	for id, l := range last {
 		if !live(id) {
 			delete(last, id)
-			dropped++
+			dropped = append(dropped, l)
 		}
 	}
-	if dropped == 0 {
+	if len(dropped) == 0 {
 		return 0, nil
+	}
+	if err := keepGone(dropped); err != nil {
+		return 0, err
 	}
 	if err := rewriteSidecar(path, last); err != nil {
 		return 0, err
 	}
-	return dropped, nil
+	return len(dropped), nil
 }
 
 // LookupLoudness returns the stored reading of a track (read only).

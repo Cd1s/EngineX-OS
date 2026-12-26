@@ -684,13 +684,14 @@ func (s *Server) loudnessDrivePrune(ctx context.Context, snap trackGainSnapshot,
 		if err != nil || dstate != analyzer.DriveOK {
 			continue
 		}
-		dropped := 0
-		for id := range drive {
+		gone := map[int64]analyzer.LoudnessEntry{}
+		for id, e := range drive {
 			if !live(id) {
 				delete(drive, id)
-				dropped++
+				gone[id] = e
 			}
 		}
+		dropped := len(gone)
 		if dropped == 0 {
 			continue
 		}
@@ -702,6 +703,10 @@ func (s *Server) loudnessDrivePrune(ctx context.Context, snap trackGainSnapshot,
 			continue
 		}
 		if why := s.loudnessDriveWritable(root, len(data)); why != "" {
+			continue
+		}
+		if err := analyzer.KeepGoneLoudness(gone); err != nil { // another deck's readings may stand nowhere else
+			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
 			continue
 		}
 		if err := loudnessDriveWrite(root, path, data); err != nil {

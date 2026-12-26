@@ -150,6 +150,25 @@ type scanRow struct {
 	path string
 }
 
+// scanPause gives a walk over a library its waiting, the same as a job's: no stat() on a stick while a deck needs it. It is
+// called before each step and says whether to go on.
+func (q *trackGainQueue) scanPause(ctx context.Context, t *resourceguard.Throttle) func() bool {
+	var last time.Time
+	return func() bool {
+		if t != nil && t.Tick() != nil {
+			return false
+		}
+		if q.busy != nil && time.Since(last) >= q.holdPoll {
+			// Not preempted by a load's job: the walk only reads the library and stats files.
+			if ok, _ := q.waitIdle("", true, false); !ok {
+				return false
+			}
+			last = time.Now()
+		}
+		return ctx.Err() == nil
+	}
+}
+
 // trackGainScan walks the mounted libraries and queues the tracks that have no valid reading.
 func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q *trackGainQueue) {
 	var err error
@@ -161,20 +180,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		}
 		q.mu.Unlock()
 	}
-	var last time.Time
-	pause := func() bool { // the same waiting as a job's: no stat() on a stick while a deck needs it
-		if t != nil && t.Tick() != nil {
-			return false
-		}
-		if q.busy != nil && time.Since(last) >= q.holdPoll {
-			// Not preempted by a load's job: the scan only reads the library and stats files.
-			if ok, _ := q.waitIdle("", true, false); !ok {
-				return false
-			}
-			last = time.Now()
-		}
-		return ctx.Err() == nil
-	}
+	pause := q.scanPause(ctx, t)
 	// Every Track id of each library, for dropping the readings of tracks that left it once the scan is through.
 	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
 	present := trackGainPresent(libs)
@@ -214,6 +220,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			continue
 		}
 		libDir := filepath.Dir(filepath.Dir(mdb))
+		songs, have, other := 0, 0, 0 // for the log: other: a reading of the same number, but for a file of another size or time
 		for _, r := range rows {
 			if !pause() {
 				err = ctx.Err()
@@ -227,21 +234,28 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			if e != nil {
 				continue
 			}
+			songs++
 			q.mu.Lock()
 			q.bf.local++
 			q.mu.Unlock()
-			if en, ok := idx[r.id]; ok && en.ValidFor(fi) {
+			en, ok := idx[r.id]
+			if ok && en.ValidFor(fi) {
+				have++
 				q.mu.Lock()
 				q.bf.have++
 				q.mu.Unlock()
 				continue
 			}
-			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true}) {
+			if ok {
+				other++
+			}
+			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true, mdb: mdb}) {
 				q.mu.Lock()
 				q.bf.total++
 				q.mu.Unlock()
 			}
 		}
+		log.Printf("track-gain: library %s (%s): %d songs, %d have a reading, %d more a reading of another version of the file", uuid, filepath.Base(loudnessDriveRoot(mdb)), songs, have, other)
 	}
 	if incomplete {
 		return

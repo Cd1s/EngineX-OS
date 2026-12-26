@@ -37,8 +37,9 @@ import (
 type trackGainJob struct {
 	key      trackGainKey
 	file     string
-	bulk     bool // waits in the bulk list; a load that asks for the same row moves it to the urgent one
-	backfill bool // counted in the backfill's run
+	bulk     bool   // waits in the bulk list; a load that asks for the same row moves it to the urgent one
+	backfill bool   // counted in the backfill's run
+	mdb      string // the library the backfill found it in
 }
 
 // errTrackGainYield ends a read that a deck's activity interrupts.
@@ -62,7 +63,10 @@ type trackGainQueueSeams struct {
 	// driveImport takes the readings of a library's drive copy that the deck lacks (track_gain_drive.go) and returns
 	// how many it took. Asked before a track is measured: a reading another deck made is not measured again.
 	driveImport func(ctx context.Context, uuid string) int
-	holdPoll    time.Duration
+	// refind is asked before a track is measured for an older reading of its file (track_gain_refind.go); what it gives is
+	// told what came out.
+	refind   func(job *trackGainJob, st analyzer.FileStamp) func(analyzer.FileLoudness)
+	holdPoll time.Duration
 }
 
 type trackGainBackfillError struct {
@@ -114,6 +118,7 @@ type trackGainBackfill struct {
 	errs              []trackGainBackfillError
 	scanErrs          []string
 	cancelScan        context.CancelFunc
+	pulled            bool // a drive was taken out before its songs were through
 }
 
 const trackGainMaxErrors = 50
@@ -147,6 +152,7 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 			jobFailed:   s.trackGainJobFailed,
 			prune:       s.trackGainPruneLibrary,
 			driveImport: s.loudnessDriveImportUUID,
+			refind:      s.trackGainRefind,
 		})
 	}
 	return s.trackGainQ
@@ -249,7 +255,34 @@ func (q *trackGainQueue) finishRunLocked() {
 			return
 		}
 	}
-	q.bf.state = "done"
+	if q.bf.state = "done"; q.bf.pulled {
+		q.bf.state = "canceled"
+	}
+}
+
+// drivePulled ends the backfill of a library whose drive was taken out, with one line in the log: each of its songs had one, thousands of them (discussion 554).
+func (q *trackGainQueue) drivePulled(job *trackGainJob) bool {
+	if !job.backfill || job.mdb == "" {
+		return false
+	}
+	if _, err := os.Stat(job.mdb); err == nil {
+		return false // only this song is missing
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n, rest := 1, q.bulk[:0]
+	for _, j := range q.bulk {
+		if j.mdb == job.mdb {
+			delete(q.queued, j.key)
+			n++
+		} else {
+			rest = append(rest, j)
+		}
+	}
+	q.bulk, q.bf.pulled = rest, true
+	q.bf.total -= n
+	log.Printf("track-gain: %s was taken out: %d songs of the run are left unmeasured", filepath.Base(loudnessDriveRoot(job.mdb)), n)
+	return true
 }
 
 func (q *trackGainQueue) run() {
@@ -385,6 +418,9 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	}
 	fi, err := os.Stat(job.file)
 	if err != nil {
+		if q.drivePulled(job) {
+			return true
+		}
 		log.Printf("track-gain: loudness %s/%d: %v", job.key.uuid, job.key.id, err)
 		finish(&q.bf.failed, err)
 		return true
@@ -419,6 +455,10 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		t.SetHold(q.hold(job))
 		ticker = t
 	}
+	var again func(analyzer.FileLoudness)
+	if q.refind != nil {
+		again = q.refind(job, stamp)
+	}
 	started := time.Now()
 	fl, err := q.measure(job.file, ticker)
 	if errors.Is(err, errTrackGainYield) && q.ctx.Err() == nil {
@@ -437,9 +477,11 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	if err != nil {
 		if q.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			log.Printf("track-gain: loudness %s/%d %s: %v", job.key.uuid, job.key.id, name, err)
-			q.mu.Lock()
-			q.failed[trackGainFailKey{job.key, stamp}] = true
-			q.mu.Unlock()
+			if _, gone := os.Stat(job.file); gone == nil { // a card pulled meanwhile says nothing about the song
+				q.mu.Lock()
+				q.failed[trackGainFailKey{job.key, stamp}] = true
+				q.mu.Unlock()
+			}
 		}
 		finish(&q.bf.failed, err)
 		return true
@@ -449,6 +491,9 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	q.measured++
 	q.mu.Unlock()
 	finish(&q.bf.done, nil)
+	if again != nil {
+		again(fl)
+	}
 	if q.done != nil {
 		q.done(job, &analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770})
 	}
