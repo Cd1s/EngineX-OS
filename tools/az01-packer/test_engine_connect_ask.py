@@ -65,13 +65,14 @@ Planck.engineConnect.numberOfMixerChannels = 0; scMixer = ""; assert.equal(unans
     def test_the_log_line_tells_whose_a_channel_is_and_no_ids(self):
         """One short line in the log each unit can save: how far a player has come with the mixer."""
         self.run_js(r"""
-const scMe = "{me}", scChannel = null, node2 = v => v === null ? { translator: null } : { translator: { string: v } };
+const scMe = "{me}", scChannel = null, node2 = v => v === null ? { translator: null } : { translator: { string: v } }; // null: not there yet
+const told = v => v === null ? v : JSON.stringify({ string: v, type: 8 }); // as Engine 5.4.0 hands on another unit's value
 @OWNER@
-assert.deepEqual([null, node2(null), node2(",1"), node2(""), node2("{me},1"), node2("{me},2"), node2("{you},1"), node2("{you},2")].map(scOwner),
-    ["?", "?", "-", "-", "mine:A", "mine:B", "other:A", "other:B"]);
+assert.deepEqual([null, node2(null), node2("")].concat([",1", "", "{me},1", "{me},2", "{you},1", "{you},2"].map(v => node2(told(v)))).map(scOwner),
+    ["?", "?", "?", "-", "-", "mine:A", "mine:B", "other:A", "other:B"]);
 const page = @PAGE@;
 const line = (o) => { const f = new Function("scMixer", "Planck", "pScChannel1", "pScChannel2", "pScChannel3", "pScChannel4", "scOwner", "scAsked", "startConnectTo", "pScNumber", "root", "return " + page);
-    return f(o.mixer, { engineConnect: { numberOfMixerChannels: o.channels } }, ...o.assigned.map(node2), scOwner, o.asked, o.page, node2(o.number), o.root) };
+    return f(o.mixer, { engineConnect: { numberOfMixerChannels: o.channels } }, ...o.assigned.map(told).map(node2), scOwner, o.asked, o.page, node2(o.number), o.root) };
 assert.equal(line({ mixer: "{m}", channels: 4, assigned: ["{me},2", "{me},1", "{you},1", ",1"], asked: 0, page: "", number: "1", root: { scFourDeckRole: "13" } }),
     "mixer=known channels=4 assigned=mine:B/mine:A/other:A/- asked=0 page=closed player=1 role=13");
 assert.equal(line({ mixer: "{m}", channels: 0, assigned: [null, null, null, null], asked: 9, page: "{m}", number: "2", root: { scFourDeckRole: "", scRoleConflict: 0 } }),

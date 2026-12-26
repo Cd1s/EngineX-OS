@@ -21,9 +21,9 @@ static void fake_lead(void *link, const struct engine_string *path) {
 }
 
 // Enters the site as the constructor does (r5 the object, fp its frame, r3 = isPlayer = 0) and comes back from the instruction behind it.
-__attribute__((naked, noinline)) static void enter(void *site, void *object, void *frame, uint32_t *out) {
+__attribute__((naked, noinline, target("arm"))) static void enter(void *site, void *object, void *frame, uint32_t *out) {
     __asm__("push {r3, r4-r11, lr}\n mov r5, r1\n mov r11, r2\n mov r4, #44\n mov r6, #66\n mov r7, #77\n mov r8, #88\n mov r9, #99\n mov r10, #110\n mov r3, #0\n bx r0\n"
-            ".global layer_colours_back\n layer_colours_back:\n ldr r0, [sp]\n stm r0, {r2-r11, sp}\n pop {r3, r4-r11, pc}\n");
+            ".global layer_colours_back\n layer_colours_back:\n ldr r0, [sp]\n stm r0, {r2-r11}\n pop {r3, r4-r11, pc}\n");
 }
 extern char layer_colours_back[];
 
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     const struct { signed char a, b; int first, second; } roles[] = {{0, 2, 1, 3}, {1, 3, 2, 4}, {0, 1, 1, 2}, {2, 3, 3, 4}, {0, -1, 1, 3}, {1, -1, 2, 4}, {2, -1, 3, 1}, {3, -1, 4, 2}};
     for (unsigned r = 0; r < sizeof roles / sizeof *roles; r++)
         for (int console = 0; console < 2; console++) {
-            uint32_t object[64] = {0}, frame[128] = {0}, out[11] = {0};
+            uint32_t object[64] = {0}, frame[128] = {0}, out[10] = {0};
             uchar config[0x240] = {0};
             int map;
             char colour[32];

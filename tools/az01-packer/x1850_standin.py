@@ -281,7 +281,7 @@ def hear(sock):
 
 def state():
     return {"assignment": assignment, "units": {ip: {"number": numbers.get(u.token), "id": uuid(u.token), "open": [x for x in ASKS if x not in u.answers],
-                                                     "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
+                                                     "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
 
 
 def main():
