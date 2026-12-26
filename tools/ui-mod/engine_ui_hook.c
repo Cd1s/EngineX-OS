@@ -11730,7 +11730,8 @@ static void install_keylock(uintptr_t base, size_t page) {
  * calls LibrarianCollectionController::loadTrackToDeck(this, path, deck, uri, id)
  * with uri = QUrl::fragment() (FUN_00987640). When uri carries the
  * "enginex-import-only" marker, return before touching any deck so Stems
- * imports never load/eject a visible deck or refresh the UI. */
+ * imports never load/eject a visible deck or refresh the UI. A load of ours
+ * ("enginex-load=<n>") is asked about here, see deck_keeps_its_song. */
 struct qt6_qstring_view {
     void *d;
     const uint16_t *ptr;
@@ -11739,21 +11740,54 @@ struct qt6_qstring_view {
 typedef void (*load_track_to_deck_fn_t)(void *self, const void *path, int deck, const void *uri, int64_t universal_id);
 static load_track_to_deck_fn_t load_track_to_deck_original;
 
-static int is_enginex_import_only_uri(const void *uri_qstr) {
-    if (!uri_qstr) return 0;
-    const struct qt6_qstring_view *s = (const struct qt6_qstring_view *)uri_qstr;
-    static const char prefix[] = "enginex-import-only";
-    const intptr_t plen = (intptr_t)(sizeof prefix - 1);
-    if (!s->ptr || s->size < plen) return 0;
-    if (s->size > plen && s->ptr[plen] != (uint16_t)'=') return 0;
-    for (intptr_t i = 0; i < plen; i++) {
-        if (s->ptr[i] != (uint16_t)(unsigned char)prefix[i]) return 0;
-    }
+static int qstring_says(const void *qstr, const char *word) { // `word`, or `word`=...
+    const struct qt6_qstring_view *s = (const struct qt6_qstring_view *)qstr;
+    const intptr_t len = (intptr_t)strlen(word);
+    if (!s || !s->ptr || s->size < len || (s->size > len && s->ptr[len] != (uint16_t)'=')) return 0;
+    for (intptr_t i = 0; i < len; i++) if (s->ptr[i] != (uint16_t)(unsigned char)word[i]) return 0;
     return 1;
 }
 
+/* #536: a load of ours, "#enginex-load=<n>" (scLoadMark in build_packs.py). The import before it takes 10 ms, or seconds from a slow stick, and
+ * "Lock Playing Deck" guards Engine's own LoadToDeck only: a song the DJ started meanwhile was thrown out. Here nothing of the deck has been
+ * touched yet. What the DJ wants to be asked for is known on the screen: who loads, whether the deck plays now, the lock. So it is asked,
+ * through the one thing both sides have, the name of this object (Planck.librarianController.collectionController over there): the
+ * number goes in, the screen's handler runs before the call returns, for both are on the main thread, and it leaves "enginex-kept=<n>" when the
+ * deck keeps its song. Without an answer the load goes on as it always did. */
+static struct {
+    void (*set)(void *object, const void *name);
+    struct qt6_qstring_view (*get)(const void *object);
+} object_name;
+static void qstring_drop(struct qt6_qstring_view *s) { // a QString we got by value: its characters are counted at `d`, none for a constant
+    if (s->d && __atomic_sub_fetch((int *)s->d, 1, __ATOMIC_ACQ_REL) == 0) free(s->d);
+}
+static int deck_keeps_its_song(void *self, const void *uri) {
+    if (syscall(SYS_gettid) != getpid()) return 0;
+    if (!object_name.set) {
+        object_name.get = (struct qt6_qstring_view (*)(const void *))dlsym(RTLD_DEFAULT, "_ZNK7QObject10objectNameEv");
+        if (object_name.get) object_name.set = (void (*)(void *, const void *))dlsym(RTLD_DEFAULT, "_ZN7QObject13setObjectNameERK7QString");
+        if (!object_name.set) return 0;
+    }
+    struct qt6_qstring_view was = object_name.get(self);
+    object_name.set(self, uri);
+    struct qt6_qstring_view now = object_name.get(self);
+    const int kept = qstring_says(&now, "enginex-kept");
+    object_name.set(self, &was);
+    qstring_drop(&now);
+    qstring_drop(&was);
+    return kept;
+}
+
 static void hook_load_track_to_deck(void *self, const void *path, int deck, const void *uri, int64_t universal_id) {
-    if (is_enginex_import_only_uri(uri)) return;
+    static const struct qt6_qstring_view none;
+    if (qstring_says(uri, "enginex-import-only")) return;
+    if (qstring_says(uri, "enginex-load")) {
+        if (deck_keeps_its_song(self, uri)) {
+            fprintf(stderr, "engine-ui-hook: deck %d keeps the song it plays, a load of ours came too late\n", deck);
+            return;
+        }
+        uri = &none; // the number is ours, not the address of a stream
+    }
     load_track_to_deck_fn_t orig = __atomic_load_n(&load_track_to_deck_original, __ATOMIC_ACQUIRE);
     if (orig) orig(self, path, deck, uri, universal_id);
 }
