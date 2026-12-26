@@ -168,7 +168,7 @@ static void test_binary(const char *path, size_t page) {
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     for (unsigned i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_LOAD)
+        if (ph[i].p_type == PT_LOAD || ph[i].p_type == PT_NOTE)
             memcpy(image + ph[i].p_vaddr, file + ph[i].p_offset, ph[i].p_filesz);
     }
 
