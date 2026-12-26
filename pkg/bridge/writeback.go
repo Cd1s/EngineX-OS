@@ -3631,11 +3631,16 @@ func dropInsertCues(deck *enginedb.DeckCues, row dbCandidate, one rekordbox.Trac
 }
 
 // placeInsertCues puts the cues and loops a row still has from the insert where they belong in this file. They stand without
-// its encoder delay, or where Engine moved them: an edit of another cue would move them all by the difference.
+// its encoder delay, or where Engine moved them: an edit of another cue would move them all by the difference. The main cue the
+// insert took from rekordbox's first memory cue or loop stands without the delay too, and Engine leaves it there at the load:
+// while it is there the DJ has not set it, and no memory cue is made of it (it came 25 to 50 ms behind rekordbox's own).
 func placeInsertCues(deck *enginedb.DeckCues, row dbCandidate, offset float64) {
 	fast, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.track.FastCues, row.track.FastLoops, int64(row.track.FastActive))
 	if err != nil {
 		return
+	}
+	if fast.MainCueAdjusted && enginedb.AtInsertPlace(fast.MainCue, deck.MainCue) {
+		deck.MainCueAdjusted = false
 	}
 	rate := 44100.0 // of the insert (mergeFastCues)
 	if sr := row.track.SampleRate; sr >= 8000 && sr <= 384000 {
