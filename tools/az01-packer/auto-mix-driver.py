@@ -677,7 +677,8 @@ def case_why(names, ends):
         if check(v and v["said"] == words and left and left > 20, "%s: the DJ is told in time" % what, v and [v["said"], left and "%.0f s before the transition" % left, v["why"]] or sorted({(q["phase"], q["why"]) for q in w.looks})):
             seen_now = until(shown, bool, 3, 0.2)
             check(seen_now, "%s: the line stands on the screen" % what, js("[root.scAmWhyShown, root.scAutoMixOn, String(root.scAmWhy), root.messageBoxOpen, find(o=>o.objectName==='EngineX_AutoMixWhyBanner').length].join()"))
-            js("shot('why-%s'); 1" % what)
+            if os.environ.get("AM_PICTURES"):  # drawn by the processor on a build host: that holds everything up for seconds, and the song ends meanwhile
+                js("shot('why-%s'); 1" % what)
             time.sleep(1.5)
             if what == "fader":
                 tr("/Engine/Mixer/Channel2/Volume/Level", 1.0, "value")
