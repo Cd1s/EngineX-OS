@@ -172,6 +172,8 @@ local-sources arm gcc -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_l
 local-sources-armhf arm32 $A32 -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 stagelinq-wlan-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stagelinq_wlan.c $LIBS && $O $ENGINE_SCLIVE4
 battery-brightness-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_battery_brightness.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+screen-gap arm,alone gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_screen_gap.c $LIBS -o $O && $O
+screen-gap-armhf arm32,alone $A32 $NEON -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_screen_gap.c $LIBS -o $O && $O
 rest-hidden-waveforms arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_rest_hidden_waveforms.c $LIBS -o $O && $O
 rest-hidden-waveforms-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_rest_hidden_waveforms.c $LIBS -o $O && $O
 bootvid-hook any gcc -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c $LIBS -o $O && $O

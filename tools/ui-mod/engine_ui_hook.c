@@ -116,6 +116,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "sound_gap.h"
+#include "screen_gap.h"
 #include "flush_zero.h"
 #include "lean_mix.h"
 #include "stem_fx.h"
@@ -4008,6 +4009,142 @@ static int dp_active(void) {
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
 }
 
+/* When the screen stood still (#506, screen_gap.h). */
+static struct sc_screen screen_gap;
+static int screen_threads[2]; /* ids: Engine's main thread, and the one that draws */
+static void screen_who(int which) {
+    if (!__atomic_load_n(&screen_threads[which], __ATOMIC_RELAXED)) __atomic_store_n(&screen_threads[which], (int)syscall(SYS_gettid), __ATOMIC_RELEASE);
+}
+static void screen_asked(void) { /* the main thread */
+    screen_who(0);
+    sc_screen_ask(&screen_gap, sound_gap_now());
+}
+static void screen_shown(void) { /* the thread that draws */
+    screen_who(1);
+    sc_screen_shown(&screen_gap, sound_gap_now());
+}
+static ssize_t screen_read(const char *path, char *to, size_t size) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    const ssize_t n = fd < 0 ? -1 : read(fd, to, size - 1u);
+    if (fd >= 0) close(fd);
+    to[n > 0 ? n : 0] = '\0';
+    return n;
+}
+/* All threads of the unit that run at this moment, or wait for a drive: " name/core" each. Once for a gap, some hundreds of small files. */
+static void screen_busy(char *out, size_t size) {
+    static char path[96], line[512];
+    size_t used = 0u;
+    out[0] = '\0';
+    DIR *all = opendir("/proc");
+    for (const struct dirent *p; all && (p = readdir(all));) {
+        if (p->d_name[0] < '1' || p->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task", p->d_name) < 0) continue;
+        DIR *tasks = opendir(path);
+        for (const struct dirent *t; tasks && (t = readdir(tasks));) {
+            if (t->d_name[0] < '1' || t->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task/%.12s/stat", p->d_name, t->d_name) < 0 || screen_read(path, line, sizeof line) <= 0) continue;
+            const char *name = strchr(line, '('), *end = strrchr(line, ')');
+            if (!name || !end || end[1] != ' ' || (end[2] != 'R' && end[2] != 'D') || !strncmp(name, "(enginex-screen", 15)) continue;
+            const char *core = end + 2;
+            for (int field = 3; core && field < 39; field++) core = strchr(core + 1, ' ');
+            const int n = snprintf(out + used, size - used, " %.*s/%s%.*s", (int)(end - name - 1), name + 1, end[2] == 'D' ? "D" : "", core ? (int)strcspn(core + 1, " \n") : 0, core ? core + 1 : "");
+            if (n < 0 || (size_t)n >= size - used) { out[used] = '\0'; break; }
+            used += (size_t)n;
+        }
+        if (tasks) closedir(tasks);
+    }
+    if (all) closedir(all);
+}
+/* What Engine's main thread is in: 1 for anything but the wait of its event loop. call: the number of the system call, for the log. */
+static int screen_main_busy(int thread, char call[12]) {
+    char path[64], text[64];
+    snprintf(path, sizeof path, "/proc/self/task/%d/syscall", thread);
+    if (screen_read(path, text, sizeof text) <= 0) return -1;
+    snprintf(call, 12, "%.*s", (int)strcspn(text, " \n"), text);
+    static const char *const waits[] = {
+#if defined(__aarch64__)
+        "73", "22", "441" /* ppoll, epoll_pwait, epoll_pwait2 */
+#else
+        "168", "336", "414", "252", "346", "441" /* poll, ppoll and with 64 bits, epoll_wait, epoll_pwait, epoll_pwait2 */
+#endif
+    };
+    for (unsigned i = 0; i < sizeof waits / sizeof *waits; i++) if (!strcmp(call, waits[i])) return 0;
+    return 1;
+}
+static void screen_times(uint64_t v[2][2]) {
+    char path[64], text[96];
+    for (int k = 0; k < 2; k++) {
+        snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", __atomic_load_n(&screen_threads[k], __ATOMIC_ACQUIRE));
+        if (screen_read(path, text, sizeof text) <= 0 || !sc_screen_times(text, v[k])) v[k][0] = v[k][1] = 0u;
+    }
+}
+struct screen_look { uint64_t before[2][2]; int looked, main; char call[12], busy[400]; uint32_t told, omitted; uint64_t said, searched, longest; unsigned lines; };
+/* One look, twenty times a second. Returns what it printed. */
+static int screen_look(struct screen_look *w, uint64_t now) {
+    const uint32_t number = __atomic_load_n(&screen_gap.gap.number, __ATOMIC_ACQUIRE);
+    const int stands = sc_screen_stands(&screen_gap, now), main = __atomic_load_n(&screen_threads[0], __ATOMIC_ACQUIRE);
+    if (number == w->told) {
+        if (stands) {
+            char call[12] = "";
+            const int busy = main ? screen_main_busy(main, call) : -1;
+            if (busy > w->main) {
+                w->main = busy;
+                memcpy(w->call, call, sizeof call);
+            }
+            /* Another page opens, and the main thread sleeps again: nothing is late. */
+            if (!w->looked && (busy || __atomic_load_n(&screen_gap.first, __ATOMIC_RELAXED)) && (!w->searched || now - w->searched >= UINT64_C(10000000000))) {
+                screen_busy(w->busy, sizeof w->busy);
+                w->searched = now;
+                w->looked = 1;
+            }
+        } else if (__atomic_load_n(&screen_gap.run, __ATOMIC_RELAXED) >= SC_SCREEN_RUNS) { /* all is well: the deck view is drawn */
+            screen_times(w->before);
+            w->looked = 0;
+            w->main = -1;
+            w->busy[0] = w->call[0] = '\0';
+        }
+        return 0;
+    }
+    const struct sc_screen_gap g = {__atomic_load_n(&screen_gap.gap.from, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.to, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.asked, __ATOMIC_RELAXED), number};
+    uint64_t after[2][2];
+    screen_times(after);
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 2; i++) after[k][i] = after[k][i] > w->before[k][i] ? (after[k][i] - w->before[k][i]) / 1000000u : 0u;
+    const uint64_t lasted = (g.to - g.from) / 1000000u;
+    const enum sc_screen_say what = sc_screen_judge(&screen_gap, &g, now, (after[0][0] + after[0][1]) * 2u > lasted ? 1 : w->main);
+    if (what == SC_SCREEN_LATER) return 0;
+    w->told = number;
+    int said = 0;
+    if (what != SC_SCREEN_NOTHING) {
+        if (lasted > w->longest) w->longest = lasted;
+        if ((!w->said || now - w->said >= UINT64_C(10000000000)) && w->lines < 200u) { /* a unit that hangs all the time must not push everything else out of the log */
+            char more[64] = "", asked[64] = "Engine's main thread did not ask for a picture";
+            if (what == SC_SCREEN_DRAWING) snprintf(asked, sizeof asked, "a picture was asked for after %u ms", (unsigned)((g.asked - g.from) / 1000000u));
+            if (w->omitted) snprintf(more, sizeof more, "; %u more since the last line, up to %u ms", w->omitted, (unsigned)w->longest);
+            fprintf(stderr, "engine-ui-hook: the screen stood still for %u ms: %s; drawing: %u ms of work, %u ms ready for a core; main thread: %u ms of work, %u ms ready, in call %s; busy then:%s%s\n",
+                    (unsigned)lasted, asked, (unsigned)after[1][0], (unsigned)after[1][1], (unsigned)after[0][0], (unsigned)after[0][1], w->call[0] ? w->call : "?", w->looked ? w->busy[0] ? w->busy : " nobody" : " ?", more);
+            w->said = now;
+            w->omitted = 0u;
+            w->longest = 0u;
+            w->lines++;
+            said = 1;
+        } else {
+            w->omitted++;
+        }
+    }
+    w->looked = 0;
+    w->main = -1;
+    w->busy[0] = w->call[0] = '\0';
+    return said;
+}
+static void *screen_watch(void *arg) {
+    static struct screen_look look = {.main = -1};
+    (void)arg;
+    prctl(PR_SET_NAME, "enginex-screen", 0, 0, 0);
+    for (;;) {
+        usleep(50000);
+        (void)screen_look(&look, sound_gap_now());
+    }
+    return NULL;
+}
+
 /* Perf wave 2, Web Console switch "Rest the screen while the deck view is hidden" (settings.conf
  * pause_hidden_waveforms, pkg/webui/ui_settings.go). Stock hides the deck view while the browser or the fully
  * open Control Center covers it, yet every deck WaveFormItem keeps calling QQuickItem::update() each frame, so
@@ -4126,7 +4263,11 @@ static int rest_hidden_drop(void *item) {
     if (!item || !is_engine() || !rest_is_waveform(item)) return 0;
     int (*is_visible)(const void *) =
         (int (*)(const void *))next_symbol_ver(&qqi_visible_cache, "_ZNK10QQuickItem9isVisibleEv", "Qt_6");
-    if (!is_visible || is_visible(item)) return 0;
+    if (!is_visible) return 0;
+    if (is_visible(item)) {
+        screen_asked();
+        return 0;
+    }
     int index = rest_mark_index(item);
     if (index < 0 || !rest_still(item, index)) return 0;
     rest_hidden_poll(mono_ms_now());
@@ -5201,6 +5342,7 @@ static void start_feature_workers(int dsp_ready) {
     else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) || hf_on(HF_SONG_SOUND) ||
              __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) start_thread(lim_poll);
     if (ls_hooks_installed) start_thread(ls_poll_thread);
+    if (hf_on(HF_UI_PACKS)) start_thread(screen_watch);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
     start_shadow_line();
@@ -13772,7 +13914,9 @@ void glDeleteTextures(bv_glsizei_t n, const bv_gluint_t *textures) {
 
 HF_INTERPOSE(HF_UI_PACKS)
 unsigned int eglSwapBuffers(void *dpy, void *surface) {
-    return bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    const unsigned int done = bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    if (is_engine()) screen_shown();
+    return done;
 }
 
 HF_INTERPOSE(HF_UI_PACKS)
