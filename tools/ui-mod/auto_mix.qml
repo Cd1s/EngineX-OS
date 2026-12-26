@@ -498,7 +498,7 @@
 		if (scAmPitch[d] && speed) scAmPitch[d].now = speed.value
 		if (scAm.unsync) { scAmKeepSpeed = d; scAm.unsync = false; scPress("/Engine/Deck" + d + "/UnSync") }
 		scAmOver("")
-		if (inTime && scAutoMixReturn) scAm.glide = {deck: d, song: b.song, at: now + 1000, ms: scAutoMixReturnBars * 4 * 60000 / Math.max(60, b.bpm), from: -1, wrote: -1}
+		if (inTime && scAutoMixReturn) scAm.glide = {deck: d, song: b.song, at: now + 1000, ms: scAutoMixReturnBars * 4 * 60000 / Math.max(60, (b.bpm + (b.own || b.bpm)) / 2), from: -1, wrote: -1} // the tempo moves evenly: its middle counts the bars
 	}
 	function scAmLetGo(why) {
 		scAmFull([scAm.out, scAm.into])

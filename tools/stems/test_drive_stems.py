@@ -268,7 +268,7 @@ class PlaylistTests(Drive):
         m = PlainMaker()
         self.assertEqual(self.run_it(m, playlists=[9, 3]), (3, {}))
         self.assertEqual(sorted(m.made), ['song1.wav', 'song2.wav', 'song4.wav'])
-        self.assertIn('Only the songs of 2 playlists: Weddings / Dinner; Friday.', self.said.getvalue())
+        self.assertIn('Only the songs of 2 playlists: Weddings / Dinner; Friday.\n3 songs of 3 without Stems.\n', self.said.getvalue())  # not of the eight on the drive
         self.assertEqual(self.run_it(playlists=[3]), (0, {}))
         m = PlainMaker()
         self.assertEqual(self.run_it(m, playlists=[4])[0], 2)  # a list has the songs of those below it, too
@@ -284,7 +284,7 @@ class PlaylistTests(Drive):
         self.assertEqual(r.stdout.splitlines()[1:], ['Playlists, with the numbers for --playlists:', '      2  Opening: 1 song, 1 without Stems', '      3  Friday: 2 songs, 2 without Stems',
                                                      '      4  Weddings: 4 songs, 4 without Stems', '      9  Weddings / Dinner: 2 songs, 2 without Stems', '      8  Weddings / Caf\u00e9: 1 song, 1 without Stems'])
         r = subprocess.run([*me, '--list', '--playlists', '9 3'], capture_output=True, text=True)  # as PowerShell hands over 9,3
-        self.assertEqual((r.returncode, r.stdout), (0, 'STICK: 8 songs, 3 without Stems, 0 with Stems that a unit or Engine DJ made, or in Standard quality.\n'))
+        self.assertEqual((r.returncode, r.stdout), (0, 'STICK: 3 songs in these playlists, 3 without Stems, 0 with Stems that a unit or Engine DJ made, or in Standard quality.\n'))
         self.assertEqual(subprocess.run([*me, '--list', '--playlists', '77'], capture_output=True).returncode, 1)
         for wrong in ('Friday', '', ',', '3-9'):
             self.assertEqual(subprocess.run([*me, '--playlists', wrong], capture_output=True).returncode, 2, wrong)
@@ -479,6 +479,8 @@ class LauncherTests(Drive):
         self.assertEqual(out, '--drive\n%s\n' % self.root)
         self.assertIn('[1] Make Stems for the drive "STICK" here, without a unit: 1 song without Stems\n  [2] Help the units in the network, as always\n', err)
         self.assertEqual(self.ask('2\n')[0], '')
+        out, err = self.ask('3\nyes\n1\n')  # anything else is not "help the network"
+        self.assertEqual((out, err.count('Type a number from 1 to 2.')), ('--drive\n%s\n' % self.root, 2))
         out, err = self.ask('2\n', high=True)
         self.assertEqual(out, '--drive\n%s\n--better\n' % self.root)
         self.assertIn('[2] Make better Stems (High) for the drive "STICK": 1 without and 1 song with other Stems', err)
@@ -494,9 +496,10 @@ class LauncherTests(Drive):
         self.stems('Stems', '4 %s.stems' % UUID)
         self.playlists((1, 'Friday', 0, 2, (1, 4)), (2, 'Weddings', 0, 3, (2,)), (3, 'Friends', 0, 5, (2, 3)), (5, 'Ready', 0, 0, (4,)))
         drive = '--drive\n%s\n' % self.root
-        for typed in ('1\n1\n', '1\n\n', '1\n2\n\n', '1\nhelp\n'):
+        for typed in ('1\n1\n', '1\n\n', '1\n2\n\n', '1\nhelp\n1\n'):
             out, err = self.ask(typed)
             self.assertEqual(out, drive, typed)
+        self.assertIn('Type a number from 1 to 2.\nChoose [1]: ', err)
         self.assertIn('Which songs?\n  [1] All of them: 3 songs\n  [2] Only some playlists\nChoose [1]: ', err)
         out, err = self.ask('1\n', wait=0.05)
         self.assertEqual(out, drive)
@@ -509,8 +512,19 @@ class LauncherTests(Drive):
         self.assertEqual(out, drive + '--playlists\n1,2\n')
         self.assertIn('Playlists: \n  [1] Friday: 1 song\n  [3] Friends: 2 songs\nType', err)  # their numbers stay
         self.assertIn('No playlist is called that.', err)
+        self.db.execute("UPDATE Playlist SET title = '3' WHERE id = 1")  # a list called like the number of another one
+        self.db.commit()
+        out, err = self.ask('1\n2\n3\n1\n')
+        self.assertEqual(out, drive + '--playlists\n1\n')
+        self.assertIn('A playlist is called "3", and that is a number here, too. Type the number in front of the one you mean.\n\n  [1] 3: 1 song\n  [3] Friends: 2 songs\n', err)
+        self.assertEqual(self.ask('1\n2\n3\n3\n')[0], drive + '--playlists\n3\n')  # said again: the number
         out, err = self.ask('2\n2\n4\n', high=True)  # better ones for songs that have some: the list that is ready has something to do then
         self.assertEqual(out, drive + '--better\n--playlists\n5\n')
+
+    def test_ctrl_c_at_the_question_ends_all_of_it(self):
+        with mock.patch.object(d, 'offer', side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(d.main(['--offer']), 130)
+        self.assertIn('Stopped.', err.getvalue())
 
     def test_no_question_when_there_is_nothing_to_do(self):
         self.assertEqual(self.ask('', drives=[]), ('', ''))

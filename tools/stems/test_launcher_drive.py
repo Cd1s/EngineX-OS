@@ -88,6 +88,14 @@ class LauncherDrive(unittest.TestCase):
             rc, out = self.run_it(keys='')
             self.assertEqual((rc, self.got()), (0, ['--drive', '/Volumes/MY STICK', *words]), out)
 
+    def test_ctrl_c_at_the_question(self):
+        self.program(self.bin / 'enginex-stemsd', 'touch "%s/service"' % self.home)
+        self.env['ENGINEX_STEMSD'] = str(self.bin / 'enginex-stemsd')
+        for code, end in ((130, 130), (1, 0)):  # 1: the question itself did not work, the units are helped as always
+            self.program(self.home / 'first' / 'python3', 'exit %d' % code)
+            rc, out = self.run_it(keys='')
+            self.assertEqual((rc, self.got(), (self.home / 'service').exists()), (end, None, code == 1), out)
+
     def test_as_always_without_a_drive_or_without_anybody(self):
         self.program(self.bin / 'enginex-stemsd', 'printf "%%s\\n" "$@" > "%s/service"' % self.home)
         self.env['ENGINEX_STEMSD'] = str(self.bin / 'enginex-stemsd')

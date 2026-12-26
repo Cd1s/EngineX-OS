@@ -74,7 +74,7 @@ done
 if [ -z "$drive" ] && [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given" = 1 ] && [ "$switch_mode" = 1 ]; }; }; then
   # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always? A line each: --drive, its path,
   # --better, --playlists and their numbers. Nothing without such a drive, or when nobody answers.
-  asked=$(python3 "$here/drive_stems.py" --offer) || asked=
+  asked=$(python3 "$here/drive_stems.py" --offer) || { [ "$?" != 130 ] || exit 130; asked=; } # 130: Ctrl+C, that is the end of all of it
   case $asked in
     --drive*)
       drive=$(printf '%s\n' "$asked" | sed -n 2p)

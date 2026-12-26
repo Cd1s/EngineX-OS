@@ -46,6 +46,7 @@ if (-not $Drive -and ($PSBoundParameters.Count -eq 0 -or ($PSBoundParameters.Cou
     # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always?
     $offer = Join-Path $here 'drive_stems.py'
     $asked = if (Get-Command py.exe -ErrorAction SilentlyContinue) { @(& py.exe -3 $offer --offer) } else { @(& python.exe $offer --offer) }
+    if ($LASTEXITCODE -eq 130) { exit 130 } # Ctrl+C: that is the end of all of it
     if ($asked.Count -ge 2 -and $asked[0] -eq '--drive') {
         $Drive = $asked[1]
         if ($asked -contains '--better') { $Better = [switch]$true }

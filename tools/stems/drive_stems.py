@@ -647,10 +647,10 @@ def make_all(lib, high, better, part, maker, playlists=()):
         os.remove(os.path.join(ours, 'made.part'))
     except OSError as e:
         raise Stop('This computer cannot write to the drive (%s). A Mac cannot write to NTFS; a card may be locked.' % (e.strerror or e))
-    say('%s of %d without Stems%s.' % (count(len(none)), len(songs), ', %d with others that become High ones' % len(other) if other else '') +
-        (' This is part %d of %d.' % part if part[1] > 1 else ''))
     if some:
         say('Only the songs of %s: %s.' % (count(len(some), 'playlist'), '; '.join(x.path for x in some)))
+    say('%s of %d without Stems%s.' % (count(len(none)), counter(songs)(rows) if some else len(songs), ', %d with others that become High ones' % len(other) if other else '') +
+        (' This is part %d of %d.' % part if part[1] > 1 else ''))
     say('Quality: %s. Stop with Ctrl+C whenever you like: what is finished stays, and the next start goes on from there.' % ('High' if high else 'Standard'))
     maker = maker or Maker(high)
     list_name = 'made.tsv' if part[1] == 1 else 'made-%dof%d.tsv' % part
@@ -967,13 +967,12 @@ def which(lib, todo, wait):
     lists = [x for x in lists if x[1]]
     if not lists:
         return []
-    err('\nWhich songs?\n  [1] All of them: %s\n  [2] Only some playlists\nChoose [1]: ' % count(len(todo)), end='')
-    a = answer(wait)
-    if a is None or a.strip() != '2':
-        err('' if a is not None else '\nNo answer: all songs.')
+    a = choose('\nWhich songs?\n  [1] All of them: %s\n  [2] Only some playlists' % count(len(todo)), 2, wait)
+    if a != 2:
+        err('' if a else '\nNo answer: all songs.')
         return []
     same = lambda x: unicodedata.normalize('NFC', x).casefold()
-    shown = range(len(lists))
+    shown, told = range(len(lists)), set()
     while True:
         err('')
         for i in shown:
@@ -983,6 +982,12 @@ def which(lib, todo, wait):
         if a is None or not a.strip():
             return []
         got = numbers(a, len(lists))
+        called = [i for i, (x, _) in enumerate(lists) if same(a.strip()) in (same(x.path), same(x.path.rpartition(' / ')[2])) and i + 1 not in (got or ())]
+        if got and called and a.strip() not in told:  # a list called "3", and the third one of these
+            told.add(a.strip())
+            err('A playlist is called "%s", and that is a number here, too. Type the number in front of the one you mean.' % a.strip())
+            shown = sorted({i - 1 for i in got} | set(called))
+            continue
         if got:
             rows = set().union(*(lists[i - 1][0].rows for i in got))
             err('%s: %s.' % ('; '.join(lists[i - 1][0].path for i in got), count(have(rows))))
@@ -991,6 +996,21 @@ def which(lib, todo, wait):
         if not shown:
             err('No playlist is called that.')
             shown = range(len(lists))
+
+
+def choose(question, most, wait):
+    """One of the numbers 1 to most; Enter alone is 1; None when nobody answers."""
+    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
+    err(question)
+    while True:
+        err('Choose [1]: ', end='')
+        a = answer(wait)
+        if a is None:
+            return None
+        a = a.strip() or '1'
+        if a.isdecimal() and 1 <= int(a) <= most:
+            return int(a)
+        err('Type a number from 1 to %d.' % most)
 
 
 def offer(wait=60.0):
@@ -1009,19 +1029,12 @@ def offer(wait=60.0):
                                                                                              count(other)), ['--drive', d, '--better'], lib, none + others))
     if not ways:
         return
-    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
-    err('\nA drive with an Engine library is plugged into this computer.')
-    for i, way in enumerate(ways, 1):
-        err('  [%d] %s' % (i, way[0]))
-    err('  [%d] Help the units in the network, as always' % (len(ways) + 1))
-    err('Choose [1]: ', end='')
-    a = answer(wait)
+    a = choose('\nA drive with an Engine library is plugged into this computer.\n' + ''.join('  [%d] %s\n' % (i, way[0]) for i, way in enumerate(ways, 1)) +
+               '  [%d] Help the units in the network, as always' % (len(ways) + 1), len(ways) + 1, wait)
     if a is None:
-        err('\nNo answer: helping the units in the network.')
-        return
-    a = a.strip() or '1'
-    if a.isdigit() and 1 <= int(a) <= len(ways):
-        _, words, lib, todo = ways[int(a) - 1]
+        print('\nNo answer: helping the units in the network.', file=sys.stderr, flush=True)
+    elif a <= len(ways):
+        _, words, lib, todo = ways[a - 1]
         some = which(lib, todo, wait)
         print('\n'.join(words + (['--playlists', ','.join(map(str, some))] if some else [])))
 
@@ -1043,7 +1056,11 @@ def main(argv=None):
         if hasattr(f, 'reconfigure'):
             f.reconfigure(errors='replace')  # a title that this console has no letters for
     if a.offer:
-        offer()
+        try:
+            offer()
+        except KeyboardInterrupt:  # the launcher ends with us: nobody who stopped it wants a helper for the network instead
+            print('\nStopped.', file=sys.stderr)
+            return 130
         return 0
     if a.songs or a.songs_check:
         sys.path.insert(0, HERE)
@@ -1082,8 +1099,9 @@ def main(argv=None):
                 raise Stop(no_library(a.drive))
             songs, _ = songs_of(lib)
             none, _, other = wanted(songs, lib, part=part, rows=rows_in(lib, playlists)[1] if playlists else None)
-            say('%s: %s, %d without Stems, %d with Stems that a unit or Engine DJ made, or in Standard quality.' % (drive_name(a.drive), count(len(songs)), len(none), other))
             lists, have, lack = [] if playlists else playlists_of(lib), counter(songs), counter(none)
+            say('%s: %s%s, %d without Stems, %d with Stems that a unit or Engine DJ made, or in Standard quality.' % (
+                drive_name(a.drive), count(have(rows_in(lib, playlists)[1]) if playlists else len(songs)), ' in these playlists' if playlists else '', len(none), other))
             if lists:
                 say('Playlists, with the numbers for --playlists:')
             for x in lists:
