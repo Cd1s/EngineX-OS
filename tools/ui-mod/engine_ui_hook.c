@@ -7910,8 +7910,10 @@ static int stems_output_runs(void) {
  * Pads. Engine's own part switch does the muting: StemsPadController has one function per part, which flips the part and shows it on the pad
  * and the screen. The controller QML first triggers the deck's Stems/AcapellaEcho input (the Acapella function with its effect argument set),
  * which here only says "the next part switch is the FX pad's"; Stems/InstrumentalEcho, the same way, ends what still rings. Engine has both
- * inputs on every model and nothing uses them on the 32-bit ones, which have no Acapella / Instrumental buttons. While the setting is off
- * every call goes on to Engine as it came.
+ * inputs on every model and nothing uses them on the 32-bit ones. While the setting is off every call goes on to Engine as it came.
+ *
+ * Arrows (#582). In the Stems pad mode the two Parameter buttons are Engine's Acapella and Instrumental, which switch several parts at once. Told the
+ * same way before (Shift + arrow), the parts that such a press takes out leave one echo together.
  *
  * Sound. A deck takes its track from StemAccessSource, in its own render thread: with key lock in blocks (vtable slot 2, `read`), ahead of
  * what is heard; without it one output frame at a time, at the place that is heard (slot 4). Both apply the parts' gains and return the sum. The echo
@@ -7935,14 +7937,15 @@ struct sfx_source { /* where a deck's separated parts are */
     struct sfx_deck *deck;
 };
 struct sfx_deck {
-    unsigned want;      /* bit k: part k is about to go out and its echo is wanted; bit k + 4 too: by an EQ knob (pad thread -> render thread) */
+    unsigned want;      /* bit k: part k is about to go out and its echo is wanted; bit k + 4 too: by an EQ knob, bit k + 8 too: with others, by an
+                           arrow, and they ring as one (pad thread -> render thread) */
     unsigned stood;     /* bit k: part k's EQ knob was moved above SFX_KNOB_UP since it last took the part out (hook_sfx_levels) */
     unsigned want_tick; /* sfx_ticks at that press */
     unsigned cuts;      /* counts the requests to end every echo */
     unsigned loads;     /* goes up whenever Engine gives one of the deck's readers a source (hook_sfx_attach) */
     uint64_t armed_ms;  /* pad thread: when the FX pad announced itself; 0 = it did not */
     /* the deck's render thread only */
-    struct sc_sfx_part part[SC_SFX_PARTS];
+    struct sc_sfx_part part[SC_SFX_PARTS], sum; /* sum: the echo of the parts that went out together */
     struct sc_sfx_tape tape;
     float level[SC_SFX_PARTS]; /* the last gain a part was heard at */
     float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of what was heard; `turn`: the step that runs */
@@ -7968,6 +7971,7 @@ struct sfx_deck {
 };
 _Static_assert((unsigned)SC_SFX_PIECE <= (unsigned)LS_MAX_BLOCK, "ls_read_part takes a piece");
 static struct sfx_deck sfx_decks[LS_INDEX_DECKS];
+#define SFX_WANT(k) (0x111u << (k)) // everything about part k in `want`
 
 typedef void (*sfx_pad_fn)(void *self, int with_fx);
 typedef uint32_t (*sfx_state_fn)(void *self); // four booleans, Vocal in the low byte
@@ -8181,6 +8185,7 @@ static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now
         __atomic_fetch_and(&d->want, ~want, __ATOMIC_ACQ_REL);
         want = 0;
     }
+    unsigned together = 0;
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
         struct sc_sfx_part *p = &d->part[k];
         const float gain = SFX_FIELD(sas, build->ls_sas_gain_off[k], float);
@@ -8189,11 +8194,14 @@ static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now
         if ((want >> k & 1u) && is_out && mixing && !p->beat) {
             float level = d->level[k]; // next to nothing, where a knob took the part out: what counts is how loud it was before the turn
             for (unsigned i = 0; by_knob && i < SFX_TURN; i++) if (d->most[i][k] > level) level = d->most[i][k];
-            __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
+            __atomic_fetch_and(&d->want, ~SFX_WANT(k), __ATOMIC_ACQ_REL);
             if (!by_knob || level >= SFX_QUICK) sc_sfx_start(p, sfx_beat_frames(d, sas), level, now);
+            together |= (want >> (k + 8) & 1u) << k;
         }
-        sc_sfx_add(p, &d->tape, k, now, l, r, frames);
     }
+    if (together) sc_sfx_together(&d->sum, d->part, together);
+    for (unsigned k = 0; k < SC_SFX_PARTS; k++) sc_sfx_add(&d->part[k], &d->tape, k, now, l, r, frames);
+    sc_sfx_add_sum(&d->sum, d->part, &d->tape, now, l, r, frames);
     d->cuts_done = cuts;
 }
 
@@ -8354,18 +8362,42 @@ static void stems_ahead(void) {
     }
 }
 
+static int sfx_armed(struct sfx_deck *d) { // the controller QML has just said that this press leaves an echo
+    const uint64_t armed = d ? __atomic_exchange_n(&d->armed_ms, 0, __ATOMIC_ACQ_REL) : 0;
+    return armed && mono_ms_now() - armed < 250;
+}
+/* Asked for before the parts go out, so the echo starts in the very block that silences them. */
+static void sfx_ask(struct sfx_deck *d, unsigned want) {
+    __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+    __atomic_fetch_or(&d->want, want, __ATOMIC_ACQ_REL);
+}
 static void sfx_pad(unsigned k, void *pads, int with_fx) {
     struct sfx_deck *d = sfx_pad_deck(pads);
-    uint64_t armed = d ? __atomic_exchange_n(&d->armed_ms, 0, __ATOMIC_ACQ_REL) : 0;
-    if (armed && mono_ms_now() - armed < 250 && (sfx_state(pads) >> (8 * k) & 0xffu)) {
-        /* Asked for before the part goes out, so the echo starts in the very block that silences it. */
-        __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
-        __atomic_fetch_or(&d->want, 1u << k, __ATOMIC_ACQ_REL);
-    }
+    if (sfx_armed(d) && (sfx_state(pads) >> (8 * k) & 0xffu)) sfx_ask(d, 1u << k);
     sfx_pad_original[k](pads, with_fx);
     const unsigned back = sfx_state(pads) >> (8 * k) & 0xffu;
-    if (d && back) __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL); // it is back, or never went
+    if (d && back) __atomic_fetch_and(&d->want, ~SFX_WANT(k), __ATOMIC_ACQ_REL); // it is back, or never went
     if (!back) stems_want(pads);
+}
+/* Acapella (slot 4: Vocal alone) or Instrumental (5: all but Vocal), or all four back when it is that already. A part that was heard and is out after it
+ * leaves its echo. One that the rule for knobs past 12 o'clock keeps silent (#541) was not heard, though its switch is on. */
+static void sfx_arrow(unsigned slot, void *pads) {
+    struct sfx_deck *d = sfx_pad_deck(pads);
+    const int echo = sfx_armed(d);
+    const void *sas = echo ? __atomic_load_n(&ls_hook_decks[d - sfx_decks].sas, __ATOMIC_ACQUIRE) : NULL;
+    if (sas) {
+        const uint32_t playing = sfx_state(pads);
+        unsigned want = 0;
+        for (unsigned k = 0; k < SC_SFX_PARTS; k++)
+            if ((slot == 4) == (k != 0) && playing >> (8 * k) & 0xffu && SFX_FIELD(sas, build->ls_sas_gain_off[k], float) > SFX_BACK) want |= 0x101u << k;
+        if (want) sfx_ask(d, want);
+    }
+    sfx_pad_original[slot](pads, 0);
+    const uint32_t on = sfx_state(pads);
+    unsigned back = 0;
+    for (unsigned k = 0; k < SC_SFX_PARTS; k++) if (on >> (8 * k) & 0xffu) back |= SFX_WANT(k);
+    if (d && back) __atomic_fetch_and(&d->want, ~back, __ATOMIC_ACQ_REL);
+    if (echo && back != (SFX_WANT(0) | SFX_WANT(1) | SFX_WANT(2) | SFX_WANT(3))) stems_want(pads);
 }
 static void hook_sfx_vocal(void *pads, int with_fx) { sfx_pad(0, pads, with_fx); }
 static void hook_sfx_bass(void *pads, int with_fx) { sfx_pad(1, pads, with_fx); }
@@ -8374,12 +8406,14 @@ static void hook_sfx_melody(void *pads, int with_fx) { sfx_pad(3, pads, with_fx)
 static void hook_sfx_arm(void *pads, int with_fx) {
     struct sfx_deck *d = with_fx ? sfx_pad_deck(pads) : NULL;
     if (d) __atomic_store_n(&d->armed_ms, mono_ms_now(), __ATOMIC_RELEASE);
-    else sfx_pad_original[4](pads, with_fx);
+    else if (with_fx) sfx_pad_original[4](pads, with_fx);
+    else sfx_arrow(4, pads);
 }
 static void hook_sfx_end(void *pads, int with_fx) {
     struct sfx_deck *d = with_fx ? sfx_pad_deck(pads) : NULL;
     if (d) __atomic_fetch_add(&d->cuts, 1, __ATOMIC_ACQ_REL);
-    else sfx_pad_original[5](pads, with_fx);
+    else if (with_fx) sfx_pad_original[5](pads, with_fx);
+    else sfx_arrow(5, pads);
 }
 
 #endif
@@ -8426,7 +8460,7 @@ static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, flo
         if (to[k] == was) continue; // another part's knob
         if (to[k] > SFX_KNOB_UP) {
             __atomic_fetch_or(&d->stood, 1u << k, __ATOMIC_RELAXED);
-            __atomic_fetch_and(&d->want, ~(0x11u << k), __ATOMIC_ACQ_REL);
+            __atomic_fetch_and(&d->want, ~SFX_WANT(k), __ATOMIC_ACQ_REL);
         } else if (!(to[k] > SFX_KNOB_OUT) && __atomic_fetch_and(&d->stood, ~(1u << k), __ATOMIC_RELAXED) >> k & 1u) { // it goes out now: as sfx_pad
             __atomic_store_n(&d->want_tick, __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
             __atomic_fetch_or(&d->want, 0x11u << k, __ATOMIC_ACQ_REL);

@@ -22164,6 +22164,18 @@ def edits(dev: bool):
         '        const was = Math.round(t.value * 16), bit = 1 << (part - 1), next = played && !scStemsFxPlays(deckPath, part) ? was | bit : was & ~bit\n'
         '        if (next !== was) t.value = next / 16\n'
         '    }\n'
+        '    // #582: a Parameter button in the Stems pad mode is Engine\'s Acapella or Instrumental. With Shift the parts it takes out leave one echo (hook_sfx_arm\n'
+        '    // and sfx_arrow), as on the 64-bit models. The lights of all four FX pads are set here: a part can go out and come back before the screen has\n'
+        '    // seen it (scStemsFxBack in main.qml). False: Stems FX Pads are off.\n'
+        '    function scStemsFxArrow(deckPath, all) {\n'
+        '        const arm = scStemsFx ? scPadTranslator(deckPath + "Stems/AcapellaEcho") : null, echo = scGlobalConfig.shift\n'
+        '        if (!arm || !all) return false\n'
+        '        const played = [1, 2, 3, 4].map(part => scStemsFxPlays(deckPath, part))\n'
+        '        if (echo) arm.state = true\n'
+        '        all.state = true\n'
+        '        played.forEach((was, i) => { if (was || scStemsFxPlays(deckPath, i + 1)) scStemsFxWent(deckPath, i + 1, was && echo) })\n'
+        '        return true\n'
+        '    }\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -22684,6 +22696,12 @@ def edits(dev: bool):
          '                            return\n'
          '                        }\n',
          ''),
+        # #582: with Shift, and Stems FX Pads on, what it takes out leaves an echo.
+        ('                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            pStemOverride.translator.state = true\n',
+         '                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            if (!globalConfig.scStemsFxArrow || !globalConfig.scStemsFxArrow(deckConfig.activeDeckPath, pStemOverride.translator))\n'
+         '                                pStemOverride.translator.state = true\n'),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
     # #197: Allow Stems override pads, Stems Level LED/toggle, and parameter latch when external live stems are active.

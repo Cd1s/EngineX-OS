@@ -565,7 +565,7 @@ static void rt_solo_block(void) {
  * reads its Stems in short stretches (a tiny loop). The stand-in for Engine's Stems reader hands over eight channels, as the real one does. */
 static _Alignas(8) unsigned char rt_sfx_sas[4][0x400], rt_sfx_deck[4][0x2000];
 static float rt_sfx_out[2][MAX_FRAMES];
-static unsigned rt_sfx_blocks, rt_sfx_reads, rt_sfx_rang;
+static unsigned rt_sfx_blocks, rt_sfx_reads, rt_sfx_rang, rt_sfx_as_one;
 static int rt_sfx_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) {
     (void)self;
     rt_sfx_reads++;
@@ -614,7 +614,7 @@ static void rt_sfx_press(void) { /* the pad thread's part, outside the callback 
     if (rt_sfx_blocks % 48 == 0)
         for (unsigned d = 0; d < 4; d++) {
             __atomic_store_n(&sfx_decks[d].want_tick, sfx_ticks, __ATOMIC_RELAXED);
-            __atomic_store_n(&sfx_decks[d].want, rt_sfx_blocks % 96 ? 15u : 0xffu, __ATOMIC_RELEASE); /* by the pads, by the EQ knobs */
+            __atomic_store_n(&sfx_decks[d].want, ((const unsigned[]){0xffu, 15u, 0xf0fu})[rt_sfx_blocks / 48 % 3], __ATOMIC_RELEASE); /* by the EQ knobs, by the pads, by an arrow: one echo of all */
         }
     if (rt_sfx_blocks % 48 == 40) for (unsigned d = 0; d < 4; d++) __atomic_fetch_add(&sfx_decks[d].cuts, 1, __ATOMIC_ACQ_REL);
 }
@@ -636,6 +636,7 @@ static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in
         single += 1.0884;
     }
     for (unsigned d = 0; d < 4; d++) for (unsigned k = 0; k < 4; k++) rt_sfx_rang += sfx_decks[d].part[k].beat != 0;
+    for (unsigned d = 0; d < 4; d++) rt_sfx_as_one += sfx_decks[d].sum.beat != 0;
 }
 #endif
 
@@ -1218,7 +1219,7 @@ int main(int argc, char **argv) {
     assert(rt_mic_wet); /* and so did the Mic FX */
     assert(rt_mods_played > blocks && rt_sound.mod[0].starved > 10 && rt_sound.lim.rate == 48000); /* and the Mods */
 #if !defined(__aarch64__)
-    assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks); /* and the Stems FX */
+    assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks && rt_sfx_as_one > rt_sfx_blocks / 4); /* and the Stems FX */
     stem_fx_settings(0);
 #endif
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
