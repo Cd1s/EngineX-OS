@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1155,6 +1156,59 @@ func TestAlbumArtIsStagedNotWrittenIntoEnginesDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(rbxAnalysisDir, "9.cover")); !os.IsNotExist(err) {
 		t.Fatalf("oversized sidecar: %v", err)
+	}
+}
+
+// #584: NetEase sends one cover in four as a PNG it calls image/jpg, and one's own server may hold any picture. The jog wheel's
+// cover was staged from a JPEG only, so these songs never had one there.
+func TestWheelCoverOfAPNG_584(t *testing.T) {
+	oldDir, oldRoot := rbxAnalysisDir, shadowDataRoot
+	rbxAnalysisDir, shadowDataRoot = t.TempDir(), t.TempDir()
+	defer func() { rbxAnalysisDir, shadowDataRoot = oldDir, oldRoot }()
+	db := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(db, "stm.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g := newTidalGateway(New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	staged := func(id int64, address string) []byte {
+		t.Helper()
+		if !g.stageAlbumArt(ctx, id, providers.Track{CoverURL: address}) {
+			t.Fatalf("track %d: nothing staged", id)
+		}
+		b, err := os.ReadFile(filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover"))
+		if err != nil || len(b) < 25 {
+			t.Fatalf("track %d: %d bytes, %v", id, len(b), err)
+		}
+		if sum := sha1.Sum(b[25:]); !bytes.Equal(b[5:25], sum[:]) {
+			t.Fatalf("track %d: the name is not the picture's", id)
+		}
+		return b[25:]
+	}
+	// One's own server: the PNG becomes a JPEG of the same size.
+	g.artCache["https://nas.example/cover"] = testPNG
+	want, _, err := image.DecodeConfig(bytes.NewReader(testPNG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, format, err := image.DecodeConfig(bytes.NewReader(staged(1, "https://nas.example/cover")))
+	if err != nil || format != "jpeg" || got.Width != want.Width || got.Height != want.Height {
+		t.Fatalf("staged %s %dx%d, %v", format, got.Width, got.Height, err)
+	}
+	// NetEase is asked for a JPEG, also for a row that was saved with the old address, which stays the way out.
+	const pic = "https://p1.music.126.net/x==/1.jpg"
+	g.artCache[pic+"?imageView&thumbnail=500y500&type=jpg"] = testJPEG
+	g.artCache[pic+"?param=500y500"] = testPNG
+	if b := staged(2, pic+"?param=500y500"); !bytes.Equal(b, testJPEG) {
+		t.Fatalf("NetEase was not asked for a JPEG: %x", b[:min(len(b), 8)])
+	}
+	cancel()
+	g.artCache["https://nas.example/second"] = testPNG
+	if g.stageAlbumArt(ctx, 3, providers.Track{CoverURL: "https://nas.example/second"}) {
+		t.Fatal("a cancelled request staged a cover")
 	}
 }
 

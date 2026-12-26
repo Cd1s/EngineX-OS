@@ -1940,6 +1940,12 @@ func touchCoverLoading() {
 	}
 }
 
+// wheelCoverURL asks NetEase for a JPEG. One cover in four comes as a PNG under a JPEG's name otherwise, some of them larger
+// than maxArtBytes, and the jog wheel had none (#584). Seen at its cover server on 2026-12-26.
+func wheelCoverURL(address string) string {
+	return strings.Replace(address, "?param=500y500", "?imageView&thumbnail=500y500&type=jpg", 1)
+}
+
 func (g *tidalGateway) coverStaged(id int64) bool {
 	if id <= 0 {
 		return false
@@ -1969,7 +1975,13 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 	if address == "" {
 		address = thumbURL(t)
 	}
-	data := g.artBytes(ctx, address)
+	data := g.artBytes(ctx, wheelCoverURL(address))
+	if data == nil && wheelCoverURL(address) != address {
+		data = g.artBytes(ctx, address)
+	}
+	if !bytes.HasPrefix(data, []byte{0xff, 0xd8}) { // a PNG, whatever its name says (#584)
+		data = decodeLinkCover(ctx, data)
+	}
 	if len(data) < 3 || len(data) > maxStagedArtBytes || data[0] != 0xff || data[1] != 0xd8 { // Engine's Artwork files are JPEG
 		return false
 	}
