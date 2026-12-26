@@ -250,6 +250,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **next: #506, less work for the same sound on the 32-bit models** | `tools/ui-mod/lean_mix.h`, `tools/ui-mod/engine_ui_hook.c` | 1346 | `842f8863e`, `6cb2b3699`, `635bfdbff`, `a11743dfd` | an hour with two records on a PRIME 4 |
 | **next: #506, the record service built for the decks' processor** | `tools/dvs/build.sh` | 1347 | `4f6ac6df5` | - |
 | **r10: discussion 567, the stars of a rekordbox stick** | `pkg/enginedb/library.go`, `pkg/bridge/stars.go`, `pkg/bridge/mount.go`, `pkg/dbhealer/stars.go` | 1348 | `32bf57bcb`, `9ad9fb595`, `9be81b5f3` | the owner of the two SC6000 with their own stick |
+| **r10: #506, a held record's first beat is whole, SLIP goes on underneath (discussion 565)** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/dvs_motion.h`, `tools/ui-mod/dvs_rt.h`, `tools/dvs/dvsd.c`, `tools/ui-mod/build_packs.py` | 1349 | `20ffab16a` | hold the record 5 to 60 s at the first beat, with and without SLIP; the deck's own controls meanwhile |
+| **r10: #506, songs in quick succession are heard at once** | `tools/ui-mod/build_packs.py` (`scDvsSongGone`) | 1350 | `1a0540545` | ten LOADs in a row while the record runs |
+| **r10: #506, Track start keeps its mark when the needle slides, and does not go by one late reading** | `tools/ui-mod/build_packs.py` (`scDvsRecordIs`, `scDvsPlaced`, `scDvsWaits`) | 1351, 1352 | `4e1873d6d` | needle to and fro over the first grooves; ten drops before the beginning |
 
 ## 1b. Deferred to the next update
 
