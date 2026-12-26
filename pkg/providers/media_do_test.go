@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -119,6 +121,85 @@ func TestASongThatIsPlayedLeavesASilentConnection(t *testing.T) {
 		}
 		if err != nil || len(asked) != 3 || asked[1] != "bytes=300000-" || asked[2] != "bytes=600000-" || took > 5*time.Second {
 			t.Fatalf("after %v: %v, asked %v", took, err, asked)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, song) {
+			t.Fatalf("%d of %d bytes, %v", len(got), len(song), err)
+		}
+	}
+}
+
+// timedOut is what a dial says after its time on a network that is there and brings nothing.
+type timedOut struct{}
+
+func (timedOut) Error() string   { return "dial tcp: i/o timeout" }
+func (timedOut) Timeout() bool   { return true }
+func (timedOut) Temporary() bool { return true }
+
+// The Wi-Fi is there and brings nothing for a while, so that every new connection runs into its timeout. A song that a deck plays goes on from the
+// byte it was at, and does not begin anew; nobody waits so long for one that no deck plays.
+func TestASongThatIsPlayedGoesOnAfterTimeouts(t *testing.T) {
+	defer func(d time.Duration) { lineQuiet = d }(lineQuiet)
+	lineQuiet = 100 * time.Millisecond
+	song := bytes.Repeat([]byte("0123456789abcdef"), 40_000)
+	for _, played := range []bool{true, false} {
+		var mu sync.Mutex
+		var asked []string
+		var dead time.Time // until then
+		dials := 0
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			asked = append(asked, r.Header.Get("Range"))
+			first := len(asked) == 1
+			mu.Unlock()
+			w.Header().Set("ETag", `"one"`)
+			from := 0
+			if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from); err == nil {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(song)-1, len(song)))
+				w.Header().Set("Content-Length", fmt.Sprint(len(song)-from))
+				w.WriteHeader(http.StatusPartialContent)
+			} else {
+				w.Header().Set("Content-Length", fmt.Sprint(len(song)))
+			}
+			if !first {
+				_, _ = w.Write(song[from:])
+				return
+			}
+			_, _ = w.Write(song[:300_000])
+			w.(http.Flusher).Flush()
+			mu.Lock()
+			dead = time.Now().Add(1500 * time.Millisecond)
+			mu.Unlock()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			mu.Lock()
+			gone := time.Now().Before(dead)
+			dials++
+			mu.Unlock()
+			if gone {
+				time.Sleep(50 * time.Millisecond)
+				return nil, timedOut{}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}}
+		p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: srv.URL}, &http.Client{Timeout: 400 * time.Millisecond, Transport: tr})
+		start := time.Now()
+		path, err := p.DownloadTrack(WithLinePatienceWhile(t.Context(), func() bool { return played }), "/one.flac", t.TempDir())
+		took := time.Since(start)
+		close(release)
+		srv.Close()
+		if !played {
+			if err == nil || took > time.Second {
+				t.Fatalf("nobody plays it, after %v: %v", took, err)
+			}
+			continue
+		}
+		if err != nil || len(asked) != 2 || asked[1] != "bytes=300000-" || dials < 4 || took < 1500*time.Millisecond || took > 8*time.Second {
+			t.Fatalf("after %v: %v, asked %q, %d dials", took, err, asked, dials)
 		}
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, song) {
 			t.Fatalf("%d of %d bytes, %v", len(got), len(song), err)

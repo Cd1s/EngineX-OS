@@ -131,10 +131,12 @@ func busyPause(ctx context.Context, resp *http.Response, attempt int) bool {
 }
 
 // lineGone reports whether a request failed on the way: no network, no route, a connection
-// refused or cut. A timeout is not: that has cost its time already.
+// refused or cut. A timeout is not: that has cost its time already. Except for a song that
+// a deck plays meanwhile: a Wi-Fi that is there and brings nothing lets every connection run
+// into its timeout, and whoever gives up then begins the song anew from its first byte.
 func lineGone(ctx context.Context, err error) bool {
 	var late interface{ Timeout() bool }
-	return ctx.Err() == nil && !(errors.As(err, &late) && late.Timeout())
+	return ctx.Err() == nil && (!(errors.As(err, &late) && late.Timeout()) || longWaited(ctx))
 }
 
 // lineQuiet is how long a load that is waited for (WithLinePatienceWhile) stays with a connection that brings nothing. A unit that has changed
