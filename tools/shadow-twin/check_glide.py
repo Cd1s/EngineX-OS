@@ -177,6 +177,7 @@ class Glide(Screen):
         self.glide(a, 0.95, 10, f"deck {a} faster, 10 per bar")
         self.switch(glideRate=15)
         self.glide(a, 0.05, 15, f"deck {a} slower, 15 per bar")
+        self.switch(glideRate=0.5)  # what follows needs time to be stopped
         if self.args.pictures:
             self.speed(a, 0.75)
             self.hold_value(a)
