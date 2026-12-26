@@ -91,6 +91,9 @@ func (b *OnDemandBuilder) ListWaves(ctx context.Context, mount, uuid string, ids
 	if isVolumeEjecting(mount) {
 		return nil, ErrOnDemandUnavailable
 	}
+	if Off(mount) { // the DJ switched rekordbox off for this drive: its analysis is not taken either
+		return nil, ErrOnDemandNotFound
+	}
 	root, key, err := openPinnedRoot(b.cfg.MediaRoot, mount, b.cfg.RequireMountpoint)
 	if err != nil {
 		return nil, err

@@ -170,6 +170,17 @@ func TestLinkedDecksListAfterTheStickIsPulled(t *testing.T) {
 	}
 }
 
+// A drive whose DJ switched rekordbox off gives no list picture, as it gives no analysis.
+func TestLinkedDecksListOfADriveSwitchedOff(t *testing.T) {
+	d := listLinkedDecks(t, nil)
+	if err := os.Mkdir(filepath.Join(d.stick, "ENGINEX-RB-OFF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if status, got := d.ask(d.request(d.ids[0])); status != http.StatusNotFound {
+		t.Fatalf("status %d, %s", status, states(got))
+	}
+}
+
 // While the deck with the stick loads a track, no list picture is read from the stick.
 func TestListPicturesWaitForALoad(t *testing.T) {
 	d := listLinkedDecks(t, nil)
