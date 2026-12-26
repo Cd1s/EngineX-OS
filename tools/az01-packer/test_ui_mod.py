@@ -33832,6 +33832,28 @@ class EngineConnectChannelCountTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return int(result.stdout)
 
+    def shown(self, translator):
+        """Is the button of a channel there, with this value behind /RemoteState/<mixer>/.../ChannelAssignment<N>?"""
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            edits = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        text = (LAB / "5.4.0/qrc" / self.LAYER).read_text()
+        for old, new in edits.get(self.LAYER, []):
+            text = bp.patch(text, old, new, self.LAYER)
+        button = text[text.index("id: channelRepeater"):text.index("onMixerChannelAssignmentStateChanged")]
+        visible = re.search(r"\n\s*visible: (.*)\n", button)
+        script = "const pMixerChannelAssignment = {translator: %s}; console.log(!!(%s))" % (translator, visible.group(1) if visible else "true")
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip() == "true"
+
+    def test_a_channel_the_mixer_has_not_told_of_has_no_button(self):  # #583: a press on it could only fail
+        self.assertFalse(self.shown("null"))
+        self.assertTrue(self.shown('{string: ""}'))
+
     def test_a_mixer_that_reports_no_channel_still_shows_four(self):
         self.assertEqual(self.buttons(0), 4)
 
