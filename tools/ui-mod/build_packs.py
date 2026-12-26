@@ -3008,6 +3008,17 @@ SERVICES_MAIN = """
 			if (at) at.value = deck === 2 ? ours[scFaders[0] >= 0.1 ? 1 : 0] : scFaders[n]
 		})
 	}
+	// Sampler Output is a deck as well: "Layer A" means deck 1 and "Layer B" deck 2, silent copies on the other player. Here they are the decks this
+	// player has. Engine keeps the list with the setting, so it is as in stock again before it is written down (isQuitting).
+	readonly property string scSamplerDecks: root.isQuitting || scFourDeckRole === "" ? "12" : scFourDeckRole[0] + scFourDeckRole[scFourDeckRole.length - 1]
+	onScSamplerDecksChanged: scSamplerOutput()
+	function scSamplerOutput() {
+		const output = scIsPlayerBoard ? scTr("/Client/Preferences/SamplerOutput") : null
+		for (let n = 0; output && n < 2; n++) {
+			const deck = String(Number(scSamplerDecks[n]) - 1)
+			if (output.valueString(n) !== deck) output.setValueString(n, deck)
+		}
+	}
 	function scSingleRoleLayer(role) { return role === "1" || role === "2" ? 0 : role === "3" || role === "4" ? 1 : -1 }
 	function scPinSingleRoleLayer() {
 		const index = scSingleRoleLayer(scFourDeckRole)
@@ -9704,6 +9715,7 @@ SERVICES_MAIN = """
 		scMaestroMod = v.maestroMod || ""
 		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
+		scSamplerOutput() // a list left by a power cut in the other layout
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
 		scConsoleLine = scConsoleLineBoard && !!v.consoleLineView
