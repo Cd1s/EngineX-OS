@@ -1037,7 +1037,6 @@ Before=engine.service
 Type=simple
 ExecStart=$bin_dir/engine-ui-guard panel-listen
 Restart=no
-KillMode=control-group
 EOF
     computer_mode_panel=1
 fi
