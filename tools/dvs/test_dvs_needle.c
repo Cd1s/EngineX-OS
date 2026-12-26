@@ -181,6 +181,25 @@ static void record(const char *name, double lead) {
         turn(&k, 1.0, 0, 0.6);
         CHECK(k.st.needle_seq == seq + 1 && k.st.needle_skip_ms == 0.0, "%s: up for %.1f s and down %+.1f s from there: %u needle drops, skipped %.2f s", name, puts[i].air, puts[i].by, k.st.needle_seq - seq, k.st.needle_skip_ms / 1000.0);
     }
+    /* Lifted, and put down again near its old place: never a skip, wherever in the code the needle leaves the record and comes back. The old place can be read once more
+     * in that moment (#506: 3 of 100, and the track went on from where the DJ had moved the deck meanwhile). */
+    static const double airs[] = {0.3, 0.45, 0.6, 1.0, 1.3, 2.6}, bys[] = {1.8, 1.3, -1.8, 3.6, -2.5, 0.9};
+    int wrong = 0;
+    for (unsigned i = 0; i < 72; i++) {
+        if (i % 24 == 0) { up(&k, 0.8); down(&k, 60.0); turn(&k, 1.0, 0, 1.0); }
+        turn(&k, 1.0, 0, 0.5 + 0.0007 * i);
+        seq = k.st.needle_seq;
+        const double to = k.at + bys[i / 6 % 6];
+        const int quiet = i % 2; /* exact silence, or an input's hiss */
+        for (long n = 0; n < (long)(airs[i % 6] * RATE); n++) {
+            sample(&k, 1);
+            if (quiet && k.fill) k.pcm[k.fill * 2 - 1] = k.pcm[k.fill * 2 - 2] = 0;
+        }
+        down(&k, to);
+        turn(&k, 1.0, 0, 0.3);
+        wrong += k.st.needle_seq != seq + 1 || k.st.needle_skip_ms != 0.0;
+    }
+    CHECK(wrong == 0, "%s: lifted and put down near its old place 72 times: %d times taken for a needle that skipped", name, wrong);
     static const struct { double size, hz, apart, seconds; } hums[] = {{180, 100, 0.3, 20}, {120, 100, 1.2, 60}, {250, 100, 0.3, 20}, {250, 50, 1.2, 60}, {180, 50, 0.3, 60}, {60, 50, 0.3, 20}};
     for (unsigned i = 0; i < sizeof hums / sizeof *hums; i++) { /* the other deck plays, this one waits with the needle on its record */
         k.hum = hums[i].size; k.hum_hz = hums[i].hz; k.hum_apart = hums[i].apart;

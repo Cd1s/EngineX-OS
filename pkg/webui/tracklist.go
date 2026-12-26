@@ -26,7 +26,6 @@ import (
 type tracklistRuntime struct {
 	mgr       *tracklist.Manager
 	stageLinQ *stagelinq.Monitor
-	stopSLQ   context.CancelFunc
 	mu        sync.Mutex
 	stopObs   context.CancelFunc
 	obsDone   chan struct{}
@@ -36,6 +35,9 @@ var (
 	tracklistRuntimes sync.Map // map[*Server]*tracklistRuntime
 	tracklistInitMu   sync.Mutex
 )
+
+// opensDiscoveryPort: only a real unit listens for mixers. A variable for the test of it.
+var opensDiscoveryPort = isDeckStateDir
 
 func boolPtr(v bool) *bool { return &v }
 
@@ -56,15 +58,13 @@ func (s *Server) tracklistState() *tracklistRuntime {
 		mgr:       tracklist.NewManager(tracklist.Config{StateDir: s.cfg.StateDir}),
 		stageLinQ: stagelinq.NewMonitor(),
 	}
-	if isDeckStateDir(s.cfg.StateDir) && !s.hasInternalMixer() {
-		ctx, cancel := context.WithCancel(context.Background())
-		rt.stopSLQ = cancel
-		go func() { _ = rt.stageLinQ.ListenAndServe(ctx, "") }()
-	}
 	tracklistRuntimes.Store(s, rt)
 	return rt
 }
 
+// startStandaloneObserver follows a set on a player without a mixer. Only while one runs does it also connect to an
+// X1800 / X1850: Engine has its own connection to the mixer for Engine Connect, and opening the Web Console used to
+// add ours beside it for good (#583).
 func (s *Server) startStandaloneObserver(rt *tracklistRuntime) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -75,7 +75,12 @@ func (s *Server) startStandaloneObserver(rt *tracklistRuntime) {
 	done := make(chan struct{})
 	rt.stopObs = cancel
 	rt.obsDone = done
-	go s.tracklistObserverLoop(ctx, done)
+	var both sync.WaitGroup // stopStandaloneObserver waits for the two of them
+	both.Go(func() { s.tracklistObserverLoop(ctx) })
+	if opensDiscoveryPort(s.cfg.StateDir) {
+		both.Go(func() { _ = rt.stageLinQ.ListenAndServe(ctx, "") })
+	}
+	go func() { both.Wait(); close(done) }()
 }
 
 func (s *Server) stopStandaloneObserver(rt *tracklistRuntime) {
@@ -97,9 +102,6 @@ func (s *Server) closeTracklist() {
 	if v, ok := tracklistRuntimes.LoadAndDelete(s); ok {
 		rt := v.(*tracklistRuntime)
 		s.stopStandaloneObserver(rt)
-		if rt.stopSLQ != nil {
-			rt.stopSLQ()
-		}
 	}
 }
 
@@ -113,8 +115,7 @@ func (s *Server) StageLinQMonitor() *stagelinq.Monitor {
 	return s.tracklistState().stageLinQ
 }
 
-func (s *Server) tracklistObserverLoop(ctx context.Context, done chan struct{}) {
-	defer close(done)
+func (s *Server) tracklistObserverLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {

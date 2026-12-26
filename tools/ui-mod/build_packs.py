@@ -2006,7 +2006,7 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
-				anew: true, placeAt: 0, unplacedAt: 0, placeless: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
+				anew: true, placeAt: 0, soundsAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2115,13 +2115,20 @@ SERVICES_MAIN = """
 	// A deck that waits for its record goes by the record's place, and that is no news for the service: then the page asks for all of it, four times a second,
 	// and often in the last second, or while nobody knows yet where its record is. left: ms until the next of them starts; -1: none waits.
 	property real scDvsAskedAt: 0
+	property real scDvsSentAt: 0 // when the question that is on its way was sent
 	function scDvsWaitLeft() {
 		let left = -1
-		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && st.unplacedAt) return 0; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
+		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && (st.unplacedAt || st.asks)) return 0; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
 		return left
 	}
 	function scDvsPollStatus(left) {
-		if (scDvsReq || typeof XMLHttpRequest !== "function") return
+		if (typeof XMLHttpRequest !== "function") return
+		// Nobody answers, although no question is held for longer than two seconds: that is a service that is gone (scDvsLostAt). It is asked anew.
+		if (scDvsReq && Date.now() - scDvsSentAt > 5000) { const x = scDvsReq; scDvsReq = null; scDvsLast = ""; if (!root.scDvsLostAt) root.scDvsLostAt = Date.now(); x.abort() }
+		// The service holds a question that has the last answer in it for up to two seconds, and the place of the needle is no news for it. A deck that needs the place
+		// takes such a question back and asks for everything: a song that was loaded while the record ran stood silent for as long as the old question was held.
+		if (scDvsReq && left >= 0 && scDvsLast !== "") { const x = scDvsReq; scDvsReq = null; scDvsLast = ""; scDvsAskedAt = 0; x.abort() }
+		if (scDvsReq) return
 		if (left >= 0) {
 			if (Date.now() - scDvsAskedAt < (left > 1000 ? 250 : 40)) return
 			scDvsLast = ""
@@ -2130,7 +2137,7 @@ SERVICES_MAIN = """
 		const x = new XMLHttpRequest()
 		scDvsReq = x
 		x.onreadystatechange = function() {
-			if (x.readyState !== XMLHttpRequest.DONE) return
+			if (x.readyState !== XMLHttpRequest.DONE || root.scDvsReq !== x) return // or it was taken back
 			root.scDvsReq = null
 			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
 			const text = x.responseText // a copy each time it is read
@@ -2152,6 +2159,7 @@ SERVICES_MAIN = """
 			}
 		}
 		x.open("GET", root.scDvsStatusUrl + (root.scDvsLast ? "?last=" + root.scDvsLast : ""), true)
+		scDvsSentAt = Date.now()
 		x.send()
 	}
 	// The record holds the deck (jog touch held, ticks from the timecode) only while its timecode is heard. A DVS
@@ -2294,8 +2302,12 @@ SERVICES_MAIN = """
 	// moment of the first beat may be lost then. One reading alone is no knowledge: when a needle comes down its old place can be read once more. Two that belong
 	// together are, or a needle drop that the decoder is sure of.
 	readonly property int scDvsPlaceMs: 3000
+	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and its place was read well
+	// after the needle came down (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
+	function scDvsPlaced(st, ds) { return !!ds.rests || st.placeAt >= st.soundsAt && (!st.hadPlace || st.placeAt - st.soundsAt > 300) }
 	function scDvsPlaceless(st, ds, now, posMs, plays, fresh) {
 		if (st.placeless || st.wait || plays || !(posMs < 1000) || Math.abs(posMs - st.leftAt) < 20 || ds.locked && fresh) return false
+		if (!fresh && scDvsPlaced(st, ds)) return false
 		if (!ds.locked) st.placeOf = null
 		else if (!st.placeOf) {
 			st.placeOf = ds
@@ -2312,7 +2324,8 @@ SERVICES_MAIN = """
 	}
 	// DVS is off for this deck, or its service is gone: when it comes back its record is the first one of an evening, and it may be another one.
 	function scDvsForget(st) {
-		st.wait = st.unplacedAt = 0
+		st.wait = st.unplacedAt = st.placeAt = st.soundsAt = 0
+		st.asks = false
 		st.leftAt = NaN
 		st.placeless = false
 		st.placeOf = st.recOf = null
@@ -2335,17 +2348,24 @@ SERVICES_MAIN = """
 			scDvsOffFor(d)
 			return
 		}
-		const st = scDvsDeckProps(d)
+		const st = scDvsDeckProps(d), ds = scDvsSnap[d]
+		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
+		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
+		if (gone) scDvsForget(st)
+		// The record goes on while there is no song on the deck, and so does what is known of it: the next song starts at once.
+		if (!heard) st.soundsAt = 0
+		else if (!st.soundsAt) {
+			st.soundsAt = now
+			st.hadPlace = st.recMs >= 0
+		}
+		if (ds && ds.active && (heard || st.engaged)) scDvsRecordIs(st, ds, now)
+		st.asks = heard && ds.leadMs > 0 && !scDvsPlaced(st, ds) && now - st.soundsAt < root.scDvsPlaceMs // the service does not count it as news
 		if (!st.loaded || !st.loaded.state || !st.mv) {
 			scDvsReleaseDeck(d)
 			st.unplacedAt = 0
 			st.leftAt = NaN
 			return
 		}
-		const ds = scDvsSnap[d]
-		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
-		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
-		if (gone) scDvsForget(st)
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) {
 			st.placeOf = null
@@ -2360,7 +2380,6 @@ SERVICES_MAIN = """
 		const srVal = st.sr ? st.sr.value : 0
 		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
 		const held = st.engaged
-		scDvsRecordIs(st, ds, now)
 		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
 		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
 		if (!st.engaged && srVal > 0 && lead > 0) {
@@ -2508,9 +2527,9 @@ SERVICES_MAIN = """
 		interval: 16; repeat: true
 		running: root.scDvsAnyActive
 		onTriggered: {
-			root.scDvsPollStatus(root.scDvsWaitLeft())
 			const now = Date.now()
 			for (let d = 1; d <= 4; d++) { root.scDvsDriveDeck(d, now); root.scDvsShowSpeed(d) }
+			root.scDvsPollStatus(root.scDvsWaitLeft()) // after the decks: what one of them needs to know now is asked for now
 		}
 	}
 	// #55: retain the saved preference, but fail closed until a bounded native
@@ -2961,6 +2980,45 @@ SERVICES_MAIN = """
 	}
 	property int scShadowActiveDeck: 0 // this unit's deck on its active layer, as last posted
 	function scLayerPath(role) { return role === "24" || role === "2" || role === "4" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
+	// #583: Engine plays a preview on its first free deck, counted from deck 1: on Layer A also when the list belongs to Layer B, and in the 4-deck
+	// layout on the silent copy of a deck the other player has. Where it goes stands in a property, and what is written there right before the start
+	// is kept: the deck of the layer in use, else this player's other one (in the stock layout that is Engine's own choice, Layer B may be off).
+	// Engine itself refuses that deck when it plays or is open on the mixer, and ends the preview when it becomes so.
+	function scStartPreview(controller) {
+		const four = scFourDeckRole !== "", where = scTr("/Client/Librarian/Preview/Safety/Deck")
+		const layer = scTr(four ? scLayerPath(scFourDeckRole) : "/GUI/Decks/Deck/Layer")
+		if (!scIsPlayerBoard || controller.isPlaying || !where || !layer) return controller.togglePreview()
+		const own = (scFourDeckRole || "12").split("").map(Number), first = own.length > 1 && layer.index === 1 ? 1 : 0, mixer = scTr("/Client/EngineConnect/MixerUuid")
+		const free = n => !scTr("/Engine/Deck" + own[n] + "/PlayState").state && !(mixer && mixer.string !== "" && scFaders[n] >= 0.1) // Engine's own limit
+		if (four || free(first)) where.unnormalized = own[own.length > 1 && !free(first) && free(1 - first) ? 1 - first : first]
+		controller.togglePreview()
+	}
+	// A mixer names our outputs by the layer: Deck1 and Deck2 have the faders of this player's first and second deck, whatever their numbers are.
+	// Engine looks for them at the deck itself, so each is handed on. Deck2 is both on role 24: there it gets values no mixer sends (steps of 1/127).
+	property var scFaders: [0, 0]
+	readonly property real scFaderA: scIsPlayerBoard && scTr("/Engine/Deck1/ExternalMixerVolume") ? scTr("/Engine/Deck1/ExternalMixerVolume").value : 0
+	readonly property real scFaderB: scIsPlayerBoard && scTr("/Engine/Deck2/ExternalMixerVolume") ? scTr("/Engine/Deck2/ExternalMixerVolume").value : 0
+	onScFaderAChanged: Qt.callLater(scHandFaders)
+	onScFaderBChanged: Qt.callLater(scHandFaders)
+	function scHandFaders() {
+		const own = (scFourDeckRole || "12").split("").map(Number), ours = [0.00123, 0.99877]
+		scFaders = [scFaderA, own[0] === 2 && ours.some(v => Math.abs(scFaderB - v) < 0.0001) ? scFaders[1] : scFaderB]
+		own.forEach((deck, n) => {
+			const at = deck === n + 1 ? null : scTr("/Engine/Deck" + deck + "/ExternalMixerVolume")
+			if (at) at.value = deck === 2 ? ours[scFaders[0] >= 0.1 ? 1 : 0] : scFaders[n]
+		})
+	}
+	// Sampler Output is a deck as well: "Layer A" means deck 1 and "Layer B" deck 2, silent copies on the other player. Here they are the decks this
+	// player has. Engine keeps the list with the setting, so it is as in stock again before it is written down (isQuitting).
+	readonly property string scSamplerDecks: root.isQuitting || scFourDeckRole === "" ? "12" : scFourDeckRole[0] + scFourDeckRole[scFourDeckRole.length - 1]
+	onScSamplerDecksChanged: scSamplerOutput()
+	function scSamplerOutput() {
+		const output = scIsPlayerBoard ? scTr("/Client/Preferences/SamplerOutput") : null
+		for (let n = 0; output && n < 2; n++) {
+			const deck = String(Number(scSamplerDecks[n]) - 1)
+			if (output.valueString(n) !== deck) output.setValueString(n, deck)
+		}
+	}
 	function scSingleRoleLayer(role) { return role === "1" || role === "2" ? 0 : role === "3" || role === "4" ? 1 : -1 }
 	function scPinSingleRoleLayer() {
 		const index = scSingleRoleLayer(scFourDeckRole)
@@ -9027,6 +9085,7 @@ SERVICES_MAIN = """
 			else if (key === "autoMixSync") scAutoMixSync = on
 			else if (key === "autoMixBars") scAutoMixBars = [2, 4, 8].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 4
 			else if (key === "autoMixReturn") scAutoMixReturn = on
+			else if (key === "autoMixReturnBars") scAutoMixReturnBars = [4, 8, 16].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 16
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9637,6 +9696,7 @@ SERVICES_MAIN = """
 		scAutoMixSync = v.autoMixSync !== false
 		scAutoMixBars = [2, 4, 8].indexOf(Number(v.autoMixBars)) >= 0 ? Number(v.autoMixBars) : 4
 		scAutoMixReturn = v.autoMixReturn !== false
+		scAutoMixReturnBars = [4, 8, 16].indexOf(Number(v.autoMixReturnBars)) >= 0 ? Number(v.autoMixReturnBars) : 16
 		if (v.autoMix && !scAutoMix && scAutoMixKnown && scAmContinue) scAmContinue.state = true // chosen in the Web Console: it stands on Continue
 		scAutoMix = !!v.autoMix
 		scAutoMixKnown = true
@@ -9662,6 +9722,7 @@ SERVICES_MAIN = """
 		scMaestroMod = v.maestroMod || ""
 		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
+		if (typeof scSamplerOutput === "function") scSamplerOutput() // a list left by a power cut in the other layout
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
 		scConsoleLine = scConsoleLineBoard && !!v.consoleLineView
@@ -9932,7 +9993,7 @@ SERVICES_MAIN = """
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
-		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true
+		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true; root.scAutoMixReturnBars = 16
 		root.scRollHideTriplets = false
 		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
@@ -10012,6 +10073,7 @@ SERVICES_MAIN = """
 			else if (key === "auto_mix_sync") root.scAutoMixSync = val !== "0"
 			else if (key === "auto_mix_bars") root.scAutoMixBars = ["2", "4", "8"].indexOf(val) >= 0 ? parseInt(val) : 4
 			else if (key === "auto_mix_return") root.scAutoMixReturn = val !== "0"
+			else if (key === "auto_mix_return_bars") root.scAutoMixReturnBars = ["4", "8", "16"].indexOf(val) >= 0 ? parseInt(val) : 16
 			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
@@ -13720,8 +13782,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Glide Rate (BPM per bar)"
 			visible: root.scGlideToOriginal
 			readonly property bool scStopAtEnds: true
-			readonly property var ids: [0.5, 1, 2, 5]
-			values: ["0.5", "1", "2", "5"]
+			readonly property var ids: [0.5, 1, 2, 5, 10, 15]
+			values: ["0.5", "1", "2", "5", "10", "15"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scGlideRate))]
 			onSelected: function(index) { root.scCall("glideRate=" + ids[index]) }
 		},
@@ -15069,7 +15131,7 @@ SMART_SYNC_MAIN = """
 	// unit does not own, not with no track; and not under a control record. One 50 ms Timer, running only while a glide is active.
 	property bool scGlideToOriginal: false
 	property real scGlideRate: 1
-	readonly property var scGlideRates: [0.5, 1, 2, 5]
+	readonly property var scGlideRates: [0.5, 1, 2, 5, 10, 15]
 	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
 	property var scGlideOn: ({}) // deck -> {soft, wrote, file, t0, last, off}; reassigned on start/stop so bindings follow
 	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
@@ -15619,7 +15681,16 @@ AUTO_MIX_ENTRIES = """
 			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("autoMixBars=" + ids[index]) }
 		},
-""" + switch_entry("Back to Own BPM", "scAutoMixReturn", "autoMixReturn", "\t\t\tvisible: root.scContinueMode === 2 && root.scAutoMixSync\n")
+		EntryBase.ListEntry {
+			text: "Back to Own BPM"
+			visible: root.scContinueMode === 2 && root.scAutoMixSync
+			readonly property var ids: [0, 4, 8, 16]
+			values: ["Off", "4 Bars", "8 Bars", "16 Bars"]
+			currentValue: values[root.scAutoMixReturn ? Math.max(1, ids.indexOf(root.scAutoMixReturnBars)) : 0]
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scCall(index ? "autoMixReturn=1&autoMixReturnBars=" + ids[index] : "autoMixReturn=0") }
+		},
+"""
 
 SYNC_TILE = """
 		Rectangle {
@@ -19738,23 +19809,24 @@ def edits(dev: bool):
                 "        if (p.indexOf(\"file:///\") !== 0) return p.charAt(0) === \"/\" ? p : \"\"\n"
                 "        try { return decodeURIComponent(p.slice(7)) } catch (e) { return p.slice(7) }\n"
                 "    }\n"
+                "    function scStart() { root.scStartPreview ? root.scStartPreview(previewController) : previewController.togglePreview() }\n"
                 "    function scToggle() {\n"
                 "        if (scRead) { // on its way: a second tap is an impatient one, not a stop\n"
                 "            if (Date.now() - scAsked < 15000) return\n"
                 "            scForget() // no answer: Engine reads the track itself, as in stock\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        const file = scFile(), now = Date.now()\n"
                 "        if (now < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
                 "        if (previewController.currentPath) {\n"
                 "            // a track of a streaming service or another player: Engine names it at once and fetches it\n"
-                "            if (previewController.isPlaying || now - scAsked > 15000) previewController.togglePreview()\n"
+                "            if (previewController.isPlaying || now - scAsked > 15000) scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        scAsked = now\n"
                 "        if (!file) {\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        const x = new XMLHttpRequest()\n"
@@ -19764,7 +19836,7 @@ def edits(dev: bool):
                 "            scRead = null\n"
                 "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
                 "            if (String(x.responseText).indexOf('\"ejecting\":true') >= 0) return // the DJ ejects the stick: Engine must not open the file now\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "        }\n"
                 "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
                 "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
@@ -22170,6 +22242,18 @@ def edits(dev: bool):
         '        const was = Math.round(t.value * 16), bit = 1 << (part - 1), next = played && !scStemsFxPlays(deckPath, part) ? was | bit : was & ~bit\n'
         '        if (next !== was) t.value = next / 16\n'
         '    }\n'
+        '    // #582: a Parameter button in the Stems pad mode is Engine\'s Acapella or Instrumental. With Shift the parts it takes out leave one echo (hook_sfx_arm\n'
+        '    // and sfx_arrow), as on the 64-bit models. The lights of all four FX pads are set here: a part can go out and come back before the screen has\n'
+        '    // seen it (scStemsFxBack in main.qml). False: Stems FX Pads are off.\n'
+        '    function scStemsFxArrow(deckPath, all) {\n'
+        '        const arm = scStemsFx ? scPadTranslator(deckPath + "Stems/AcapellaEcho") : null, echo = scGlobalConfig.shift\n'
+        '        if (!arm || !all) return false\n'
+        '        const played = [1, 2, 3, 4].map(part => scStemsFxPlays(deckPath, part))\n'
+        '        if (echo) arm.state = true\n'
+        '        all.state = true\n'
+        '        played.forEach((was, i) => { if (was || scStemsFxPlays(deckPath, i + 1)) scStemsFxWent(deckPath, i + 1, was && echo) })\n'
+        '        return true\n'
+        '    }\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -22690,6 +22774,12 @@ def edits(dev: bool):
          '                            return\n'
          '                        }\n',
          ''),
+        # #582: with Shift, and Stems FX Pads on, what it takes out leaves an echo.
+        ('                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            pStemOverride.translator.state = true\n',
+         '                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            if (!globalConfig.scStemsFxArrow || !globalConfig.scStemsFxArrow(deckConfig.activeDeckPath, pStemOverride.translator))\n'
+         '                                pStemOverride.translator.state = true\n'),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
     # #197: Allow Stems override pads, Stems Level LED/toggle, and parameter latch when external live stems are active.
@@ -25619,12 +25709,70 @@ def edits(dev: bool):
             '                            "/Engine/Deck%1/Color".arg(scColorDeck)\n'
             '                        )\n',
         ),
+        # Stock asks a mixer once how many channels it has, and only that answer makes it ask for the assignments. Asked while one of
+        # the two is still starting it never comes, and the page stays empty until Engine restarts (#583, the same as id-1130 round 3
+        # between two units). Ask again until it is there: Unregister, then Register, each cleared first (a repeated value is no change).
+        (
+            '    pShow: Planck.getProperty("/GUI/Scripted/ShowEngineConnect")\n',
+            '    pShow: Planck.getProperty("/GUI/Scripted/ShowEngineConnect")\n'
+            '    readonly property QObjProperty pScMixer: Planck.getProperty("/Client/EngineConnect/MixerUuid")\n'
+            '    readonly property string scMixer: pScMixer && pScMixer.translator ? pScMixer.translator.string : ""\n'
+            '    readonly property bool scUnanswered: scMixer !== "" && Planck.engineConnect.numberOfMixerChannels === 0\n'
+            '    property int scAsked: 0\n'
+            '    onScMixerChanged: scAsked = 0\n'
+            '    function scAskMixer() {\n'
+            '        for (const name of ["Unregister", "Register"]) {\n'
+            '            const p = Planck.getProperty("/RemoteState/%1/%2".arg(scMixer).arg(name))\n'
+            '            if (!p || !p.translator) return\n'
+            '            p.translator.string = ""\n'
+            '            p.translator.string = "/Mixer/NumberOfChannels"\n'
+            '        }\n'
+            '    }\n'
+            '    property Timer scAsk: Timer {\n'
+            '        interval: Math.min(30000, 1000 << Math.min(scAsked, 5))\n'
+            '        running: scUnanswered\n'
+            '        repeat: true\n'
+            '        onTriggered: { scAsked = scAsked + 1; scAskMixer() }\n'
+            '        onRunningChanged: if (!running) scAsked = 0\n'
+            '    }\n'
+            # One short line at every change for the log each unit can save (#583): how far this player has come with the mixer. No ids and no
+            # addresses: a channel is mine, another player's, nobody's (-) or not told (?).
+            '    readonly property QObjProperty pScMe: Planck.getProperty("/Network/NetworkId")\n'
+            '    readonly property string scMe: pScMe && pScMe.translator ? pScMe.translator.string : ""\n'
+            '    readonly property QObjProperty pScNumber: Planck.getProperty("/Client/Preferences/Player")\n'
+            '    readonly property QObjProperty pScChannel1: scChannel(1)\n'
+            '    readonly property QObjProperty pScChannel2: scChannel(2)\n'
+            '    readonly property QObjProperty pScChannel3: scChannel(3)\n'
+            '    readonly property QObjProperty pScChannel4: scChannel(4)\n'
+            '    function scChannel(n) { return scMixer !== "" ? Planck.getProperty("/RemoteState/%1/RemoteProperties/Mixer/ChannelAssignment%2".arg(scMixer).arg(n)) : null }\n'
+            '    function scOwner(p) {\n'
+            '        if (!p || !p.translator) return "?"\n'
+            '        let told = String(p.translator.string)\n'
+            '        if (told === "") return "?"\n'
+            '        try { told = String(JSON.parse(told).string) } catch (e) {} // another unit\'s value comes as {"string": ..., "type": 8}\n'
+            '        const who = told.split(",")\n'
+            '        return !who[0] ? "-" : (who[0] === scMe ? "mine:" : "other:") + (who[1] === "2" ? "B" : "A")\n'
+            '    }\n'
+            '    readonly property string scLine: "mixer=" + (scMixer !== "" ? "known" : "none") + " channels=" + Planck.engineConnect.numberOfMixerChannels\n'
+            '        + " assigned=" + [pScChannel1, pScChannel2, pScChannel3, pScChannel4].map(scOwner).join("/")\n'
+            '        + " asked=" + (scAsked < 6 ? scAsked : "6+") + " page=" + (startConnectTo.length > 0 ? "open" : "closed")\n'
+            '        + " player=" + (pScNumber && pScNumber.translator ? pScNumber.translator.string : "?")\n'
+            '        + " role=" + (typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : "stock")\n'
+            '        + (typeof root !== "undefined" && root && root.scRoleConflict ? " conflict=yes" : "")\n'
+            '    property Timer scTell: Timer { interval: 1000; onTriggered: console.warn("EngineX connect " + scLine) }\n'
+            '    onScLineChanged: scTell.restart()\n',
+        ),
     ]
     # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no
-    # channel button to assign the layer with. Engine Connect mixers have four.
+    # channel button to assign the layer with. Engine Connect mixers have four. A button is there only
+    # for a channel the mixer has told us of: without one a press had nothing to write to (#583).
     scaled[v + "EngineConnect/Layer.qml"] = [(
         "                model: Planck.engineConnect.numberOfMixerChannels\n",
         "                model: Planck.engineConnect.numberOfMixerChannels || 4\n",
+    ), (
+        "                    selected: thisLayer.currentAssignedChannel == index\n",
+        "                    selected: thisLayer.currentAssignedChannel == index\n"
+        "                    visible: !!pMixerChannelAssignment.translator\n",
     )]
     scaled[v + "TouchFx/TouchFxViewLowerBar.qml"] = [(
         "            visible: Config.device.isPlayer && PlanckGUI.views.touchFxView.hasMute\n",

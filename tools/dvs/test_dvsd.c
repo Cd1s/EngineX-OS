@@ -35,9 +35,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <elf.h>
 #include <sys/inotify.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -234,6 +237,7 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.ch3 = DVS_CH3_ZONE;
         hdr.missing = 4; /* DVS_MISSING_ONE */
         hdr.heard = 1u;
+        hdr.rests = 9u; /* decks 1 and 4; Deck 4 has DVS off */
         hdr.dropped = 7u;
         hdr.dup_frames = 256u;
         if (write_all(fd, &hdr, sizeof hdr) != 0) return -1;
@@ -287,6 +291,24 @@ static void on_core_3(void) {
     CPU_ZERO(&cores);
     CPU_SET(3, &cores);
     (void)sched_setaffinity(0, sizeof cores, &cores);
+}
+
+/* flush_zero.h, in the running service: does it count numbers too small to be normal as zero? Asked from outside, by its registers. -1: this system does not let us look. */
+static int flushes_zero(pid_t pid) {
+    int on = -1, st;
+    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) || waitpid(pid, &st, 0) != pid) return -1;
+    _Alignas(16) unsigned char regs[1024];
+    struct iovec v = {regs, sizeof regs};
+    uint32_t w;
+#if defined(__aarch64__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRFPREG, &v) && v.iov_len >= 520) { memcpy(&w, regs + 516, 4); on = w >> 24 & 1; } /* 32 vectors, fpsr, fpcr */
+#elif defined(__arm__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_ARM_VFP, &v) && v.iov_len >= 260) { memcpy(&w, regs + 256, 4); on = w >> 24 & 1; }
+#elif defined(__x86_64__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRFPREG, &v) && v.iov_len >= 28) { memcpy(&w, regs + 24, 4); on = (w & 0x8040) == 0x8040; }
+#endif
+    ptrace(PTRACE_DETACH, pid, NULL, NULL);
+    return on;
 }
 
 int main(int argc, char **argv) {
@@ -371,6 +393,13 @@ int main(int argc, char **argv) {
         }
     }
 
+    const int flushes = flushes_zero(pid);
+    if (flushes < 0) fprintf(stderr, "note: not looked whether enginex-dvsd counts numbers too small to be normal as zero (no ptrace here)\n");
+    if (flushes == 0) {
+        fprintf(stderr, "FAIL: enginex-dvsd calculates with numbers too small to be normal: a record that stands costs more than one that turns\n");
+        return test_finish(1);
+    }
+
     unsigned sr = 44100;
     size_t nframes = sr * 2; /* 2 seconds */
     int16_t *pcm = malloc(nframes * 2 * sizeof(int16_t));
@@ -441,7 +470,7 @@ int main(int argc, char **argv) {
         !strstr(json, "\"captureChannels\":[10,11,12,13,14,15,1344,17]") ||
         !strstr(json, "\"ringDropped\":7,\"mmapDupFrames\":256") ||
         !strstr(json, ",\"ch3\":\"zone\"") || !strstr(json, ",\"missing\":\"oneonly\"") ||
-        !strstr(json, "\"deck\":1,") ||
+        !strstr(json, "\"deck\":1,") || !strstr(json, "\"rests\":true,\"profile\":\"serato_cd\"") || count_in_file(status, "\"rests\":") != 1 ||
         !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
         !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||
         !strstr(json, "\"pair\":3,\"pairPeak\":333,\"drive\":false,\"heard\":false,\"carrierHz\":0") ||

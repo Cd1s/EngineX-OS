@@ -69,6 +69,9 @@
     X(INPUT_WAIT, "input-wait") \
     X(SYNC_PHASE, "sync-phase") \
     X(MOD_SOUND, "mod-sound") \
+    X(FLUSH_ZERO, "flush-zero") \
+    X(ON_AIR, "on-air") \
+    X(LEAN_MIX, "lean-mix") \
     X(PLAY_ALONG, "play-along")
 
 enum {

@@ -42,6 +42,7 @@ PLACES = [
     (427, "cloned drive loses its overviews", "reset_uuid_fn", 0, 120),
     (1103, "new song counts as new again: tempo job", "tt_bpm_fn", 0, 150),
     (1103, "new song counts as new again: saving", "tt_task_fn", 0, 60),
+    (1331, "cover gone at the second load: the job that makes it", "tt_cover_fn", 0, 200),
     (845, "unit restarts when a linked unit drops", ("LINK_TCP", 0), 0, 24),
     (1132, "start waits five seconds for the inputs", ("INPUT_WAIT", 0), 64, 40),
     (614, "mains brightness on battery: state at the start", "power_status_ctor_fn", 0, 60),
@@ -51,7 +52,7 @@ PLACES = [
 
 class Engine:
     def __init__(self, path):
-        f = Path(path).read_bytes()
+        f = self.file = Path(path).read_bytes()
         self.wide = f[4] == 2
         form, size, at, count = ("<IIQQQQIIQQ", 64, struct.unpack_from("<Q", f, 0x28)[0], 0x3C) if self.wide else ("<10I", 40, struct.unpack_from("<I", f, 0x20)[0], 0x30)
         n, names = struct.unpack_from("<HH", f, count)
@@ -145,6 +146,15 @@ def places(engine):
     return name, where
 
 
+def flush_zero(engine):
+    """No place, but a missing one: Engine tests at its start whether numbers too small to be normal count as zero, and nothing in the program makes them."""
+    if b"Flush to zero not applied" not in engine.file:
+        return "Engine no longer has its warning: read what its start does now"
+    w = engine.words
+    sets = int(((w & 0xFFFFFFE0) == 0xD51B4400).sum()) if engine.wide else int(((w & 0x0FFF0FFF) == 0x0EE10A10).sum())  # msr fpcr; vmsr fpscr
+    return "%d instructions that set it: read them" % sets if sets else "warned of, and nothing in the program sets it: the bug is still there"
+
+
 def main():
     more = "-v" in sys.argv
     if len(sys.argv) != 3 + more:
@@ -174,6 +184,7 @@ def main():
         print("  row %-4d %-58s %3d of %3d at %#x (elsewhere %d)  %s" % (row, what, same, n, at + before, other, say), flush=True)
         if more and same < n:
             print("           " + " ".join("+%#x:%08x>%08x" % (4 * k, old[k], now[k]) for k in np.flatnonzero(differ)))
+    print("  row #506 %-57s %s" % ("silence costs more than music: flush to zero", flush_zero(new)))
 
 
 if __name__ == "__main__":

@@ -225,6 +225,31 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #576, #548, Stems of an iTunes `.m4a` made on a computer lie on the song** | `tools/stems/drive_stems.py` | 1317 | `3296a4784` | a song bought in iTunes: one part alone and back, no jump |
 | **r8: discussion 554, the console asked for the code after every QR code, and for ever after HTTPS** | `pkg/webui/server.go`, `pkg/webui/index.html`, `pkg/webui/console_pin.go` | 1318, 1319 | `e5ddc77ab`, `d0549b546` | an iPhone that scans the code three times; HTTPS and then the usual address |
 | **r8: #333, a dusty record and another maker's record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1320 | `90ed23bc8` | a well-used Traktor MK2 record on Deck 2, then one of another maker |
+| **r9: #506, a song loaded while its record runs is heard at once (r8: up to two seconds of silence)** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/dvs_motion.h`, `tools/ui-mod/dvs_rt.h`, `tools/dvs/dvsd.c` | 1321 | `8357424a4` | ten LOADs in a row while the record runs; both decks at the same time |
+| **r9: #506, numbers too small to be normal count as zero in Engine and in the record service** | `tools/ui-mod/flush_zero.h`, `tools/ui-mod/engine_ui_hook.c`, `tools/dvs/dvsd.c`, `tools/az01-packer/release-gate.sh`, `tools/az01-packer/release-gate-gen2.sh` | 1322 | `88f578f4a`, `a9131fd9b` | the missing line in a journal; an hour with two records |
+| **r9: #583, the preview on two linked players** | `tools/ui-mod/build_packs.py` (`scStartPreview`, `scHandFaders`) | 1323 | `9376566fc` | preview from each of the four layers, `Show Linked Player` on and off |
+| **r9: #583, the channels of an X1800 / X1850** | `tools/ui-mod/build_packs.py` (`scAskMixer`), `pkg/webui/tracklist.go`, `pkg/stagelinq/stagelinq.go` | 1324, 1325, 1326, 1327 | `a3d3e821f`, `4ff50d0f4`, `d660ca897`, `4d348333a` | players on first, the mixer last: channels can be chosen on both |
+| **r9: #506, a needle put down near its old place** | `tools/dvs/dvs_decoder.c` | 1328 | `8776b3489` | ten needle drops two seconds beside the old place |
+| **r9: #333, quick changes of record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1329 | `649498bae` | a Traktor MK2 and a Serato record in quick turn on Deck 2 |
+| **r9: #583, the sampler on two linked players** | `tools/ui-mod/build_packs.py` (`scSamplerOutput`) | 1330 | `a96912479` | `Show Linked Player` on: a sample from each player with Layer A and with Layer B |
+| **r10: #584, the cover of a new song is lost after the first load** | `tools/ui-mod/track_turns.h` | 1331 | `ec087a8c8`, `418dfc9a4` | twenty new songs with 3000 x 3000 covers, loaded twice |
+| **r10: #584, covers that are a PNG** | `pkg/webui/tidal_gateway.go` | 1332 | `b191ea6cc`, `418dfc9a4` | ten NetEase songs, cover on the jog wheel |
+| **r10: #584, covers that were lost before come back** | `pkg/dbhealer/lost_covers.go`, `pkg/webui/lost_covers.go` | 1333 | `b211c03ba`, `50e1f3b56` | the stick with lost covers, plugged in twice |
+| **r10: #583, a player answers all of an X1800's / X1850's questions with `Show Linked Player` on** | `tools/ui-mod/engine_ui_hook.c` (`layer_colours`) | 1334 | `14f797524` | two players and an X1850, tried by its owner with `test-583-2` and `test-583-3` |
+| **r10: #583, the unit's log says how far the player and the mixer have come** | `tools/ui-mod/build_packs.py`, `pkg/webui/logs_export.go` | 1335 | `6bc4b52a5` | - |
+| **r10: #583, the mixer hears tempo, play, loop and beat of the player's own two layers** | `tools/ui-mod/engine_ui_hook.c` (`mixer_question`, `mixer_beat`) | 1336 | `99ca32f32`, `c955ae37e`, `afd4d70b0` | an effect of the mixer that follows the tempo, on each of the four channels |
+| **r10: #578, Glide at 10 and 15 BPM per bar, 4 / 8 / 16 bars for the way back after an Auto Mix** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `pkg/webui/ui_settings.go` | 1337 | `7dd6ebeac`, `8371ee56c`, `8e736f1d6` | two songs 20 BPM apart, 4 bars |
+| **r10: #582, Shift + an arrow in the Stems pads with one echo** | `tools/ui-mod/stem_fx.h`, `engine_ui_hook.c`, `build_packs.py` | 1338 | `ae796eb04` | Shift + left and Shift + right with Stems FX Pads on |
+| **r10: #513, #582, a plain arrow in time on a slow drive** | `tools/ui-mod/engine_ui_hook.c` | 1339 | `5b2ebb2a0` | left arrow on a slow stick |
+| **r10: #585, On Air Mode: the platter has the deck's colour from a fifth of the fader's way on** | `tools/ui-mod/engine_ui_hook.c` (`install_on_air`), `tools/ui-mod/hook_features.h`, `pkg/webui/hook_features.go`, `pkg/webui/index.html` | 1340 | `f98710082` | the light on a G2; a player with a real mixer |
+| **r10: discussion 554, Stems of a drive for only some playlists** | `tools/stems/drive_stems.py`, `run-home-worker.sh`, `run-home-worker.ps1` | 1341 | `7195b00e0`, `8e736f1d6` | two playlists of a card, then the rest |
+| **r10: #579, the library of a CDJ that plays is read once** | `pkg/prolink/media.go`, `nfs_read.go` | 1342 | `c14292864`, `bb39eae22` | a CDJ with some thousand songs plays beside the unit |
+| **r10: #579, the length of a song on a CDJ-3000's deck** | `pkg/prolink/prolink.go` | 1343 | `4c595e1b4` | the whole waveform of the CDJ's deck fits |
+| **r10: #579, a CDJ browses the unit by the categories of the stick** | `pkg/prolink/dbcategories.go`, `dbsession.go`, `pkg/rekordbox/pdb.go` | 1344 | `337aa64c5`, `e2de2882b` | the same categories as in the CDJ's own port |
+| **r10: #579, stars, year, bit rate and day of an Engine library on a CDJ** | `pkg/prolink/engine_bridge.go` | 1345 | `8859533e8`, `2dd8eafb1` | three stars given on the unit, seen on the CDJ |
+| **next: #506, less work for the same sound on the 32-bit models** | `tools/ui-mod/lean_mix.h`, `tools/ui-mod/engine_ui_hook.c` | 1346 | `842f8863e`, `6cb2b3699`, `635bfdbff`, `a11743dfd` | an hour with two records on a PRIME 4 |
+| **next: #506, the record service built for the decks' processor** | `tools/dvs/build.sh` | 1347 | `4f6ac6df5` | - |
+| **r10: discussion 567, the stars of a rekordbox stick** | `pkg/enginedb/library.go`, `pkg/bridge/stars.go`, `pkg/bridge/mount.go`, `pkg/dbhealer/stars.go` | 1348 | `32bf57bcb`, `9ad9fb595`, `9be81b5f3` | the owner of the two SC6000 with their own stick |
 
 ## 1b. Deferred to the next update
 
@@ -1957,3 +1982,78 @@ No real unit has run r8 as a whole before its release. r7 ran on a real SC LIVE 
 ### 13.6 Issues
 
 Closed with the release, each with an answer to its reporter: `#576` (High Stems for a drive), `#578`, `#580`, pull request `#581`. Answered, closed before: `#545` (Delete Stems on the held track's screen). Answered and open: `#333` (the jump after a fast backspin waits for the reporter's word), `#506` (the drop-outs with two records, perhaps not all of it), `#579` (a CDJ-3000 beside a unit waits for a first word from a real one), `#534` (a Mod's sound on a mixer channel). Answered in the discussions: 554 (console code, Stems at home, second turntable), 555 (second turntable on SYSTEM ONE), 565 and 567 (blue look, covers). Open: `#571` and `#577` (wait for a first word from a real unit), `#582` (a wish), `#583` (preview and channels with an X1850, in work for the next version).
+
+## 14. Re-release `v5.4.0.5-r9`
+
+- **Published**: 2026-12-26 03:51 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r9>, titled "EngineX OS 5.4.0.5 r9", Latest; tag `v5.4.0.5-r9` = commit `5980fcee5a8102d97c2bfb33b30e46ddda4f03e3`. 23 assets; every digest equals the build output; the list downloaded from the Release verifies with the release key and is refused under another tag; `releases/latest` answers `v5.4.0.5-r9`. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` to `v5.4.0.5-r8` keep their own files.
+- **Why**: a fault of r8, found by ourselves four hours after its release: another song loaded on a deck whose record turns could stay silent for 0.6 to 2 seconds, by the moment (10 to 15 of 24 loads were quick, by luck), because the page wants the needle's place first and the service held its last question. Two SC6000M with an X1850 (`#583`, r7): Player 2's preview silent on every channel, and channels that could not be assigned. And the official software's own warning "Flush to zero not applied. This may lead to audio dropouts and/or freezes.", which stands in the log of every unit since 5.0.4 at the latest: it looks whether the protection is there, and never switches it on (found while looking for the drop-outs of `#506`).
+- **Release tag**: `v5.4.0.5-r9` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `-r2` to `-r8` sees `v5.4.0.5-r9` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `5980fcee5a8102d97c2bfb33b30e46ddda4f03e3`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r9` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r8`, tag commit `8674a23d1577d315be0a8ead3f335d2e3225c917` and its images as published on 2026-12-26.
+- **One part of it was out before**: `test-583-1`, a pre-release with the SC6000 group's image (r8 and the repairs of `#583`), for the owner who had reported it.
+- **Not in r9**: streamed songs that play while they come in (proven on the bench, not finished); a record that is held for longer than two seconds and then loses some hundredths of a second of its first beat (measured, being repaired); the wishes the maintainer said yes to on 2026-12-26 (`#578` slower and faster tempo matching and a shorter way back after Auto Mix, `#582` echo on a pad, discussion 554 chosen playlists for a card), they are for the version after it; what else may be behind the drop-outs with two records on that PRIME 4.
+
+### 14.1 Scope
+
+Rows marked "r9:" in section 1 and checklist rows 1321 to 1330.
+
+### 14.2 Verification
+
+- **Every change in this version was read by a second reader** who had not written it. What they found was repaired before the build: the end of one set could close the next one's connection to the mixer; the sound input's second way was not looked at for flush to zero (no official Engine takes it, it is covered now); a deck could believe of a new record how the last one had fallen silent, after its input was changed or DVS had been off; and a question to the service that nobody answers was waited for without an end.
+- **A song loaded while the record turns** (`#506`, `#333`, discussion 565): 24 loads in one session, every way a song gets onto a deck whose record runs (one after the other, both decks at once, SLIP, Key Lock, a hand on the record, near its edge, a slow drive, the first song of an evening), by the recorded sound of the real Engine, from the moment Engine has the song. More than 0.2 s late, PRIME 4: r7 1 of 24 (the slow drive, 0.66 s, which all versions need), r8 9 and 14 of 24 in two sessions, up to 1.65 s, and one song not at all within 2.3 s; r9 1 of 24 (the slow drive, 0.67 s). PRIME 4 G2, 64 bit: r8 14 of 24, up to 1.8 s, one not at all; r9 1 of 24 (the slow drive, 0.78 s). With "Track start" the track waits for its moment as in r8, within 0.03 s. One case is left: the record stands, the needle is moved to another place on it, another song is loaded; then 0.2 to 0.4 s of the song are heard before the track goes back and waits (r7 played on for 8 s there and never went back). Questions to the service: 0.3 a second with no needle down, 0.5 while a record runs, 4 while a deck waits, 20 in its last second, as in r8.
+- **Flush to zero** (`#506`): the hook sets it in the one thread that exists before Engine looks, and the kernel hands it to every thread that is started from there; each sound thread sets it once more when it names itself, and output and input look at it in every block, because FFmpeg and the C library write that register. In the real PRIME 4 Engine Engine's own warning is gone. Counted on a sound thread with a deck that stands or whose record is held: 24,000 to 37,000 calculations a block with numbers below the normal range before, with Echo on 50,000, none now; with music none before either. The sound is the same: recordings of the real PRIME 4 and SC LIVE 4 Engines with an Echo that rings out agree in every sample; on the PRIME 4 G2 two runs of the same setting differ by one step of 32,768 at the most, and with and without it do not differ by more. A program that Engine starts begins with a clean register, so the analysis of a song (tempo, key, waveforms, loudness) is calculated as before. What such a calculation costs on a unit's processor is not known: Arm publishes no number, and a build host's processor does them at full speed.
+- **The preview on linked players** (`#583`): the real 5.4.0 Engines of SC6000, SC6000M and SC5000, two players and Engine's own network mixer under the name of an X1850, by the sound at both outputs: 280 of 280 (every role, both layers, playing decks, faders up and down in every combination, four songs quickly after each other, the layer changed while a preview runs). r8: Player 2 silent on both outputs with roles 1+3 / 2+4, Layer B's preview on Layer A in the stock layout.
+- **The sampler on linked players** (`#583`): two SC6000 Engines, `Show Linked Player` on, by the sound at both outputs: 41 of 41 on the right output (r8: Player 1 silent with Layer B, Player 2 silent with Layer A and its Layer B on output A). One earlier run had read silence on Player 1: another sample had been loaded, and the check listened for one tone only. The stored setting after a Turn Off is the official one (read on Player 2).
+- **The mixer's channels** (`#583`): players on first, all at once, the mixer off and on twice, the players restarted one after the other: answered every time; before, 0 of 5 whenever it was not the mixer that was on first, with the official software too. The reporter's units had them at once with `Show Linked Player` off. The reporter has had a test version with this repair since 01:57 UTC; no answer yet when r9 was published.
+- **A needle near its old place, and quick changes of record** (`#506`, `#333`): 72 lifts for each kind of record, none taken for a skip; 348 quick changes at the microphone inputs, 31 not read before, none now; 6,400 changes with eight kinds of record and all eight ways of cabling, dust, a turntable that is switched off and an ordinary input (71,904 blocks, every state of the decoder) as in r8.
+- **Tests**: GitHub's machines on the build commit, x86 in six parts (run 51886213641) and ARM in three (run 51886213630), all nine green. On the ARM machines with the official programs and the lab's files 213 units: 2,587 tests passed, 23 skipped, one (the film recorder's clock) failed next to others and passed three times by itself; `rt-callback` and `rt-budget`, 32 and 64 bit, once more alone on their host: 4 of 4. A simulated DJ set (8 minutes, seed 9009, two linked SC5000) reported one load that the deck did not take. That was the set's own mistake (as in one set of r8): it switched `Lock Playing Deck` off through an object that has no translator, so the lock stayed on and Engine refused, as it should. With the lock really off the official software and r9 both take a song over a playing deck, in 0.3 to 0.7 s; with it on both refuse (seven steps each).
+
+### 14.3 Upgrade gates (`v5.4.0.5-r8` images -> `v5.4.0.5-r9`)
+
+Old images: `v5.4.0.5-r8`; `GATE_RELEASE_TAG=v5.4.0.5-r9`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 226 | 0 | 0 | 24 / 21 | 5 / 5 | 348 s |
+| SC6000 JP13 | 0 | 210 | 0 | 0 | 24 / 21 | 5 / 5 | 345 s |
+| PRIME 4 JC11 | 0 | 226 | 0 | 0 | 34 / 21 | 5 / 5 | 396 s |
+| SC LIVE 4 JP21 | 0 | 222 | 0 | 0 | 36 / 21 | 5 / 5 | 409 s |
+| PRIME 4+ JC11S | 0 | 222 | 0 | 0 | 36 / 21 | 5 / 5 | 400 s |
+| PRIME 4 G2 JP24 | 0 | 219 | 0 | 0 | 28 / 21 | 5 / 5 | 441 s |
+| SYSTEM ONE RMZ2 | 0 | 219 | 0 | 0 | 28 / 21 | 5 / 5 | 370 s |
+
+JP13 counts 210 instead of 224 as with r8: only the seven images of the gates lay on its machine, so the 16 file checks of the other second-generation packages ran in the gates of JP07 and JC11 alone; two checks for flush to zero are new.
+
+### 14.4 Artifacts SHA-256 (`v5.4.0.5-r9`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `7b96b762c560e2b56124d6801524f32c3152c926e73c0d174b1ede17a3bc6b24` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `4cd082602107c42f1626eaf376c91a49f672caef044f33cfb87f3b141d42981d` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `0847a28ccc791447cedbb87a7d2366293e03f8e6de0236377563b63b537dca69` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `7b96b762c560e2b56124d6801524f32c3152c926e73c0d174b1ede17a3bc6b24` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `7b96b762c560e2b56124d6801524f32c3152c926e73c0d174b1ede17a3bc6b24` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `b5f9c5a383d9a391fa77beb5c9794bb4ed90639665b71e83d3609966dbb862ef` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `577acb4ed00d076f888b660ecbf651ecdb7b88ba8d932d98155f4a99f30a5ec9` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `1847694f49800b33fe77cbbc6a0ee6302233b7d4833d457bed4111d171cf7cfc` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `4dc5f14fccd970882dcbcb7a2872c31c11c6d883d42f4d1160db611c42f2e9bc` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `1847694f49800b33fe77cbbc6a0ee6302233b7d4833d457bed4111d171cf7cfc` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `1847694f49800b33fe77cbbc6a0ee6302233b7d4833d457bed4111d171cf7cfc` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `d8223251b514ce55a4d889090b3e2ab9a148de7420667434f38b100bb4dec5e2` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `d8223251b514ce55a4d889090b3e2ab9a148de7420667434f38b100bb4dec5e2` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `adf6d94e65a50afbadc24f9a215f220aac7e783f5c3f78d45788bbaca74d8136` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `0360a80f401b21f7b28d5691d8273fe032a5b63f2f13cb0bf60ed3adeb399e54` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `36f90552db543e0d447d9f36543aeb1a3143a19533af789d5d93c7abcb4a940a` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `81dc087a35c2beeda14eb2cff01ba4997c6b364c01d9f879aef6fbf80717e18c` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `3b7579ed02890a2ccc74fb3a092e9a5ebd2eb33a68cd55580fac6f83252161dd` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `4990da3a6d562ea0ef54422a16e04b83b86a1a9a3d3ef0887b8e53fc7710b8e7` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `734ed277e2eb75794f05d8e910824905737243ed57d2e343760cc2afd8f9f106` |
+| `RELEASE-TAG.txt` | `17948eb560843a621e1c4683d6167208cfd22ccd344c64706d7801ab1ae45092` |
+
+### 14.5 Real-deck impact and regression checklist walk
+
+No real unit has run r9 as a whole before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: another song on a deck whose record turns (`#506`), the preview on all four layers with a real X1850 (`#583`), an evening with two records on the PRIME 4 whose owner reported the drop-outs (`#506`).
+
+### 14.6 Issues
+
+Closed with the release, each with an answer to its reporter: `#583` (preview, sampler and channels with an X1850) and `#577` (confirmed by the owner of a real SC LIVE 2: a USB hub with a network socket links it with rekordbox; repaired in r6). Answered and open: `#506` (the drop-outs with two records). Answered in the discussions: 554 and 555 (two turntables: take r9), 565 (records). Open, for the version after it: `#578` and `#582` (the maintainer said yes), `#584` (covers after a second LOAD), `#585` (On Air, a wish). Open: `#571`, `#579`, `#333` (wait for a word from a real unit).

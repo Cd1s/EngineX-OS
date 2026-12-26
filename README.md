@@ -37,9 +37,10 @@ Connect your own turntables, put on a timecode record, and the track in the unit
 
 - Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output.
 - Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs).
+- SC LIVE 4 and SYSTEM ONE: the first turntable goes to AUX through a phono preamp and plays Deck 1. The second one goes straight to MIC 1 (left, white) and MIC 2 (right, red), without a preamp, and plays Deck 2. Both microphones are silent meanwhile.
 - Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE).
 
-Two turntables are confirmed on a real PRIME 4; nobody has tried PRIME 4 G2 or SYSTEM ONE on a real unit yet. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
+Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. If the `MIC 2 / AUX` switch on the back of the SC LIVE 4 cuts one of the two inputs, that model takes one turntable at a time. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
 
 **Works on**: PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [Read the guide](https://enginexdj.com/?lang=e#dvs)
 
@@ -305,18 +306,18 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **PRIME 4<br>PRIME 4+** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | – |
 | **PRIME 4 G2** | **2** | 4 | On LINE | ● | Official | ● | – | Official | Official |
-| **SC LIVE 4** | **1** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
-| **SYSTEM ONE** | **1** | 2 | – | ● | Official | ● | – | Official | Official |
+| **SC LIVE 4** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **2** | 2 | – | ● | Official | ● | – | Official | Official |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
 | **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
 | **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
 
-<sub>2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.</sub>
+<sub>DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.</sub>
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r8
+## New in 5.4.0.5 r8 and r9
 
 - **A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card.
 - **Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours.
@@ -336,7 +337,19 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r9, r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r9
+
+Quick repairs after r8. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r9 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r9: written by one list for the guide and the READMEs -->
+- **DVS: a song you load while the record turns plays at once**: r8 looked for the needle's place first, and sometimes asked for it too late. Right after the needle came down, when you changed the songs on both decks, or with a hand on the record, the new song could stay silent for up to two seconds. Repaired on every model with DVS.
+- **A protection against drop-outs, on all 16 models**: the official software writes "Flush to zero not applied. This may lead to audio dropouts and/or freezes." into its log at every start, but never switches this protection on. When a deck falls silent, its filters and effects go on calculating with numbers far too small to hear. EngineX switches it on now; the sound is the same.
+- **The preview on two linked players**: with `Show Linked Player` on, Player 2's preview was silent, because it went to a silent copy of the other player's deck. It now comes out of the channel of the layer you're browsing on, Layer B too. The official software always sends it to Layer A when nothing plays.
+- **The sampler on two linked players**: with `Show Linked Player` on, Layer A or Layer B under `Sampler Output` could mean a deck of the other player, and the sampler stayed silent. Both now always mean this player's own layers.
+- **X1800 and X1850: channels can be assigned again**: the official player asks the mixer for its channels only once, and when the mixer isn't ready at that moment, the assignment page stays on `None` until a restart. Now the player asks until it gets an answer.
+- **DVS: a needle put down close to where it was** counts as put down there. Now and then it was taken for one that had skipped, and the song went on from somewhere else. And on Deck 2 of SYSTEM ONE and SC LIVE 4 (the microphone inputs) a quick change to another maker's record is recognised every time.
 
 ### 5.4.0.5 r8
 
@@ -477,9 +490,9 @@ Decks that already show 5.4.0.5 update in `Settings → About / Update → Updat
 New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks on 5.4.0.4 or older update in `Settings → About / Update → Update`; music, library and settings are kept.
 
 <!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
-- **DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX. Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit.
+- **DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX (two since r8). Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit.
 - **DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter.
-- **DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored. SC LIVE 4 and SYSTEM ONE offer it for Deck 1 only, because they have one input for a turntable.
+- **DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored. SC LIVE 4 and SYSTEM ONE offer it for Deck 1 only (since r8 for Deck 2, too).
 - **48 kHz straight out on SC5000 and SC6000**: `Profile → Playback → Output Resampler` has a third choice, `48 kHz Direct`. Engine works at 48 kHz inside, and with this choice nothing is converted on the way to the outputs. It is off by default and restarts Engine. On a real SC5000M a recorder locks to the digital output at 48 kHz without a glitch. If the sound is missing, slow or noisy, choose `5.4 Sinc` again.
 - **Echo on the EQ knobs**: with `Profile → Playback → Stems EQ Mode` and `Stems FX Pads` both on, an EQ knob turned down quickly takes its part out and leaves its echo on the beat, as the pads do: high for the vocals, mid for melody and bass, low for the drums. A slow turn is a plain fade. Turn it up and the part is back at once (32-bit models with a mixer).
 - **Stems pads in time on PRIME 4 G2 and SYSTEM ONE too**: when Stems loaded slowly from a stick or card, a pad could go dark while its part was still heard. r5 fixed this on the other models.
