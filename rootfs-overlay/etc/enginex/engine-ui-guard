@@ -716,6 +716,14 @@ cm_panel_listener_stop() {
     fi
     rm -f "$cm_listener_pid_file" 2>/dev/null || :
 }
+cm_panel_listener_discard() {
+    cm_listener_dir=${cm_run%/*}
+    rm -f "${ENGINEX_COMPUTER_MODE_PANEL_FILE:-$cm_listener_dir/computer-mode-panel}" \
+        "${ENGINEX_COMPUTER_MODE_PANEL_HIT:-$cm_listener_dir/computer-mode-panel-hit}" \
+        "${ENGINEX_COMPUTER_MODE_PANEL_START:-$cm_listener_dir/computer-mode-panel-start}" \
+        "${ENGINEX_COMPUTER_MODE_PANEL_PID:-$cm_listener_dir/computer-mode-panel.pid}" \
+        "${ENGINEX_COMPUTER_MODE_PANEL_FILE:-$cm_listener_dir/computer-mode-panel}.more" 2>/dev/null || :
+}
 cm_panel_listen() {
     cm_board_read
     cm_panel && [ -n "$cm_view" ] || exit 1
@@ -728,11 +736,21 @@ cm_panel_listen() {
     cm_panel_listener_stop
     : > "$cm_listener_heard"; rm -f "$cm_listener_hit"
     cm_listener_started=$(uptime_seconds)
+    cm_listener_max=${ENGINEX_COMPUTER_MODE_PANEL_MAX:-20}
+    case $cm_listener_max in ''|*[!0-9]*) cm_listener_max=20 ;; esac
+    cm_listener_deadline=$((cm_listener_started + cm_listener_max))
     printf '%s\n' "$cm_listener_started" > "$cm_listener_start"
     printf '%s\n' "$$" > "$cm_listener_pid_file"
-    cm_listener_child=
-    trap 'kill "$cm_listener_child" 2>/dev/null || :; rm -f "$cm_listener_pid_file"; exit 0' TERM INT HUP EXIT
+    cm_listener_child= cm_listener_keep=
+    cm_panel_listener_cleanup() {
+        kill "$cm_listener_child" 2>/dev/null || :
+        rm -f "$cm_listener_pid_file" 2>/dev/null || :
+        [ -n "$cm_listener_keep" ] || rm -f "$cm_listener_heard" "$cm_listener_hit" "$cm_listener_start" 2>/dev/null || :
+    }
+    trap 'cm_listener_keep=1; exit 0' TERM INT HUP
+    trap 'cm_panel_listener_cleanup' EXIT
     while :; do
+        [ "$(uptime_seconds)" -lt "$cm_listener_deadline" ] || exit 0
         # The stock Engine can still own the MIDI port.  amidi exits quickly in
         # that case; retry until the port is released, then keep the reader up.
         amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d > "$cm_listener_heard" 2>/dev/null < /dev/null &
@@ -744,6 +762,7 @@ cm_panel_listen() {
             continue
         fi
         while kill -0 "$cm_listener_child" 2>/dev/null; do
+            [ "$(uptime_seconds)" -lt "$cm_listener_deadline" ] || exit 0
             if [ ! -e "$cm_listener_hit" ] && grep -q "^[89]$cm_view" "$cm_listener_heard" 2>/dev/null; then
                 printf '%s\n' "$(uptime_seconds)" > "$cm_listener_hit"
             fi
@@ -759,44 +778,43 @@ cm_panel_listen() {
 cm_button() {
     cm_panel && [ -n "$cm_view" ] || { cm_say 'the control panel cannot be listened to'; return 1; }
     cm_heard=${ENGINEX_COMPUTER_MODE_PANEL_FILE:-${cm_run%/*}/computer-mode-panel}
-    cm_hit= cm_left=${ENGINEX_COMPUTER_MODE_LISTEN:-30} cm_started= cm_press_second=
+    cm_hit= cm_left=${ENGINEX_COMPUTER_MODE_LISTEN:-30} cm_started= cm_press_second= cm_listen_start_second=
+    cm_capture=$cm_heard
     mkdir -p "${cm_run%/*}" 2>/dev/null || :
     cm_listener_start=${ENGINEX_COMPUTER_MODE_PANEL_START:-${cm_run%/*}/computer-mode-panel-start}
     cm_listener_hit=${ENGINEX_COMPUTER_MODE_PANEL_HIT:-${cm_run%/*}/computer-mode-panel-hit}
     if [ -r "$cm_listener_start" ] && [ -r "$cm_heard" ]; then
         IFS= read -r cm_started < "$cm_listener_start" 2>/dev/null || cm_started=
         case $cm_started in ''|*[!0-9]*) cm_started= ;; esac
+        cm_listen_start_second=$cm_started
         cm_panel_listener_stop
         if [ -e "$cm_listener_hit" ] || grep -q "^[89]$cm_view" "$cm_heard" 2>/dev/null; then
             cm_hit=1
             IFS= read -r cm_press_second < "$cm_listener_hit" 2>/dev/null || cm_press_second=
         fi
-        if [ -n "$cm_started" ]; then
-            cm_elapsed=$((($(uptime_seconds) - cm_started) * 10))
-            [ "$cm_elapsed" -ge 0 ] || cm_elapsed=0
-            cm_left=$((cm_left - cm_elapsed))
-            [ "$cm_left" -gt 0 ] || cm_left=0
-        fi
     fi
     if [ -z "$cm_hit" ] && [ "$cm_left" -gt 0 ]; then
-        : > "$cm_heard"
-        amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d > "$cm_heard" 2>/dev/null < /dev/null &
+        [ -n "$cm_listen_start_second" ] || cm_listen_start_second=$(uptime_seconds)
+        cm_more_heard=$cm_heard.more
+        : > "$cm_more_heard"
+        cm_capture=$cm_more_heard
+        amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d > "$cm_more_heard" 2>/dev/null < /dev/null &
         cm_amidi=$!
     else
         cm_amidi=
     fi
     while [ "$cm_left" -gt 0 ] && kill -0 "$cm_amidi" 2>/dev/null; do
         cm_left=$((cm_left - 1))
-        ! grep -q "^[89]$cm_view" "$cm_heard" 2>/dev/null || { cm_hit=1; cm_press_second=$(uptime_seconds); break; }
+        ! grep -q "^[89]$cm_view" "$cm_capture" 2>/dev/null || { cm_hit=1; cm_press_second=$(uptime_seconds); break; }
         sleep .1
     done
     [ -z "$cm_amidi" ] || cm_close "$cm_amidi" 0
+    [ -z "${cm_more_heard:-}" ] || { cat "$cm_more_heard" >> "$cm_heard" 2>/dev/null || :; rm -f "$cm_more_heard"; }
     cm_said=$(grep '^[89]' "$cm_heard" 2>/dev/null | head -n 24 | tr '\n' ',')
-    cm_duration=${cm_started:-$(uptime_seconds)}
-    cm_duration=$((($(uptime_seconds) - cm_duration)))
+    cm_listen_end_second=$(uptime_seconds)
     cm_say "VIEW $([ -n "$cm_hit" ] || printf 'not ')pressed (9$cm_view); buttons the control panel spoke of: ${cm_said:-none}"
-    cm_say "VIEW listener: listened ${cm_duration}s from power-on; press second ${cm_press_second:-unknown}"
-    rm -f "$cm_listener_heard" "$cm_listener_hit" "$cm_listener_start" 2>/dev/null || :
+    cm_say "VIEW listener: listened from second ${cm_listen_start_second:-unknown} to second $cm_listen_end_second after power-on; VIEW heard at second ${cm_press_second:-not heard}"
+    rm -f "$cm_heard" "$cm_listener_hit" "$cm_listener_start" 2>/dev/null || :
     [ -n "$cm_hit" ]
 }
 cm_enter() { # `launch` in place of Engine
@@ -854,6 +872,8 @@ service)
     shift
     [ "$#" -gt 0 ] || exit 2
     unset LD_PRELOAD
+    cm_panel_listener_stop
+    cm_panel_listener_discard
     if ! safe_mode; then
         # Arm recovery before loading anything into the vendor launcher. Its
         # updater children still need the hook on a normal EngineX start.
@@ -866,6 +886,8 @@ launch)
     shift
     [ "$#" -gt 0 ] || exit 2
     unset LD_PRELOAD
+    cm_panel_listener_stop
+    cm_panel_listener_discard
     # #571: not 0, which without a reason file means "power off" to the official script.
     if [ -e "$cm_run" ]; then cm_enter; exit 1; fi
     # The previous native process has exited. Apply/undo only an explicitly

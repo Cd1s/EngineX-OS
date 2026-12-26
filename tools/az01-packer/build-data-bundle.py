@@ -1023,7 +1023,7 @@ rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-
 # restart and can be consumed by engine-ui-guard pre.  Other choices do not
 # create a process, file or wait here.
 computer_mode_panel=0
-if [ "$#" = 0 ] && [ -s "$dest/start-computer-mode" ] &&
+if [ "$#" = 0 ] && ! safe_mode && [ -s "$dest/start-computer-mode" ] &&
     [ "$(sed -n '1p' "$dest/start-computer-mode" 2>/dev/null)" = button ] &&
     [ -z "$(sed -n '2p' "$dest/start-computer-mode" 2>/dev/null)" ] &&
     [ -x "$bin_dir/engine-ui-guard" ]; then

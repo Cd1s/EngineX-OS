@@ -294,9 +294,28 @@ want 'the early listener saw VIEW' test -e "$R/enginex/computer-mode-panel-hit"
 : > "$T_PANEL"
 start; want 'an early VIEW enters Computer Mode' in_computer_mode
 want 'the early listener port is closed' no pgrep -f "$B/amidi" > /dev/null
-want 'the early listener timing is logged' grep -q 'listened .* from power-on; press second ' "$W/log"
+want 'the early listener timing is logged' grep -q 'listened from second .* to second .* after power-on; VIEW heard at second ' "$W/log"
+want 'the early listener files are gone' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
 over; rm -f "$W/reason"
 echo 'PASS early listener'
+# A busy panel port must not shorten the ordinary three-second listener. The
+# early listener has already spent time retrying, but pre still opens its own
+# full window when no press was heard.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; : > "$T_PANEL"
+sh "$GUARD" panel-listen >> "$W/log" 2>&1 & pids+=("$!"); sleep 2
+start; want 'a busy early port keeps the full listener' test "$(grep -o -- ' -d' "$T_CALLS.amidi" | wc -l)" -ge 2
+over; rm -f "$W/reason"
+echo 'PASS busy port keeps full window'
+# If pre never arrives, the listener expires and removes its run files by
+# itself. This covers a failed activation or a refused engine restart.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; : > "$T_PANEL"
+ENGINEX_COMPUTER_MODE_PANEL_MAX=1 sh "$GUARD" panel-listen >> "$W/log" 2>&1 & timeout_pid=$!; pids+=("$timeout_pid")
+for _ in {1..30}; do ! kill -0 "$timeout_pid" 2>/dev/null && break; sleep .1; done
+want 'listener expires without pre' sh -c '! kill -0 "$1" 2>/dev/null' sh "$timeout_pid"
+want 'expired listener leaves no files' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
+echo 'PASS listener timeout'
 # a panel whose port hangs holds nothing up, neither the button's three seconds nor the way in
 : > "$W/snd/platform-ff190000.serial"
 for word in button always; do
@@ -311,4 +330,5 @@ echo 'PASS a control panel that hangs'
 [ ! -e /run/enginex/computer-mode ] || fail 'the test wrote to the host'
 want 'Gen-2 activation has an out-of-service early listener' grep -q 'enginex-computer-mode-panel.service' "$ROOT/tools/az01-packer/build-data-bundle.py"
 want 'activation gates the listener on button' grep -q 'computer_mode_panel=1' "$ROOT/tools/az01-packer/build-data-bundle.py"
+want 'safe mode never starts the listener' grep -q 'if \[ "\$#" = 0 \] && ! safe_mode' "$ROOT/tools/az01-packer/build-data-bundle.py"
 echo 'PASS all'
