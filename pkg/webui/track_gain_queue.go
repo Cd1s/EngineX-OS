@@ -62,7 +62,10 @@ type trackGainQueueSeams struct {
 	// driveImport takes the readings of a library's drive copy that the deck lacks (track_gain_drive.go) and returns
 	// how many it took. Asked before a track is measured: a reading another deck made is not measured again.
 	driveImport func(ctx context.Context, uuid string) int
-	holdPoll    time.Duration
+	// refind is asked before a track is measured for an older reading of its file (track_gain_refind.go); what it gives is
+	// told what came out.
+	refind   func(job *trackGainJob, st analyzer.FileStamp) func(analyzer.FileLoudness)
+	holdPoll time.Duration
 }
 
 type trackGainBackfillError struct {
@@ -147,6 +150,7 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 			jobFailed:   s.trackGainJobFailed,
 			prune:       s.trackGainPruneLibrary,
 			driveImport: s.loudnessDriveImportUUID,
+			refind:      s.trackGainRefind,
 		})
 	}
 	return s.trackGainQ
@@ -419,6 +423,10 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		t.SetHold(q.hold(job))
 		ticker = t
 	}
+	var again func(analyzer.FileLoudness)
+	if q.refind != nil {
+		again = q.refind(job, stamp)
+	}
 	started := time.Now()
 	fl, err := q.measure(job.file, ticker)
 	if errors.Is(err, errTrackGainYield) && q.ctx.Err() == nil {
@@ -449,6 +457,9 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	q.measured++
 	q.mu.Unlock()
 	finish(&q.bf.done, nil)
+	if again != nil {
+		again(fl)
+	}
 	if q.done != nil {
 		q.done(job, &analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770})
 	}

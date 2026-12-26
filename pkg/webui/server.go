@@ -363,10 +363,11 @@ type Server struct {
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
 	trackGainQMu         sync.Mutex
-	trackGainQ           *trackGainQueue    // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
-	loudDrive            loudnessDriveState // Track Gain readings on the library drive (track_gain_drive.go, #504)
-	lostCovers           lostCoverState     // covers the official software lost (lost_covers.go, #584)
-	instantStemsOn       atomic.Bool        // the saved Instant Stems switch, for the settings view (no lock)
+	trackGainQ           *trackGainQueue      // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
+	loudDrive            loudnessDriveState   // Track Gain readings on the library drive (track_gain_drive.go, #504)
+	refind               trackGainRefindState // readings of a library that was written anew (track_gain_refind.go)
+	lostCovers           lostCoverState       // covers the official software lost (lost_covers.go, #584)
+	instantStemsOn       atomic.Bool          // the saved Instant Stems switch, for the settings view (no lock)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
