@@ -414,6 +414,17 @@ static void *fz_named(void *name) { /* a sound thread of Engine that passes no o
     assert(!pthread_create(&t, NULL, fz_child, &child) && !pthread_join(t, NULL));
     return (void *)(intptr_t)(on | child << 1);
 }
+static long fz_readi(void *pcm, void *buffer, unsigned long size) { (void)pcm; (void)buffer; (void)size; return 0; }
+static int fz_mmap(void *pcm, const void *areas, unsigned long *offset, unsigned long *frames) { (void)pcm; (void)areas; *offset = 0; *frames = FZ_FRAMES; return 0; }
+static void *fz_input(void *mapped) { /* the input's thread, a block by either way: read into Engine's buffer, or the card's own memory */
+    static int32_t block[FZ_FRAMES * 8];
+    const void *areas = NULL;
+    unsigned long offset = 0, frames = FZ_FRAMES;
+    fz_clear();
+    if (mapped) snd_pcm_mmap_begin(block, &areas, &offset, &frames);
+    else snd_pcm_readi(block, block, FZ_FRAMES);
+    return (void *)(intptr_t)fz_on();
+}
 static void test_flush_zero(void) {
     if (!SC_FZ_BITS) return;
     const uint32_t mine = sc_fz_read();
@@ -434,6 +445,13 @@ static void test_flush_zero(void) {
     assert(!pthread_create(&t, NULL, fz_named, (void *)"AudioRenderer2") && !pthread_join(t, &r) && r == NULL);
     __atomic_and_fetch(&hf_mask, ~(UINT64_C(1) << HF_FLUSH_ZERO), __ATOMIC_RELEASE);
     assert(!pthread_create(&t, NULL, fz_named, (void *)"AudioRenderer2") && !pthread_join(t, &r) && r == (void *)3); /* and the threads it starts have it too */
+    void *const readi = alsa_readi_cache, *const mapped = alsa_mmap_begin_cache;
+    alsa_readi_cache = (void *)fz_readi;
+    alsa_mmap_begin_cache = (void *)fz_mmap;
+    assert(!pthread_create(&t, NULL, fz_input, NULL) && !pthread_join(t, &r) && r == (void *)1);
+    assert(!pthread_create(&t, NULL, fz_input, (void *)"mapped") && !pthread_join(t, &r) && r == (void *)1);
+    alsa_readi_cache = readi;
+    alsa_mmap_begin_cache = mapped;
     assert(((sc_fz_read() ^ mine) & SC_FZ_BITS) == 0);
     dsp_originals[DSP_MASTER] = master;
 }

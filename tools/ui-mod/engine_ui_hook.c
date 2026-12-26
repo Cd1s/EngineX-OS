@@ -2225,6 +2225,7 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
     alsa_mmap_begin_fn real = (alsa_mmap_begin_fn)__atomic_load_n(&alsa_mmap_begin_cache, __ATOMIC_ACQUIRE);
     if (!real) real = (alsa_mmap_begin_fn)next_symbol(&alsa_mmap_begin_cache, "snd_pcm_mmap_begin");
     if (!real) return -ENOSYS;
+    if (is_engine() && hf_on(HF_DSP_GUARDS)) flush_zero_block(); // as in snd_pcm_readi, the way every Engine up to 5.4.0 takes: none of them asks for this function
     int rc = real(pcm, areas, offset, frames);
     if (alsa_mmap_pending.pcm == pcm) memset(&alsa_mmap_pending, 0, sizeof alsa_mmap_pending);
     if (rc < 0 || !is_engine() || !hf_on(HF_DSP_GUARDS) || !areas || !offset || !frames || !*frames)
