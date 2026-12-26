@@ -185,7 +185,8 @@ done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
 panel=
-if [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; then # the panel's MIDI: the board's own controller file gets the pads as notes
+# Not JP14: its panel also names the firmware of the platter motor, the stand-in does not, and Engine quits to update it.
+if [ "$b" != JP14 ] && { [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; }; then # the panel's MIDI: the board's own controller file gets the pads as notes
     preload=$preload:/mnt/ex/ctlseq.so
     panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
 fi
