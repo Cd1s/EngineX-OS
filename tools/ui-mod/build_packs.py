@@ -20251,6 +20251,23 @@ def edits(dev: bool):
         # Same gate as above: show the Stems List switch and the per-track stems icon on armhf,
         # and on AZ04 when an EngineX Stems backend is selected; keep AZ04 stock for Official (Engine).
         prefs + "Entries/StemsList.qml": [("active: Planck.hasStemsPreRenderedPlayback()", f'active: Planck.hasStemsPreRenderedPlayback() || !({az04_official_stems})')],
+        # A song that is on a deck can come out of a new reading of the list without its preview (a song is marked as played, about
+        # 30 s after its start): Engine builds that row from what it kept when the song was loaded, and a rekordbox song loaded for the
+        # first time had no waveform then. The deck has it, so a row without its own draws the deck's. Only a row without one looks.
+        v + "BrowseView/Components/Components/Overview.qml": [(
+            "    readonly property var previewTrackData: row.modelData.preview ? row.modelData.preview.ptr : null\n"
+            "    readonly property bool hasValidData: waveformOverviewLibrary.hasValidData\n",
+            "    readonly property var ownTrackData: row.modelData.preview ? row.modelData.preview.ptr : null\n"
+            "    readonly property var deckTrackData: ownTrackData ? null : deckTrackDataOf(row.absolutePath)\n"
+            "    readonly property var previewTrackData: ownTrackData || deckTrackData\n"
+            "    // Shown at once: Engine says whether there is data when it draws the item, and it draws no hidden one.\n"
+            "    readonly property bool hasValidData: !!deckTrackData || waveformOverviewLibrary.hasValidData\n"
+            "    function deckTrackDataOf(path) {\n"
+            "        if (!path) return null\n"
+            "        for (const t of [Planck.trackDataDeck1, Planck.trackDataDeck2, Planck.trackDataDeck3, Planck.trackDataDeck4])\n"
+            "            if (t && t.path === path) return t\n"
+            "        return null\n"
+            "    }\n")],
         v + "BrowseView/Components/Components/StemsIcon.qml": [(
             "visible: (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems) ) && row.modelData.stems !== 0",
             f'visible: ({az04_official_stems} ? (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems)) : true) && row.modelData.stems !== 0')],
