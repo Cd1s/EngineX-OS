@@ -8860,6 +8860,9 @@ SERVICES_MAIN = """
 		if (onSend) onSend()
 		x.send()
 	}
+	property var scComing: null // songs that a deck plays while they come in, and that have not come far enough: {row number: "waits" or "lost"}
+	property bool scSongsCome: false // a deck has a song that still comes in: ask more often
+	property int scAskSoon: 0 // so many times too, because a deck has got a song that may be one
 	property bool scUsbPreparing: false
 	property string scUsbPrepareKind: "usb"
 	property string scUsbPrepareState: ""
@@ -9669,6 +9672,8 @@ SERVICES_MAIN = """
 	function scApply(v) {
 		// Guarded: the stamps live beside the gate, and a caller without them still applies the reply.
 		const prepWasBlocking = typeof scUsbPrepareStamp === "function" && scUsbPrepareBlocking()
+		if (typeof scSongsCome !== "undefined") scSongsCome = !!v.coming
+		if (typeof scComing !== "undefined" && (scComing || v.coming)) scComing = v.coming && Object.keys(v.coming).length ? v.coming : null
 		scUsbPreparing = !!v.usbPreparing
 		const up = v.usbPrepare || null
 		scUsbPrepareKind = (up && up.kind) ? String(up.kind) : "usb"
@@ -10710,9 +10715,12 @@ SERVICES_MAIN = """
 	}
 	Timer {
 		id: scUiPollTimer
-		interval: (!root.scUiLoaded || (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen) || root.scUsbPreparing || root.scPendingTap !== "" || root.scLogin !== "") ? 3000 : (root.scPerformanceMode === "ultra" ? 15000 : 8000)
+		interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : (!root.scUiLoaded || (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen) || root.scUsbPreparing || root.scPendingTap !== "" || root.scLogin !== "") ? 3000 : (root.scPerformanceMode === "ultra" ? 15000 : 8000)
 		running: true; repeat: true; triggeredOnStart: true
-		onTriggered: scCall("")
+		onTriggered: {
+			if (root.scAskSoon > 0) root.scAskSoon--
+			scCall("")
+		}
 	}
 	// Remote Load (LAN API, off by default): while the switch is on, tell webui
 	// what this unit's decks hold and load the file a LAN client asked for onto
@@ -17557,13 +17565,71 @@ TRANSITION_HINT_LAYER = """
 """
 
 
+# A deck plays a streamed song that still comes in (stream-sync's play_along.go), and has got to where it is not here yet: it goes on in
+# time and is silent. Or the rest does not come at all. Engine has no word for either; root.scComing has the song's row number and which.
+COMING_LAYER = """
+    readonly property string scComingUri: {
+        const t = typeof root !== "undefined" && !!root && !!root.scTr && @OWNER@.deckIndex > 0 ? root.scTr("/Engine/Deck" + @OWNER@.deckIndex + "/Track/TrackUri") : null
+        return t ? String(t.string || "") : ""
+    }
+    // Another streamed song on the deck: stream-sync says with its next answers whether it still comes in.
+    onScComingUriChanged: if (@OWNER@.scHintHost && scComingUri.indexOf("streaming://TIDAL/Track/") === 0) root.scAskSoon = 4
+    Loader {
+        id: scComingLoader
+        anchors.fill: parent
+        z: 99
+        active: typeof root !== "undefined" && !!root && !!root.scComing && @OWNER@.deckIndex > 0
+        sourceComponent: Component {
+    Item {
+        id: scComingBox
+        objectName: "EngineX_Coming"
+        anchors.fill: parent
+        readonly property string uri: @OWNER@.scComingUri
+        readonly property string word: uri.indexOf("streaming://TIDAL/Track/") === 0 && root.scComing ? String(root.scComing[uri.slice(24)] || "") : ""
+        readonly property int lost: word === "lost" ? 1 : 0
+        visible: word !== "" && @OWNER@.scHintHost && Math.min(width, height) >= 40
+        // A standing waveform (SYSTEM ONE's screen, and the others' vertical view) is a lying one that is turned: the word turns back.
+        readonly property bool stands: @OWNER@.rotation % 180 !== 0
+        Item {
+        anchors.centerIn: parent
+        rotation: -@OWNER@.rotation
+        width: scComingBox.stands ? scComingBox.height : scComingBox.width
+        height: scComingBox.stands ? scComingBox.width : scComingBox.height
+        Rectangle {
+            anchors.centerIn: scComingText
+            width: scComingText.paintedWidth + 24
+            height: scComingText.implicitHeight + 10
+            radius: 4
+            color: "#d0000000"
+        }
+        Text {
+            id: scComingText
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 8 }
+            width: Math.min(implicitWidth, parent.width - 40)
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            color: "#ffffff"
+            font.pixelSize: 16
+            // One text: line without a comparison, so that the language packs translate it.
+            text: ["The network is slower than this song", "The rest of this song did not come in. Load it again."][scComingBox.lost]
+        }
+        }
+    }
+        }
+    }
+"""
+
+
 def hint_layer(text: str) -> str:
-    """Append the transition hint to the stock SlipWaveform root (its id names the deck)."""
+    """Append the transition hint, and the word on a song that still comes in, to the stock SlipWaveform root (its id names the deck)."""
     owner = re.search(r"(?m)^(?:    |\t)id:\s*([A-Za-z_]\w*)\s*$", text)
     if owner is None or not re.search(r"(?m)^\s*property int deckIndex\b", text):
         raise ValueError("SlipWaveform has no root id or deckIndex")
     end = text.rfind("}")
-    return text[:end] + TRANSITION_HINT_LAYER.replace("@OWNER@", owner.group(1)) + text[end:]
+    return text[:end] + (COMING_LAYER + TRANSITION_HINT_LAYER).replace("@OWNER@", owner.group(1)) + text[end:]
 
 
 # Perf wave 2 (Web Console switch "Rest the screen while the deck view is hidden", settings.conf pause_hidden_waveforms). Stock deck

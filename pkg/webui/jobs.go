@@ -152,6 +152,16 @@ type downloadFlight struct {
 	file string
 	size int64
 	tell []func(path string, size int64)
+	// played: a deck plays the song already (play_along.go). Under Jobs.mu.
+	played []func() bool
+}
+
+// isPlayed: the line gets more time to come back (providers.WithLinePatienceWhile).
+func (j *Jobs) isPlayed(f *downloadFlight) bool {
+	j.mu.Lock()
+	played := slices.Clone(f.played)
+	j.mu.Unlock()
+	return slices.ContainsFunc(played, func(p func() bool) bool { return p() })
 }
 
 func (f *downloadFlight) raise() {
@@ -180,6 +190,19 @@ func (j *Jobs) readAlong(ctx context.Context) context.Context {
 		return ctx
 	}
 	return providers.WithIncoming(ctx, func(path string, size int64) { j.comes(f, path, size) })
+}
+
+type comingKey struct{}
+
+type comingTold struct {
+	tell   func(path string, size int64)
+	played func() bool
+}
+
+// withComing has tell hear of the file that a fetch writes, like openFetch, but the fetch is one of our own decks': it takes every source
+// that a deck has, and goes on when the one who began it does not wait any more. played says whether a deck has the song already.
+func withComing(ctx context.Context, tell func(path string, size int64), played func() bool) context.Context {
+	return context.WithValue(ctx, comingKey{}, comingTold{tell, played})
 }
 
 type forDeckKey struct{}
@@ -898,8 +921,13 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	key := trackKey(t)
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
+	told, _ := wait.Value(comingKey{}).(comingTold)
+	coming := told.tell
+	if open != nil {
+		coming = open.coming
+	}
 	var ownerFlight *downloadFlight
-	told := map[*downloadFlight]bool{}
+	heard := map[*downloadFlight]bool{}
 	for {
 		// Check the cache and claim the download under one lock so a fetch
 		// finishing in between cannot trigger a second download.
@@ -923,14 +951,17 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			busy.shared = true
 		}
 		file, size := "", int64(0)
-		if busy != nil && open != nil && !busy.dropped && !told[busy] {
-			told[busy] = true
-			busy.tell = append(busy.tell, open.coming)
+		if busy != nil && coming != nil && !busy.dropped && !heard[busy] {
+			heard[busy] = true
+			busy.tell = append(busy.tell, coming)
+			if told.played != nil {
+				busy.played = append(busy.played, told.played)
+			}
 			file, size = busy.file, busy.size
 		}
 		j.mu.Unlock()
 		if file != "" {
-			open.coming(file, size)
+			coming(file, size)
 		}
 		if busy != nil && wait.Value(forDeckKey{}) != nil {
 			busy.raise()
@@ -1015,7 +1046,8 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
 func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (string, error) {
-	ctx, cancel := context.WithTimeout(providers.WithLinePatience(ctx), j.timeout())
+	flight, _ := ctx.Value(flightKey{}).(*downloadFlight)
+	ctx, cancel := context.WithTimeout(providers.WithLinePatienceWhile(ctx, func() bool { return flight != nil && j.isPlayed(flight) }), j.timeout())
 	defer cancel()
 	var matched providers.Track
 	var dl *deemixclient.Download
@@ -1772,6 +1804,8 @@ func (j *Jobs) fromPeerServer(ctx context.Context, t providers.Track) (*deemixcl
 	return j.finishDownloadedTrack(p)
 }
 
+var errNotASong = errors.New("nas: the server's answer is not a song")
+
 func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	ext := strings.ToLower(filepath.Ext(p))
 	if ext == ".m4a" || ext == ".aac" {
@@ -1783,6 +1817,10 @@ func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	}
 	q, ierr := deemixclient.Inspect(p)
 	if ierr != nil {
+		if providers.NotASong(p, ext) {
+			_ = os.Remove(p) // the next LOAD asks the server again
+			return nil, errNotASong
+		}
 		fmtName := strings.TrimPrefix(ext, ".")
 		if fmtName == "" {
 			fmtName = "mp3"

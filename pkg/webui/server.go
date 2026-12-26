@@ -196,6 +196,7 @@ type Server struct {
 	pending         map[string]pending
 	mux             *http.ServeMux
 	tidal           *tidalGateway
+	along           *alongSongs // songs that a deck plays while they come in (play_along.go)
 	uiMu            sync.Mutex
 	copyMu          sync.Mutex
 	copyIncoming    *copyPeerRequest
@@ -711,6 +712,8 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.stemsMu.Lock()
 	s.scrubStems() // a released file's credentials go before any request
 	s.stemsMu.Unlock()
+	s.along = &alongSongs{s: s}
+	s.along.sweep()
 	s.tidal = newTidalGateway(s)
 	s.registerLiveStems()
 	s.startRekordboxOnDemand()
@@ -1025,6 +1028,7 @@ func (s *Server) Close() {
 	}
 	s.spotifyMDNSMu.Unlock()
 	s.askClose() // Line In's and Share Decks' listener (#329)
+	s.along.close()
 	s.stopDVSProcess()
 	s.closeDeckShareBeacon()
 	s.lanProbeWG.Wait()

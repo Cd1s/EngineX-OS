@@ -2352,6 +2352,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		if s.shadow != nil {
 			s.shadow.pausedFollow.Store(pausedFollow)
 		}
+		var coming *map[string]string
+		if songs := s.along.troubles(); songs != nil {
+			coming = &songs
+		}
 		body, err := json.Marshal(struct {
 			uiSettings
 			AccessCode string       `json:"accessCode"`
@@ -2367,7 +2371,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			ShadowPausedFollow bool `json:"shadowPausedFollow"`
 			// ModsOff: this EngineX start runs without the DJ's Mods (see modsSwitchedOff); the deck says so once.
 			ModsOff bool `json:"modsOff,omitempty"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff()})
+			// Coming: there while a deck has a song that still comes in; it names those that have not come far enough or never will
+			// (alongSongs.troubles).
+			Coming *map[string]string `json:"coming,omitempty"`
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff(), coming})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return

@@ -37,6 +37,7 @@ var hookFeatures = []hookFeature{
 	{Name: "gateway", Group: "streaming", Needs: []string{"sso"}, About: "Engine's TIDAL addresses point at stream-sync (NetEase/Spotify/Deezer/SoundCloud/Beatport/Apple Music shown as TIDAL)"},
 	{Name: "deemixd", Group: "streaming", Reboot: true, Service: true, About: "EngineX service: Deezer download queue for the console's Deezer jobs and Deezer tracks loaded through the gateway"},
 	{Name: "apple-music", Group: "streaming", About: "unlocks Engine's built-in Apple Music source"},
+	{Name: "play-along", Group: "streaming", Needs: []string{"gateway"}, About: "a song of the DJ's own server, NetEase or SoundCloud goes on the deck while it still comes in, instead of after its last byte (MP3, FLAC, WAV, AIFF that say how long they are); off = always the whole song first"},
 	{Name: "stems", Group: "engine", About: "Stems unlocked, Stems list, EngineX stems-processor (local/LAN/relay)"},
 	{Name: "stems-encode", Group: "engine", About: "#197: a LAN renderer that also encodes the stems hands Engine its packets, so the deck does not encode them (Engine still writes the file)"},
 	{Name: "bluetooth", Group: "engine", About: "config: hasBluetooth / send Bluetooth to assignment"},
@@ -180,6 +181,7 @@ type hookRunState struct {
 	// live: features the hook patched on demand and did patch in this Engine (live=track-gain). Track Gain on Load is not
 	// patched while its setting is Off when Engine starts.
 	live []string
+	pid  int
 	ok   bool
 }
 
@@ -189,12 +191,11 @@ func readHookRunState() hookRunState {
 		return hookRunState{}
 	}
 	var st hookRunState
-	pid := 0
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, _ := strings.Cut(line, "=")
 		switch key {
 		case "pid":
-			pid, _ = strconv.Atoi(val)
+			st.pid, _ = strconv.Atoi(val)
 		case "build":
 			st.build = parseHookFeatureNames(val)
 		case "off":
@@ -207,7 +208,7 @@ func readHookRunState() hookRunState {
 	}
 	st.build = hookFeaturesOffWithNeeds(st.build)
 	st.off = hookFeaturesOffWithNeeds(st.off)
-	st.ok = pid > 0 && engineAlive(pid)
+	st.ok = st.pid > 0 && engineAlive(st.pid)
 	return st
 }
 

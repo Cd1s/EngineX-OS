@@ -2073,8 +2073,24 @@ func (g *tidalGateway) stageAlbumArtSync(ctx context.Context, id int64, t provid
 	if g.stageAlbumArt(tctx, id, t) {
 		return true
 	}
-	g.stageAlbumArtLater(id, t)
+	if ctx.Err() == nil {
+		g.stageAlbumArtLater(id, t)
+	}
 	return false
+}
+
+// stageAlbumArtAhead begins stageAlbumArtSync while the song itself is still being fetched, so that the two do not take their time one after
+// the other. The answer waits with the function it gives back.
+func (g *tidalGateway) stageAlbumArtAhead(ctx context.Context, id int64, ref trackRef) (wait func()) {
+	if !g.shouldStageAlbumArtSync(ref) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.stageAlbumArtSync(ctx, id, ref.track, stageAlbumArtBudget)
+	}()
+	return func() { <-done }
 }
 
 // httpsCover upgrades http:// cover links (NetEase serves them on both): the
@@ -3627,7 +3643,11 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 			ext = "mp4"
 		}
 	} else if g.s.jobs != nil {
-		switch strings.ToLower(path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))) {
+		kind := path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))
+		if x := g.s.along.coming(ref); kind == "" && x != nil {
+			kind = "." + x.kind()
+		}
+		switch strings.ToLower(kind) {
 		case ".flac":
 			codec, ext = "flac", "flac"
 		case ".mp3":
@@ -3761,7 +3781,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	fetchCtx, cancel := context.WithTimeout(forDeck(r.Context()), timeout)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
-	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
+	local, along, err := g.fetchFor(fetchCtx, r, ref)
 	if err != nil {
 		g.logManifestError(id, ref.track, err)
 		if anotherPlayers(ref.track) { // no service signed in here has it
@@ -3777,7 +3797,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			return false
 		}
 	}
-	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
+	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && (local != "" || along != nil) {
 		if id == 0 {
 			g.mu.Lock()
 			id = g.ids[refKey(ref)]
@@ -3788,11 +3808,16 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			if _, _, ok := rowServer(ref.track); ok {
 				_, rawID, _ = splitServerID(ref.track.ID)
 			}
-			var fileSize int64
-			if st, statErr := os.Stat(local); statErr == nil {
-				fileSize = st.Size()
+			var durMS, fileSize int64
+			if along != nil {
+				durMS, fileSize = along.lasts()
+			} else {
+				if st, statErr := os.Stat(local); statErr == nil {
+					fileSize = st.Size()
+				}
+				durMS = compat.AudioDurationFile(local)
 			}
-			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), fileSize, rawID, j.selfHostedFor(ref.track))
+			g.setWebDAVDuration(id, ref, durMS, fileSize, rawID, j.selfHostedFor(ref.track))
 		}
 	}
 	return true
@@ -3824,6 +3849,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.rbxRefreshLoad(r.Context(), id)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s scope=%s step=request api=manifest", id, ref.track.Provider, g.s.scope())
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
 	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
@@ -3842,9 +3868,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			log.Printf("stream-sync: stream-overview track=%d provider=%s step=manifest result=skip reason=no-local-file", id, ref.track.Provider)
 		}
 	}
-	if g.shouldStageAlbumArtSync(ref) {
-		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-	}
+	cover()
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
 	sum := sha256.Sum256(manifest)
 	payload := map[string]any{
@@ -3871,7 +3895,12 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	respond(w, payload)
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
+	id, ref, ok := g.playable(w, r, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
+	if g.knownCodecAt(w, r, id, ref) {
 		address, codec, _ := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
@@ -3880,9 +3909,7 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 				log.Printf("stream-sync: stream-overview track=%d provider=%s step=streamurl result=skip reason=no-local-file", id, ref.track.Provider)
 			}
 		}
-		if g.shouldStageAlbumArtSync(ref) {
-			g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-		}
+		cover()
 		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest api=streamurl codec=%s", id, ref.track.Provider, g.s.scope(), codec)
 		respond(w, map[string]any{"url": address, "codec": codec, "soundQuality": "LOSSLESS", "trackId": id})
 	}
@@ -4213,10 +4240,22 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	p, err := g.s.jobs.FetchAt(forDeck(r.Context()), ref.session, ref.track, ref.guest, ref.gen)
+	p, along, err := g.fetchFor(r.Context(), r, ref)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 		g.failFetch(w, err)
+		return
+	}
+	if along != nil { // a deck can have it before it is whole (play_along.go)
+		if !along.handOver(w, r, id) {
+			panic(http.ErrAbortHandler) // Engine asks again at once, and gets the whole song
+		}
+		log.Printf("stream-sync: load track=%d provider=%s step=stream result=along elapsed=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond))
+		if g.coverStaged(id) {
+			touchCoverLoading()
+		} else {
+			g.stageAlbumArtLater(id, ref.track)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", streamAudioMIME(p))

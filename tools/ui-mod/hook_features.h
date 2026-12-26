@@ -71,7 +71,8 @@
     X(MOD_SOUND, "mod-sound") \
     X(FLUSH_ZERO, "flush-zero") \
     X(ON_AIR, "on-air") \
-    X(LEAN_MIX, "lean-mix")
+    X(LEAN_MIX, "lean-mix") \
+    X(PLAY_ALONG, "play-along")
 
 enum {
     HF_ALWAYS = 0,
@@ -244,6 +245,7 @@ static void hf_log(const char *text) {
 
 static uint64_t hf_with_needs(uint64_t mask) {
     if (mask & (UINT64_C(1) << HF_SSO)) mask |= UINT64_C(1) << HF_GATEWAY;
+    if (mask & (UINT64_C(1) << HF_GATEWAY)) mask |= UINT64_C(1) << HF_PLAY_ALONG;
     if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= UINT64_C(1) << HF_PHONO_OUT;
     return mask;
 }
