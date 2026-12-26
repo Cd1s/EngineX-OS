@@ -1889,12 +1889,23 @@ func (r *exportRun) mediaPacket() []byte {
 	for i, n := range u[:limit] {
 		binary.BigEndian.PutUint16(b[0x2c+2*i:], n)
 	}
+	mediaText(b, 0x6c, r.lib.Exported)
+	if r.lib.Exported != "" {
+		mediaText(b, 0x84, "1000")
+	}
 	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(r.lib.Tracks), 65535)))
 	b[0xaa] = 1
 	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(r.lib.Playlists), 65535)))
 	binary.BigEndian.PutUint64(b[0xb0:], r.capacity)
 	binary.BigEndian.PutUint64(b[0xb8:], r.free)
 	return b
+}
+
+// mediaText writes a text of a media answer: the name, the day of the export, its version.
+func mediaText(b []byte, at int, s string) {
+	for i, u := range utf16.Encode([]rune(s)) {
+		binary.BigEndian.PutUint16(b[at+2*i:], u)
+	}
 }
 
 // driveLocked: our player's USB slot holds a drive. Caller holds r.mu.
@@ -1916,14 +1927,9 @@ func (r *exportRun) streamMediaPacket(lib *rekordbox.Library) []byte {
 	b[0x21] = r.player
 	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
 	b[0x27], b[0x2b] = r.player, slotSD
-	text := func(at int, s string) {
-		for i, u := range utf16.Encode([]rune(s)) {
-			binary.BigEndian.PutUint16(b[at+2*i:], u)
-		}
-	}
-	text(0x2c, StreamFolder)
-	text(0x6c, time.Now().Format("2006-01-02"))
-	text(0x84, "1000")
+	mediaText(b, 0x2c, StreamFolder)
+	mediaText(b, 0x6c, time.Now().Format("2006-01-02"))
+	mediaText(b, 0x84, "1000")
 	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(lib.Tracks), 65535)))
 	b[0xaa] = 1
 	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(lib.Playlists), 65535)))
