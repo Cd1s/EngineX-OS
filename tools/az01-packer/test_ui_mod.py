@@ -31533,6 +31533,42 @@ tell(start); go(96); assert.equal(touch1.state, false, 'the needle came down: no
 tell({locked: true, pitch: 1.0}); const t = taken(); assert.ok(t >= 32 && t < 160, 'until two places fit together, and no longer: ' + t + ' ms');
 """)
 
+    def test_one_late_reading_is_not_yet_the_place_of_a_needle_that_came_down(self):
+        """#506: a needle comes down on a groove whose first moment nobody can read. The first place that is read then comes late, and the decoder needs a moment more until it says
+        that a needle was put down. One reading alone was taken for the place because it was late (more than 0.3 s after the tone), and 0.4 s of the song were heard before the track
+        went back to wait for its start (real PRIME 4 Engine, dvs-start-check.py). It takes two that belong together, as ever."""
+        self.run_node(self.LOADS + r"""
+for (const late of [320, 700, 1500]) {
+    tell(on({needleSeq: 1})); go(3000); assert.equal(touch1.state, true);
+    tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, needleSeq: 1})); go(2700); assert.equal(touch1.state, false); pos1.unnormalized = 0; go(900);
+    const from = clock, heard = () => touch1.writes.filter(w => w[0] >= from && w[1]).length;
+    place = 7000; tell({heard: true, signal: true, stopped: false, locked: false, positionMs: -1, pitch: 1.0}); go(late); assert.equal(heard(), 0, 'nobody knows where it is');
+    tell({locked: true}); go(48); assert.equal(heard(), 0, 'one reading, ' + late + ' ms after the tone');
+    tell({needleSeq: 2, needleMs: 7000 + late}); go(200); assert.equal(heard(), 0, 'a needle was put down: the track waits'); assert.equal(scDvsAt[1].wait > 9000, true);
+    go(2600); assert.equal(touch1.state, true, 'and starts where it begins'); go(1500);
+}
+// A song that is loaded a moment after an ordinary needle drop: as soon as two readings fit, not 0.3 s after the tone.
+tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, needleSeq: 2})); go(3000); place = 30000; tell({heard: true, signal: true, stopped: false, locked: false, positionMs: -1, pitch: 1.0}); go(96);
+tell({locked: true, needleSeq: 3, needleMs: 30000}); go(96); load(48); assert.ok(taken() <= 32, 'the place is known by then');
+""")
+
+    def test_a_needle_that_slides_over_the_beginning_while_the_track_waits_keeps_the_mark(self):
+        """#506: the track waits for its start at 10 s, and the needle slides on from 9.5 to 10.6 s. When the place is read a moment before the decoder says that the needle skipped, the
+        page lets the track begin, and the skip then moved the song on from where it was, not to where the record is: 0.4 s beside it, and "Track start" was 9.6 s from then on (real
+        PRIME 4 Engine, dvs-start-check.py START=slides: 2 of 8 with 5.4.0.5-r9)."""
+        self.run_node(self.LOADS + r"""
+props['/Engine/Deck1/Track/TrackLength'].unnormalized = 600 * 44100; const apart = () => Math.round(scDvsAt[1].needleApart);
+for (const first of [0, 16, 48, 96]) {
+    tell(Object.assign({}, silent, {heard: false, signal: false, locked: false})); go(3000); const n = (state.needleSeq || 1) + 1; pos1.unnormalized = 0;
+    place = 8800; tell(on({needleSeq: n, needleMs: 8800})); go(700); assert.equal(scDvsAt[1].wait, 10000, 'it waits'); assert.equal(touch1.state, false);
+    place = 10600; if (first) { tell({}); go(first) }                       // its place first, by so much
+    seek1.value = -1; tell({needleSeq: n + 1, needleMs: 10600, needleSkipMs: 1100}); go(32);
+    assert.ok(Math.abs(apart() + 10000) < 5, 'the song belongs 10 s behind its record: ' + apart()); assert.ok(Math.abs(seek1.value * 600000 - (place - 10000)) < 80, 'and goes there: ' + seek1.value * 600000);
+    pos1.unnormalized = seek1.value * 600 * 44100; go(600); place = 6100; tell({needleSeq: n + 2, needleMs: 6100, needleSkipMs: -5200}); go(32);
+    assert.equal(scDvsAt[1].wait > 9900, true, 'back before the beginning: it waits for 10 s again, not for ' + scDvsAt[1].wait);
+}
+""")
+
     def test_a_song_that_follows_another_between_two_looks_gets_a_touch_of_its_own(self):
         """#506: the page looks at a deck every 16 ms. When one song followed another faster than that it never saw the empty deck, the platter stayed touched from the song before,
         and Engine took 0.12 s until the new one was heard, instead of 0.02 (real PRIME 4 Engine: 4 of 24 loads in a row, 5.4.0.5-r7 as well)."""

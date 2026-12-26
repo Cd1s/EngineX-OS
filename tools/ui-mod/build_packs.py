@@ -2006,7 +2006,7 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
-				anew: true, placeAt: 0, soundsAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
+				anew: true, placeAt: 0, soundsAt: 0, fitsFrom: 0, sure: false, wentAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 			// One song can follow another faster than the timer looks. The empty deck was never seen then and the platter not touched anew, and Engine took 0.12 s until the
@@ -2283,6 +2283,7 @@ SERVICES_MAIN = """
 		}
 		scDvsSlipOn(d, st)
 		st.wait = 0
+		st.wentAt = now
 		st.targetMs = posMs
 		st.calTicks = 0
 		st.calStartPos = -1
@@ -2299,6 +2300,9 @@ SERVICES_MAIN = """
 		if (st.recOf !== ds) {
 			st.recOf = ds
 			if (ds.locked && ds.positionMs >= 0) {
+				// Two readings since the tone began that belong together: then it is known where this needle is, for as long as the tone goes on (scDvsPlaced).
+				if (!st.soundsAt || st.placeAt < st.soundsAt || Math.abs(ds.positionMs - st.recMs) > 150) st.fitsFrom = now
+				else if (now - st.fitsFrom >= 40) st.sure = true
 				st.recMs = ds.positionMs
 				st.placeAt = now
 				st.placeless = false
@@ -2312,9 +2316,9 @@ SERVICES_MAIN = """
 	// moment of the first beat may be lost then. One reading alone is no knowledge: when a needle comes down its old place can be read once more. Two that belong
 	// together are, or a needle drop that the decoder is sure of.
 	readonly property int scDvsPlaceMs: 3000
-	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and its place was read well
-	// after the needle came down (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
-	function scDvsPlaced(st, ds) { return !!ds.rests || st.placeAt >= st.soundsAt && (!st.hadPlace || st.placeAt - st.soundsAt > 300) }
+	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and two places that belong
+	// together were read (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
+	function scDvsPlaced(st, ds) { return !!ds.rests || st.sure || !st.hadPlace && st.placeAt >= st.soundsAt }
 	function scDvsPlaceless(st, ds, now, posMs, plays, fresh) {
 		if (st.placeless || st.wait || plays || !(posMs < 1000) || Math.abs(posMs - st.leftAt) < 20 || ds.locked && fresh) return false
 		if (!fresh && scDvsPlaced(st, ds)) return false
@@ -2335,7 +2339,7 @@ SERVICES_MAIN = """
 	// DVS is off for this deck, or its service is gone: when it comes back its record is the first one of an evening, and it may be another one.
 	function scDvsForget(st) {
 		st.wait = st.unplacedAt = st.placeAt = st.soundsAt = 0
-		st.asks = false
+		st.asks = st.sure = false
 		st.leftAt = NaN
 		st.placeless = false
 		st.placeOf = st.recOf = null
@@ -2363,7 +2367,7 @@ SERVICES_MAIN = """
 		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
 		if (gone) scDvsForget(st)
 		// The record goes on while there is no song on the deck, and so does what is known of it: the next song starts at once.
-		if (!heard) st.soundsAt = 0
+		if (!heard) { st.soundsAt = 0; st.sure = false }
 		else if (!st.soundsAt) {
 			st.soundsAt = now
 			st.hadPlace = st.recMs >= 0
@@ -2444,7 +2448,8 @@ SERVICES_MAIN = """
 				// As long as the track is where the last drop took it, or on its way there, it belongs as far from the record as was meant then: what a
 				// jump came down beside that must not add up from groove to groove.
 				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos) {
-					const ours = !!st.trip || !!st.wait || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
+					// Or it has just begun: the place that a needle slid to can be read a moment before the word that it slid.
+					const ours = !!st.trip || !!st.wait || now - st.wentAt < 300 || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
 					goal = ours ? rec + st.needleApart : posMs + skip
 				}
 				scDvsSlipOn(d, st)
