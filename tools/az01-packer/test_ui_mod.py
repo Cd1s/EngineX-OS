@@ -31251,7 +31251,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
     NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsGo", "scDvsArrive", "scDvsHandBack", "scDvsDriveDeck", "scDvsWait", "scDvsWaits",
-             "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaced", "scDvsPlaceless", "scDvsForget", "scDvsOffFor", "scDvsReleaseAll", "scDvsSlipOn")
+             "scDvsSongGone", "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaced", "scDvsPlaceless", "scDvsForget", "scDvsOffFor", "scDvsReleaseAll", "scDvsSlipOn")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -31531,6 +31531,22 @@ for (const s of [700, 2600, 30000]) {
 tell(Object.assign({}, silent, {rests: false, heard: false, signal: false, locked: false})); go(400); load(200); go(1000);
 tell(start); go(96); assert.equal(touch1.state, false, 'the needle came down: nobody knows where');
 tell({locked: true, pitch: 1.0}); const t = taken(); assert.ok(t >= 32 && t < 160, 'until two places fit together, and no longer: ' + t + ' ms');
+""")
+
+    def test_a_song_that_follows_another_between_two_looks_gets_a_touch_of_its_own(self):
+        """#506: the page looks at a deck every 16 ms. When one song followed another faster than that it never saw the empty deck, the platter stayed touched from the song before,
+        and Engine took 0.12 s until the new one was heard, instead of 0.02 (real PRIME 4 Engine: 4 of 24 loads in a row, 5.4.0.5-r7 as well)."""
+        self.run_node(r"""
+const hears = []; let there = true; props['/Engine/Deck1/Track/SongLoaded'] = {get state() { return there }, set state(v) { if (v !== there) { there = v; hears.forEach(f => f()) } }, stateChanged: {connect(f) { hears.push(f) }}};
+""" + self.LOADS + r"""
+tell(on({})); go(5000); assert.equal(touch1.state, true); assert.equal(hears.length, 1, 'one listener, however often the page looks');
+for (let i = 0; i < 3; i++) {
+    const from = clock; loaded1.state = false; pos1.unnormalized = 0; loaded1.state = true; go(16);
+    assert.deepEqual(touch1.writes.filter(w => w[0] >= from).map(w => w[1]), [false, true], 'let go of, and touched for the new song'); go(1000);
+}
+// The song goes and nothing follows; and a deck that is the DJ's is not touched for it.
+loaded1.state = false; assert.equal(touch1.state, false, 'at once'); go(500); assert.equal(touch1.state, false);
+loaded1.state = true; tell(Object.assign({}, silent, {heard: false, signal: false, locked: false})); go(3000); assert.equal(touch1.state, false); const n = touch1.writes.length; loaded1.state = false; loaded1.state = true; go(500); assert.equal(touch1.writes.length, n);
 """)
 
     def test_the_first_song_of_an_evening_starts_with_the_first_place_that_is_read(self):

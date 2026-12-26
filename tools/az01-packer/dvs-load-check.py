@@ -1,6 +1,6 @@
 """A song is loaded on a deck that a control record drives: how long after Engine has it is it heard? By the sound at the output of the real Engine (#506).
 
-    [LOAD=moved] [LOAD_MOST=<ms>] [SBX_PRELOAD=<stem-fx-slow.so>] SBX_NO_DRAW=1 SBX_REC_S=150 SBX_LIMIT=330 SBX_REC=/tmp/feel.rec SBX_ASK=tools/az01-packer/dvs-load-check.py \\
+    [LOAD=moved|many] [LOAD_MOST=<ms>] [SBX_PRELOAD=<stem-fx-slow.so>] SBX_NO_DRAW=1 SBX_REC_S=150 SBX_LIMIT=330 SBX_REC=/tmp/feel.rec SBX_ASK=tools/az01-packer/dvs-load-check.py \\
         tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
 
 Since 5.4.0.5-r8 a new song stood silent for up to two seconds although the record ran: the page wanted to know first where the needle is (Track start), and its question to the
@@ -10,6 +10,8 @@ these files waits 30 ms), and on two decks at once. Every song is a tone of its 
 LOAD=moved: the one thing nobody can hear. The record stands, the needle is lifted from it and put down near its edge, where the track has to wait, with another song on the deck;
 then the motor goes on. How much of the song is heard before the place is read, and does it start at the right moment afterwards? And the questions that the page asks the service
 are counted: with no needle down, while a record runs, and while a deck waits for its Track start.
+LOAD=many: 30 songs in a row while the record runs, each at another moment between two looks of the page. The page looks at a deck every 16 ms; a song that followed another faster than
+that was not seen as a new one, so the platter was not touched for it, and Engine took 0.12 s instead of 0.02 until it was heard (5.4.0.5-r7 to r9: every fourth or so).
 """
 import http.server
 import os
@@ -115,6 +117,15 @@ def session(ask, choose):
     return s
 
 
+def many(ask, choose):
+    s = Session(ask); s.load("the first song, before the needle", 0.3, sounds=1.5); s.up(1.5); s.needle(40, steady(1.0, 3.0)); s.other = [(UP, 30.0), (30.0, None)]
+    ask.js('[1].forEach(n => { const t = tr("/Engine/Deck1/ExternalScratchWheelTouch"); t.stateChanged.connect(() => fz.push([Date.now(), t.state ? 101 : 102, 1])) }); 1')
+    for k in range(30):
+        s.load("in a row, %d" % (k + 1), s.t); s.more(steady(1.0, 1.9 + 0.0071 * k))
+    s.up(0.5)
+    return s
+
+
 def onset(x, rate, hz, a, b):
     """s of the first sound of this tone between a and b, or None: its strength in pieces of 4 ms, one every ms."""
     n, step = int(0.004 * rate), int(0.001 * rate); i = np.arange(max(0, int(a * rate)), min(len(x) - n, int(b * rate)), step)
@@ -207,7 +218,7 @@ def run(ask):
     if os.environ.get("LOAD") == "moved":
         moved(ask, choose)
         return questions(ask)
-    s = session(ask, choose)
+    s = (many if os.environ.get("LOAD") == "many" else session)(ask, choose)
     ask.record("serato_2a", s.moves + [(UP, 1.0)])
     ask.record("traktor_a", [s.other[0], (30.0, steady(1.0, s.t - s.other[0][1] - 0.5)), (UP, 0.5)], SECOND)
     clock, over = [], threading.Event()
@@ -243,3 +254,7 @@ def run(ask):
         late.append((c["name"], ms, 1000 * (got[0] - c["at"])))
         ask.check(ms < MOST and (not c.get("waits") or ms > -40), "%-75s heard %5.0f ms later (it took %.0f ms to load)" % (c["name"], ms, 1000 * (got[0] - c["at"])))
     ask.say("RESULT " + " ".join("%.0f" % ms for _, ms, _ in late))
+    if os.environ.get("LOAD") == "many":
+        ms = np.array([m for _, m, _ in late[1:]]); on = [t for t, n, _ in has if n == 101]; songs = [t for t, n, up in has if n == 1 and up][1:]
+        ask.say("the page touches the platter for the new song after %s ms" % " ".join("%.0f" % min([t - h for t in on if t >= h - 60] or [9999]) for h in songs))
+        ask.check((ms > 60).sum() == 0, "30 songs in a row: heard after %.0f ms at the median, %.0f at the most; %d later than 60 ms" % (np.median(ms), ms.max(), (ms > 60).sum()))

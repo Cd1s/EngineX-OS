@@ -2009,8 +2009,18 @@ SERVICES_MAIN = """
 				anew: true, placeAt: 0, soundsAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
+			// One song can follow another faster than the timer looks. The empty deck was never seen then and the platter not touched anew, and Engine took 0.12 s until the
+			// new song was heard, instead of 0.02 (#506).
+			const t = scDvsAt[d].loaded
+			if (t && t.stateChanged) t.stateChanged.connect(function() { if (!t.state) scDvsSongGone(d) })
 		}
 		return scDvsAt[d]
+	}
+	function scDvsSongGone(d) {
+		const st = scDvsAt[d]
+		scDvsReleaseDeck(d)
+		st.unplacedAt = 0
+		st.leftAt = NaN
 	}
 	// #506: the deck's own platter. Its touch and the record hold the deck by the same property, so a hand that brushed the platter let go of the
 	// record: the track stood still for a moment. JogWheel.qml passes no touch on while this says that a record holds the deck.
@@ -2360,12 +2370,7 @@ SERVICES_MAIN = """
 		}
 		if (ds && ds.active && (heard || st.engaged)) scDvsRecordIs(st, ds, now)
 		st.asks = heard && ds.leadMs > 0 && !scDvsPlaced(st, ds) && now - st.soundsAt < root.scDvsPlaceMs // the service does not count it as news
-		if (!st.loaded || !st.loaded.state || !st.mv) {
-			scDvsReleaseDeck(d)
-			st.unplacedAt = 0
-			st.leftAt = NaN
-			return
-		}
+		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsSongGone(d); return }
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) {
 			st.placeOf = null
