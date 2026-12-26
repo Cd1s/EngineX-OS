@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -286,5 +287,25 @@ func TestLinkedDecksListWithASilentDeck(t *testing.T) {
 	status, got := d.ask(d.request(d.ids[0]))
 	if took := time.Since(t0); status != http.StatusTooManyRequests || took > 700*time.Millisecond {
 		t.Fatalf("status %d, %s after %v", status, states(got), took)
+	}
+}
+
+// The unit's own Engine Link id comes with the screen's settings poll, on every model and in every layout, and from
+// nowhere on the network. Without it a console with no linked view on answered a linked deck about nothing on its drives.
+func TestOwnLinkIDComesWithTheScreensPoll(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	poll := func(from string) {
+		r := httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+		r.RemoteAddr = from
+		r.Header.Set("X-EngineX-Link", "{"+strings.ToUpper(linkFileOwner)+"}")
+		s.uiStatus(httptest.NewRecorder(), r)
+	}
+	poll("192.168.1.20:40000")
+	if id := s.ownLinkUUID(); id != "" {
+		t.Fatalf("believed from the network: %q", id)
+	}
+	poll("127.0.0.1:40000")
+	if id := s.ownLinkUUID(); id != linkFileOwner {
+		t.Fatalf("own id %q, want %q", id, linkFileOwner)
 	}
 }

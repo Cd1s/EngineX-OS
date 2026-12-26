@@ -2147,6 +2147,11 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		relay        relayConfigStatus
 		tunnelStatus TunnelStatus
 	)
+	// The screen's own poll says which deck of the Engine Link this unit is (only the unit itself is believed). Without
+	// it a console with no linked view on could not answer a linked deck about its own drives.
+	if r.URL.Path == "/v1/enginex/ui" && writeBackFromDeck(r) {
+		s.observeLinkHeader(r)
+	}
 	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
 		s.migrateLinkedViewLocked()
