@@ -250,12 +250,12 @@ int main(void) {
     printf("list-link: no picture, not rekordbox's, or filled already: nothing is made up: PASS\n");
 
     // Only the list's thread. A LOAD sees the row as it is.
-    assert(!on("TrackLoad", 14, net) && !on("J:Importingtrac", 14, net) && !on("SceneGraph", 14, net) && count() == 3);
+    assert(!on("TrackLoad", 14, net) && !on("J:Importingtrac", 14, net) && count() == 3);
     // The other deck's internal library has nothing of rekordbox's.
     static const char unknown[] = "net://aaaa0001-1111-2222-3333-444455556666/(Unknown)/Engine Library/Database2/m.db";
     struct row internal = {unknown, 14, 1, NULL, 0};
     assert(!drawn(&internal, 0) && count() == 3);
-    printf("list-link: LOAD, import and screen threads and internal libraries are left alone: PASS\n");
+    printf("list-link: LOAD and import threads and internal libraries are left alone: PASS\n");
 
     // Two threads read one row at once: one question, and both have the answer.
     answer(SLOW);
@@ -279,6 +279,8 @@ int main(void) {
     assert(on_screen(16, net).got && count() == 5);
     answer(PICTURE);
     assert(on_screen(15, net).got && on_screen(10, net).got && count() == 5);
+    // The newer models read rows on the drawing thread: it has what the screen thread has, from memory.
+    assert(on("SceneGraph", 15, net) && on("SceneGraph", 16, net) && count() == 5);
     // Rows rekordbox did not make, and libraries the list's thread has not been in, are not asked from the screen.
     static const char elsewhere[] = "net://cccc0001-1111-2222-3333-444455556666/OTHER/Engine Library/Database2/m.db";
     assert(!on_screen(17, elsewhere).got && !on_screen(17, unknown).got);

@@ -15,12 +15,14 @@
 //      thread ONLY (dynamically checked prctl(PR_GET_NAME) == "Thread (pooled)" and
 //      SCHED_OTHER), synthesizes isAnalyzed = 1 and overviewWaveFormData (from the same
 //      RAM LRU) while keeping m.db isAnalyzed = 0 on disk and NEVER altering deck-load
-//      threads (TrackLoad*, J:Searchingtrac, J:Fetchingperfo, J:Importingtrac, SceneGraph).
+//      threads (TrackLoad*, J:Searchingtrac, J:Fetchingperfo, J:Importingtrac) or, for a drive's
+//      own rows, SceneGraph.
 //   4. The same for the list of a rekordbox stick in a linked deck (Engine Link, "net://<deck>/<volume>/..."): this deck
 //      has no ANLZ files, so the overview comes from this deck's service (rekordbox_list_link.h), which has the deck
 //      with the stick make the same picture. Only rows that deck has a picture for are answered. Engine's screen thread
-//      reads a list's row itself when it gets there before the list's own thread, which then leaves the row alone: there a
-//      linked row is answered from memory only, and a row not there yet is fetched by a thread of ours for its next read.
+//      (on the newer models its drawing thread, SceneGraph, too) reads a list's row itself when it gets there before the
+//      list's own thread, which then leaves the row alone: there a linked row is answered from memory only, and a row not
+//      there yet is fetched by a thread of ours for its next read.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1947,7 +1949,8 @@ static int sc_rbb_reader_thread(void) {
             memset(comm, 0, sizeof comm);
             if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0) {
                 if (!strcmp(comm, "Thread (pooled)")) kind = SC_RBB_THREAD_LIST;
-                else if (!strcmp(comm, "EMain") || !strcmp(comm, "EPlanckApp")) kind = SC_RBB_THREAD_SCREEN;
+                // The newer models (64-bit Engine) read a list's rows on the drawing thread, too.
+                else if (!strcmp(comm, "EMain") || !strcmp(comm, "EPlanckApp") || !strcmp(comm, "SceneGraph")) kind = SC_RBB_THREAD_SCREEN;
             }
         }
         if (use_cache) {
