@@ -258,7 +258,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	defer s.logsMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), logDownloadTimeout)
 	defer cancel()
-	header := []byte(formatAudioXrunsHeader(readAudioXruns()))
+	header := []byte(formatAudioXrunsHeader(readAudioXruns()) + dvsLogHeader())
 	storageLimit := logStorageLimit
 	if rem := logDownloadLimit - len(header); storageLimit > rem {
 		storageLimit = rem

@@ -31277,6 +31277,53 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
 
+    def test_a_deck_beside_a_turning_record_says_why(self):
+        """#506: a PRIME 4 owner's Deck 4 stood for nine minutes beside a turning control record, and nothing on the unit said why. The record service has a word for it
+        (one side of the record does not arrive, a record it does not know, sound that is none), and the screen has a sentence for each, in four languages, with the deck."""
+        repo = Path(__file__).resolve().parents[2]
+        src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        page = (repo / "pkg/webui/index.html").read_text(encoding="utf-8")
+        words = re.findall(r'\[DVS_WHY_[A-Z]+\] = "([a-z]+)"', (repo / "tools/dvs/dvsd.c").read_text(encoding="utf-8"))
+        kinds = re.search(r"DVS_WHY_NOTHING = 0,(.*?)DVS_WHY_KINDS", (repo / "tools/dvs/dvs_why.h").read_text(encoding="utf-8"), re.S)[1]
+        self.assertEqual(len(words), len(re.findall(r"^\s*DVS_WHY_", kinds, re.M)))
+        functions = {n: PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsWhy", "scDvsWhyText", "scDvsMissingText", "scDvsMissingTell")}
+        said = dict(re.findall(r'case "([a-z]+)": return scT\("(.*?)"\)\.replace\("%1", deck\)', functions["scDvsWhyText"]))
+        self.assertEqual(sorted(said), sorted(words))
+        for word, text in said.items():
+            self.assertEqual(len(set(rows[text])), 4, word)
+            self.assertTrue(all(row.count("%1") == 1 for row in rows[text]), word)
+            self.assertRegex(page, r"(?m)^dvsWhy_%s:\[" % word)
+        self.assertEqual(src.count("/^(left|right|record|sound)"), 2)
+        self.assertEqual(sorted(words), ["left", "record", "right", "sound"])
+        script = '''const assert = require("node:assert/strict");
+let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "off", scDvsSnap = null, restarts = 0;
+const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b", 3: "c", 4: "d"}, line = {};
+const scLineKeepOnLine = d => !!line[d];
+%s
+const root = {scDvsAnyActive: true, scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsWhy};
+const decks = (...a) => { scDvsSnap = {}; a.forEach((why, i) => { scDvsSnap[i + 1] = {deck: i + 1, active: why !== null, why: why || undefined} }) };
+function tell(word, shown, is) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, shown); assert.equal(scDvsMissing, is); return scDvsMissingText() }
+assert.equal(tell("", false, ""), ""); // nothing is known yet
+decks(null, null, "", ""); assert.equal(tell("", false, ""), "");
+decks(null, null, "", "left");
+assert.match(tell("", true, "left4"), /^Deck 4: only the left side of its record arrives, the right side is silent/);
+tell("", false, "left4"); // it stands there, and is not said over and over
+song[3] = "other"; tell("", false, "left4"); // another deck's song
+song[4] = "new"; tell("", true, "left4"); // the DJ is about to use this deck
+line[4] = true; assert.equal(tell("", false, ""), ""); // on LINE the DJ hears the input itself
+line[4] = false; tell("", true, "left4");
+decks(null, null, "record", "left"); assert.match(tell("", true, "record3"), /^Deck 3: its control record is not recognised/);
+line[3] = true; tell("", true, "left4"); line[3] = false;
+decks(null, null, "", "sound"); assert.match(tell("", true, "sound4"), /^Deck 4: there is sound on its input, but no control record/);
+assert.match(tell("mic2", true, "mic2"), /^Only MIC 1/); // what the hook knows of its sockets comes first
+decks(null, null, "", ""); assert.equal(tell("", false, ""), "");
+decks("right"); assert.match(tell("", true, "right1"), /^Deck 1: only the right side/);
+root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes off: the last status is an old one
+''' % "\n".join(functions.values())
+        run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-1500:])
+
     def test_a_silent_input_is_said_in_plain_words(self):
         """#333, SC LIVE 4: a deck whose turntable cannot arrive (the switch on the back, one of two cables) says so on the screen: the decoder's words and
         the page's are the same, each has its sentence in four languages, and it is the one the Web Console shows."""

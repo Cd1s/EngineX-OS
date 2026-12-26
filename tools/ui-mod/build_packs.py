@@ -2094,7 +2094,27 @@ SERVICES_MAIN = """
 	// the DJ is about to use it.
 	property bool scDvsMissingShown: false
 	property string scDvsMissingSaid: ""
+	// The same for one deck, in the record service's word (dvs_why.h) and with its number: something arrives on its input, and no place is read from it (#506).
+	// Not while its channel is on LINE: there the DJ hears the input itself, and an ordinary record is as welcome as any.
+	function scDvsWhy() {
+		for (let d = 1; d <= 4; d++) {
+			const ds = scDvsSnap ? scDvsSnap[d] : null
+			if (ds && ds.active && ds.why && !scLineKeepOnLine(d)) return String(ds.why) + d
+		}
+		return ""
+	}
+	function scDvsWhyText(word) {
+		const deck = word.slice(-1)
+		switch (word.slice(0, -1)) {
+		case "left": return scT("Deck %1: only the left side of its record arrives, the right side is silent: check the needle, the headshell and the plug.").replace("%1", deck)
+		case "right": return scT("Deck %1: only the right side of its record arrives, the left side is silent: check the needle, the headshell and the plug.").replace("%1", deck)
+		case "record": return scT("Deck %1: its control record is not recognised: clean the needle, or set its DVS to Auto.").replace("%1", deck)
+		case "sound": return scT("Deck %1: there is sound on its input, but no control record in it. For other music, set its DVS to Off.").replace("%1", deck)
+		}
+		return ""
+	}
 	function scDvsMissingText() {
+		if (/^(left|right|record|sound)[1-4]$/.test(scDvsMissing)) return scDvsWhyText(scDvsMissing)
 		switch (scDvsMissing) {
 		case "aux": return scT("Nothing arrives on AUX. If its record is turning, put the switch on the back at AUX: it stands at MIC 2.")
 		case "auxcut": return scT("AUX is cut off while the switch on the back stands at MIC 2: put it at AUX.")
@@ -2106,8 +2126,10 @@ SERVICES_MAIN = """
 		return ""
 	}
 	function scDvsMissingTell(word) {
+		if (word === "" && root.scDvsAnyActive) word = root.scDvsWhy()
 		scDvsMissing = word
-		const decks = word === "oneonly" ? [1, 2] : word.indexOf("aux") === 0 && scDvsDeck1 !== "off" ? [1] : [2]
+		const own = /^(left|right|record|sound)([1-4])$/.exec(word)
+		const decks = own ? [Number(own[2])] : word === "oneonly" ? [1, 2] : word.indexOf("aux") === 0 && scDvsDeck1 !== "off" ? [1] : [2]
 		const song = d => ["/Track/TrackNetworkPath", "/Track/TrackUri"].map(p => root.scTr("/Engine/Deck" + d + p)).map(t => t ? String(t.string) : "").join(" ") // a streamed one has no path
 		const said = scDvsMissingText() === "" ? "" : [word].concat(decks.map(song)).join(" | ")
 		if (said === scDvsMissingSaid) return
