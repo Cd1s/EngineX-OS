@@ -1497,6 +1497,40 @@ func TestMasterComesBackFromACDJThatIsSwitchedOff(t *testing.T) {
 	if says(2, 0xc4); !ours() {
 		t.Fatal("the CDJ is back as player 2, and nobody is MASTER")
 	}
+	// Only its cable was out: the CDJ is MASTER all along, ours took it meanwhile, and one of them has to give way.
+	says(2, 0xe4)
+	e.LeaveMaster()
+	for until := time.Now().Add(3 * time.Second); !ours(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the CDJ is out of hearing, and nobody is MASTER")
+		}
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the cable is in again: the CDJ says MASTER, and so do we")
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the CDJ says MASTER, and we took it back")
+	}
+	// The same when the next deck of ours starts before the ten seconds are over: nobody answers, so it claims MASTER.
+	if e.ClaimMaster(); !ours() {
+		t.Fatal("MASTER claimed, and it is not ours")
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the cable is in again: the CDJ says MASTER, and so do we, after a deck of ours claimed it")
+	}
+	if says(2, 0xc4); !ours() {
+		t.Fatal("the CDJ gave MASTER up, our deck plays, and nobody is MASTER")
+	}
+	// What a CDJ gave us stays ours, also when it says for a moment longer that it is MASTER.
+	says(2, 0xe4)
+	e.LeaveMaster()
+	_ = e.RequestMaster(cdj)
+	r.mu.Lock()
+	r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // as receiveBeats notes the answer
+	r.mu.Unlock()
+	if says(2, 0xe4); !ours() {
+		t.Fatal("the CDJ gave MASTER to us, and we gave it back")
+	}
 }
 
 // peerStatus is another player's status packet as far as the handoff reads it.

@@ -325,7 +325,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 		r.songLocked(d.File)
 	}
 	if !d.Master {
-		r.handoff, r.yielded = 0, false
+		r.handoff, r.yielded, r.bySilence = 0, false, false
 	}
 	old, oldPlayers := r.player, r.players
 	if renumber {
@@ -375,7 +375,7 @@ func (e *Exporter) RequestMaster(ip net.IP) error {
 	// what a handoff is there to avoid. No answer for half a second: ask again
 	// (heardLocked), the request is one UDP packet.
 	now := time.Now()
-	r.yielded, r.asked, r.claimAt, r.askUntil = false, now, now.Add(masterWait), now.Add(masterAsk)
+	r.yielded, r.bySilence, r.asked, r.claimAt, r.askUntil = false, false, now, now.Add(masterWait), now.Add(masterAsk)
 	r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 	return nil
 }
@@ -392,6 +392,7 @@ func (e *Exporter) ClaimMaster() {
 	}
 	r.mu.Lock()
 	r.yielded, r.claimAt, r.askUntil = false, time.Time{}, time.Time{}
+	r.bySilence = r.bySilence || len(r.masters) > 0 // the player that has it does not answer, and never let go of it
 	r.mu.Unlock()
 }
 
@@ -633,6 +634,7 @@ type exportRun struct {
 	// asked, claimAt, askUntil: see RequestMaster. syncN is our sync counter
 	// (status bytes 84-87), syncMax the largest another player reported.
 	yielded                  bool
+	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
@@ -1580,7 +1582,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 			delete(r.masters, number)
 			// A paused deck leaves it vacant, as a paused CDJ would (MASTER pressed takes it).
 			if r.yielded && !r.peerMasterLocked(now) && r.leadPlaysLocked() {
-				r.yielded = false
+				r.yielded, r.bySilence = false, false
 			}
 		}
 		return
@@ -1599,7 +1601,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	case r.oursLocked(to):
 		// It hands master to us: claim it now. The request is settled, so a late
 		// or repeated answer to it changes nothing any more.
-		r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, now
+		r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, now
 	case r.handoff != 0 && number == r.handoff:
 		r.yielded, r.handoff, r.askUntil = true, 0, time.Time{} // the player we agreed to has taken it
 	case r.deck.Master && !r.yielded && r.handoff == 0 && !bytes.HasPrefix(b[11:], []byte("EngineX")):
@@ -1614,6 +1616,10 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 			// on ours: a CDJ would not take it, so neither do we (rekordbox's Link panel
 			// showed our paused deck as MASTER next to its own).
 			r.yielded = true
+		case r.bySilence:
+			// It was only out of hearing (its cable, a switch that started again) and is MASTER still: it keeps it. A CDJ-3000 does
+			// not let go of it when it hears ours, so both said that they are MASTER for good.
+			r.yielded, r.bySilence = true, false
 		}
 	}
 }
@@ -1645,7 +1651,7 @@ func (r *exportRun) masterLeftLocked(now time.Time) {
 		}
 	}
 	if r.yielded && r.handoff == 0 && len(r.masters) == 0 && r.leadPlaysLocked() {
-		r.yielded = false
+		r.yielded, r.bySilence = false, true
 		r.wakeStatus()
 	}
 }
@@ -1669,7 +1675,7 @@ func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
 			if time.Now().Before(r.askUntil) { // an answer to our request, once
-				r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
+				r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
 				r.wakeStatus()
 			}
 			r.mu.Unlock()
@@ -1731,7 +1737,7 @@ func (r *exportRun) applySyncControlLocked(b []byte) {
 				r.decks[i].Master = true
 			}
 		}
-		r.yielded, r.handoff, r.askUntil = false, 0, time.Time{}
+		r.yielded, r.bySilence, r.handoff, r.askUntil = false, false, 0, time.Time{}
 	}
 	r.wakeStatus()
 	r.wakeBeat()

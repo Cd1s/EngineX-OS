@@ -304,7 +304,7 @@ func (e *Exporter) SetUnit(d ExportDeck, pressed bool) {
 		case held && !r.wasMaster && !now.Before(r.askUntil) && now.Sub(r.granted) > masterWait:
 			r.yielded = true
 		case !held && r.yielded && d.Playing && r.handoff == 0:
-			r.yielded = false
+			r.yielded, r.bySilence = false, true
 		}
 		r.mu.Unlock()
 	}
