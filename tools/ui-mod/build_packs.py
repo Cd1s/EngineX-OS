@@ -9715,7 +9715,7 @@ SERVICES_MAIN = """
 		scMaestroMod = v.maestroMod || ""
 		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
 		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
-		scSamplerOutput() // a list left by a power cut in the other layout
+		if (typeof scSamplerOutput === "function") scSamplerOutput() // a list left by a power cut in the other layout
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
 		scConsoleLine = scConsoleLineBoard && !!v.consoleLineView
