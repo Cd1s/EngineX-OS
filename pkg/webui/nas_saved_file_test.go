@@ -67,6 +67,12 @@ func TestSavedNASFileThatIsNoSongGoes(t *testing.T) {
 		{"half of something else", ".flac", bytes.Repeat([]byte{0x9c, 3, 0x41, 0}, 9000), false},
 		{"something in front of the first frame", ".mp3", append(bytes.Repeat([]byte{1, 2}, 2000), mp3(1)...), true},
 		{"MPEG layer II", ".mp3", mp3(2), true},
+		{"a PDF", ".wav", append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), make([]byte, 9000)...), false},
+		{"a ZIP", ".aiff", append([]byte("PK\x03\x04"), make([]byte, 9000)...), false},
+		{"a picture", ".m4a", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 9000)...), false},
+		{"AAC without a box around it", ".aac", bytes.Repeat(append([]byte{0xff, 0xf1, 0x50, 0x80}, make([]byte, 300)...), 9), true},
+		{"a long WAV", ".wav", append([]byte("RF64\xff\xff\xff\xffWAVEds64"), make([]byte, 9000)...), true},
+		{"an M4A", ".m4a", append([]byte("\x00\x00\x00\x20ftypM4A "), make([]byte, 9000)...), true},
 		{"a WAV", ".mp3", testaudio.WAV(testaudio.Song(1)), true},
 		{"a kind that nobody here knows", ".wma", bytes.Repeat([]byte{0x30, 0x26, 0xb2, 0x75, 0}, 900), true},
 	} {

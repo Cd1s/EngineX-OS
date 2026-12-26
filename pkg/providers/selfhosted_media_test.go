@@ -28,6 +28,8 @@ func TestNASBadMediaPreservesCachedTrack(t *testing.T) {
 			{"empty", "audio/wav", ""},
 			{"a page that says nothing of its kind", "", "\n<!DOCTYPE html><html>Sign in</html>"},
 			{"a message as a file", "application/octet-stream", `{"error":"token expired"}`},
+			{"plain words", "", "Access denied"},
+			{"a binary answer", "application/octet-stream", "PK\x03\x04\x14\x00\x00\x00 and so on, no sound"},
 		} {
 			t.Run(server.proto+"/"+bad.name, func(t *testing.T) {
 				dir := t.TempDir()
