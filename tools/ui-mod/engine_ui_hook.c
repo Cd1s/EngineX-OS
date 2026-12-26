@@ -5001,7 +5001,7 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
         dvs_refresh_deck_bindings_locked(dvs_bind_board, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
         pthread_mutex_unlock(&dvs_bind_mu);
-        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
+        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 10 dB quieter\n", (unsigned)(now_ms - mi_change.since));
     }
     if (mi_change.state != before && (mi_change.state == MI_SECOND || mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED)) {
         /* The hardware is seen to have changed over, and has sent its idea of the CUE and the FX select lights, going there and coming back. */
@@ -5009,9 +5009,9 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
     }
     if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 6 dB in 4 s of music" : "");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 10 dB in 6 s of music" : "");
     if (before == MI_ASKED2 && mi_change.state == MI_SECOND && mi_change.stays == MI_BACKS)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 10 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
     const int other = MI_GET(mi_other), taken = in && !(alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take));

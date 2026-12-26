@@ -17,7 +17,7 @@
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
 #   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4), on JC11, JC11S and JP24; on AUX and on MIC 1 / MIC 2 (decks 1/2) on JP21
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
-#       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
+#       sockets give (no louder moment, no click, a short gap, 10 dB less while it is on) and at the CUE button
 #   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
 #   SBX_KEEP=1 ... Deck 4 plays from the record on CH4 while DVS goes on and off for Deck 3: dvs-keep-check.py listens whether it goes on
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
