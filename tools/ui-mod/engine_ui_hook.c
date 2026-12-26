@@ -117,6 +117,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "song_guard.h"
 #include "sound_gap.h"
 #include "flush_zero.h"
+#include "field_guard.h"
 #include "lean_mix.h"
 #include "stem_fx.h"
 #include "sync_phase.h"
@@ -5387,6 +5388,8 @@ struct engine_build {
     uint32_t tt_bpm_slot, tt_bpm_fn, tt_task_slot, tt_task_fn, tt_save[2];
     uint16_t tt_invoker;
     uint32_t tt_cover_slot, tt_cover_fn; // the same for ReimportTrackMetadataJob, which makes a new song's cover (#584)
+    // field_guard.h: the functions that decode a library row's beatData and its overview from the uncompressed bytes. 0: not verified.
+    uint32_t beat_decode_fn, overview_decode_fn;
 };
 static const struct engine_build *build;
 
@@ -10539,6 +10542,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0, .dvs_touch_fn = 0x109f784, .dvs_join_fn = 0xf851e0, .dvs_deck_slot = 0x2e1cd18, .dvs_deck_fn = 0xf765c4,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
      .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138, .tt_cover_slot = 0x2eadbb0 + 0xa0, .tt_cover_fn = 0xcafa10,
+     .beat_decode_fn = 0x192d0e0, .overview_decode_fn = 0xdc51d0,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
      .recorder_wav_write_prefix_size = 16,
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
@@ -10769,6 +10773,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4, .dvs_touch_fn = 0xfe3be0, .dvs_join_fn = 0xebe6e0, .dvs_deck_slot = 0x2c8afa4, .dvs_deck_fn = 0xea0b5c,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
      .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac, .tt_cover_slot = 0x2cce010 + 0x50, .tt_cover_fn = 0xbeb774,
+     .beat_decode_fn = 0x18ba8e8, .overview_decode_fn = 0xd11ce4,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -10846,6 +10851,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758, .dvs_touch_fn = 0xff4b20, .dvs_join_fn = 0xecbfd8, .dvs_deck_slot = 0x2d0c704, .dvs_deck_fn = 0xeb3bfc,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
      .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac, .tt_cover_slot = 0x2d4f840 + 0x50, .tt_cover_fn = 0xbf2c78,
+     .beat_decode_fn = 0x193f5b4, .overview_decode_fn = 0xd18d1c,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -10955,6 +10961,7 @@ static void install_drive_protect_hook(uintptr_t base, size_t page);
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
 #endif
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
+static void install_field_guard(uintptr_t base, size_t page);
 static void install_dvs_scratch(uintptr_t base, size_t page);
 static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static int install_library_analyze(uintptr_t base, size_t page, const char *path);
@@ -12618,6 +12625,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_jp24_lc6000_hook(base, page);
 #endif
     install_recorder_stop_guard(base, page);
+    install_field_guard(base, page);
     install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
 #if defined(__aarch64__)
@@ -19182,6 +19190,39 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
     }
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)stock, __ATOMIC_RELEASE);
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);
+}
+
+// field_guard.h: a library row whose beat grid or overview names more than it holds reaches Engine as an empty one.
+static void (*field_decode_original[2])(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t);
+static void field_decode(int overview, void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) {
+    static const struct sc_fg_bytes none;
+    if (!(overview ? sc_fg_overview_fits(bytes->ptr, bytes->size) : sc_fg_beats_fit(bytes->ptr, bytes->size))) {
+        fprintf(stderr, "engine-ui-hook: a song's %s in its library is damaged: taken as not there\n", overview ? "overview waveform" : "beat grid");
+        bytes = &none;
+    }
+    field_decode_original[overview](self, bytes, r2, r3);
+}
+static void field_decode_beats(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { field_decode(0, self, bytes, r2, r3); }
+static void field_decode_overview(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { field_decode(1, self, bytes, r2, r3); }
+
+static void install_field_guard(uintptr_t base, size_t page) {
+    if (!hf_on(HF_FIELD_GUARD)) return;
+#if defined(__aarch64__)
+    static const uint32_t prefix[2][4] = {{0xd503233f, 0xd10283ff, 0xf000afc2, 0xf9438842}, {0xd503233f, 0xd102c3ff, 0xf0010b02, 0xf9438842}};
+    const unsigned skip = 0;
+#else
+    // 32 bit: both start with the same two loads of a literal. They stay, and what they put into r2 and r3 is handed through.
+    static const uint32_t prefix[2][4] = {{0xe59f25f8, 0xe59f35f8, 0xe16d42f4, 0xe1cda1f8}, {0xe59f2578, 0xe59f3578, 0xe16d42f4, 0xe1cda1f8}};
+    const unsigned skip = 8;
+#endif
+    const uint32_t fn[2] = {build->beat_decode_fn, build->overview_decode_fn};
+    void (*const guard[2])(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t) = {field_decode_beats, field_decode_overview};
+    for (int i = 0; i < 2; i++)
+        if (!fn[i] || memcmp((const void *)(base + fn[i]), prefix[i], sizeof prefix[i])) return;
+    for (int i = 0; i < 2; i++)
+        if (!(field_decode_original[i] = function_trampoline(base + fn[i] + skip, page))) return;
+    for (int i = 0; i < 2; i++) redirect_function(HF_FIELD_GUARD, base + fn[i] + skip, guard[i], page);
+    fprintf(stderr, "engine-ui-hook: damaged beat grids and overviews of a library are taken as not there\n");
 }
 
 static void install_recorder_stop_guard(uintptr_t base, size_t page) {

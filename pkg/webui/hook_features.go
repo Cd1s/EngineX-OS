@@ -56,6 +56,7 @@ var hookFeatures = []hookFeature{
 	{Name: "mount-hook", Group: "drives", Reboot: true, Gen2: true, About: "edisksd preload: converts rekordbox exports and repairs Engine libraries on sticks"},
 	{Name: "internal-heal", Group: "drives", About: "engine-guardian before each Engine start: the internal library's m.db without reserved page bytes (Engine 5.3.0 cannot attach other libraries otherwise)"},
 	{Name: "drive-protect", Group: "drives", About: "Engine's own copy of a loaded local track: keeps a /data headroom (min(256 MiB, a quarter of /data)) and skips its per-2-MiB fdatasync; after Eject anyway a deck that plays from a complete copy of its track (up to 150 MiB) keeps playing; Link tracks untouched; off = factory firmware behavior"},
+	{Name: "field-guard", Group: "drives", About: "a song whose beat grid or overview waveform in the library names more than the field holds (written by other software, or a bad card) is taken as having none; the official software writes past its memory or stops"},
 	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Auto-Gain, Soft Clipper, Live Stream tap"},
 	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Selectable Line output levels (0.316/1.228 V) and inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
 	{Name: "reverb-tail", Group: "audio", About: "#207/#369: stock Reverb (Classic) decays up to ~28 s above 82 % while ON, plus optional adjustable FX-OFF tail (5-8 s / 8-12 s / Follow Knob), all-in-ones only"},
