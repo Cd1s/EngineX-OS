@@ -10,6 +10,9 @@ Cases (AM_CASES, default "list"):
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   back    the way back to the song's own tempo over 4, 8 and 16 bars of the song that is heard
+  starts  PLAY on a deck with SYNC, again and again: do its beats fall on those of the deck that plays, with SYNC lit before and pressed after the jump?
+  before  a unit with two decks, chosen in the middle of a set: the song that was mixed out before is still on the other deck, and the next one comes in there
+  lit     the DJ has lit SYNC on every deck before the first song (#590): in time, SYNC stays lit, and the tempo goes back all the same
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
   why     a fader or the crossfader keeps the next song from being heard: the screen says which one, in time, and it is mixed in once that is done
   open    a unit that mixes in Engine: what the page says about a deck (it can be heard) against what comes out, for faders, crossfader, sides, reverse
@@ -514,6 +517,140 @@ def case_back(names, ends):
         check(abs(beats - 4 * bars) <= max(1.5, bars * 0.1), "%s: that many bars" % what, "%.1f beats" % beats)
         check(way[-1][1]["speed"] == 0.5 and abs(way[-1][1]["bpm"] - way[-1][1]["own"]) < 0.02, "%s: exactly its own tempo" % what, "%.3f of %.3f" % (way[-1][1]["bpm"], way[-1][1]["own"]))
         quiet_decks()
+
+
+def case_before(names, ends):
+    """A set by hand on a unit with two decks (#590): a song on deck 1, then one on deck 2, deck 1 stopped with its song still on it. Now Auto Mix is chosen."""
+    mode(0)
+    for q in ("autoMixSync=1", "autoMixBars=4", "autoMixReturn=1&autoMixReturnBars=4"):
+        ui(q)
+    begin(names[0], 1)  # 72 s long
+    time.sleep(63)
+    begin(names[4], 2)
+    time.sleep(1.5)
+    tr("/Engine/Deck1/Play", False)
+    time.sleep(1)
+    say("INFO", "before Auto Mix is chosen", js("[1,2].map(d=>String(tr('/Engine/Deck'+d+'/Track/FileName').string)+' '+tr('/Engine/Deck'+d+'/PlayState').state)"))
+    check(mode(2), "Auto Mix is chosen")
+    w = Watch()
+    w.start()
+    mix = w.wait(lambda v: v["phase"] == "mix", 75)
+    check(mix and mix["into"] == 1 and mix["decks"][0]["song"] == names[5], "the next song comes in on the deck of the song that was played before",
+          (mix or w.last())["decks"] if not mix or mix["into"] != 1 else "%s, in time %s" % (mix["decks"][0]["song"], mix["inTime"]))
+    w.stop = True
+    quiet_decks()
+
+
+def case_lit(names, ends):
+    check(mode(2), "Auto Mix is chosen")
+    for q in ("autoMixSync=1", "autoMixBars=2", "autoMixReturn=1&autoMixReturnBars=4"):
+        ui(q)
+    three = names[5:8]  # 116, 120 and 124
+    w = Watch()
+    w.start()
+    begin(three[0])
+    for d in DECKS:
+        if tr("/Engine/Deck%d/SyncMode" % d, field="string") == "Off":
+            tap("/Engine/Deck%d/Sync" % d)
+    time.sleep(1)
+    lit = [d for d in DECKS if tr("/Engine/Deck%d/SyncMode" % d, field="string") != "Off"]  # Engine lights it on a deck with a song only
+    say("INFO", "SYNC is lit before the first transition on deck", lit)
+    state, end = {}, time.time() + 240
+    while time.time() < end:
+        v = w.last()
+        if v and v["phase"] in ("wait", "load", "ready") and not v["glide"] and any(d["plays"] and d["song"] == three[2] and d["pos"] > 25 for d in v["decks"]):
+            break
+        # The DJ moves the song that plays by its waveform to shortly before its transition, once the next one stands ready; the second time while the tempo goes back.
+        on = [d for d in v["decks"] if d["plays"]] if v else []
+        if v and v["phase"] == "ready" and v["plan"] and len(on) == 1 and on[0]["song"] != three[2] and state.get("song") != on[0]["song"]:
+            state["glides"] = state.get("glides", 0) + v["glide"]
+            if on[0]["song"] == three[0] or state["glides"] > 15:
+                state.update(song=on[0]["song"], glides=0)
+                tr("/Engine/Deck%d/Track/SetSongPosition" % DECKS[v["decks"].index(on[0])], (v["plan"]["fromMs"] / 1000 - 14.37) / on[0]["len"], "value")
+        time.sleep(0.1)
+    w.stop = True
+    looks, ways = w.looks, []
+    mixes = transitions(looks)
+    check(len(mixes) == 2 and all(m[0]["inTime"] for m in mixes), "SYNC lit: two transitions in time", [(m[0]["inTime"], m[0]["why"]) for m in mixes])
+    for one, two in mixes:
+        i, j, beside = DECKS.index(one["out"]), DECKS.index(one["into"]), []
+        for v in looks[looks.index(one) + 6:looks.index(two)]:  # the first half second is Engine's to find the beat
+            if v["decks"][i]["plays"] and v["decks"][j]["plays"]:
+                x = (v["decks"][j]["beat"] - v["decks"][i]["beat"]) % 1.0
+                beside.append(round(x - 1 if x > 0.5 else x, 3))
+        check(len(beside) > 10 and max(map(abs, beside)) < 0.04, "SYNC lit: %s lies on the beat of %s" % (one["decks"][j]["song"], one["decks"][i]["song"]), beside[:3] + beside[-3:])
+    for song_ in three[1:]:
+        alone = [(d["bpm"], d["own"], d["sync"], d["speed"], i + 1) for v in looks for i, d in enumerate(v["decks"]) if d["song"] == song_ and d["plays"] and sum(x["plays"] for x in v["decks"]) == 1]
+        say("INFO", "%s, alone: first and last look" % song_, [alone[0], alone[-1]] if alone else "")
+        check(alone and abs(alone[-1][0] - alone[-1][1]) < 0.02, "SYNC lit: %s is back at its own tempo" % song_, alone[-1] if alone else "")
+        check(alone and (alone[-1][2] != "Off") == (alone[-1][4] in lit), "SYNC is as the DJ has left it on %s" % song_, alone[-1] if alone else "")
+        ways.append(alone[-1][4] in lit if alone else None)
+    check(True in ways, "one of them came in on a deck with SYNC lit", ways)
+    quiet_decks()
+    for d in DECKS:
+        if tr("/Engine/Deck%d/SyncMode" % d, field="string") != "Off":
+            tap("/Engine/Deck%d/UnSync" % d)
+
+
+def case_starts(names, ends):
+    """PLAY on a deck with SYNC, as Auto Mix presses it: how do its beats lie beside those of the deck that plays? AM_STARTS times each: with SYNC lit all the
+    time (lit), with SYNC pressed after the jump to the first beat (pressed), lit and the song that plays moved by its waveform meanwhile (moved), and the
+    same with SYNC pressed once more after it (moved-pressed). Engine holds a deck with SYNC on a clock and not on the song that plays (sync_phase.h)."""
+    mode(0)
+    begin(names[6], 2)  # 120, leads
+    browse()
+    if row_to(names[7]):  # 124
+        tap("/Client/Librarian/LoadToDeck1")
+    until(lambda: tr("/Engine/Deck1/Track/FileName", field="string"), lambda v: v == names[7], 10, 0.3)
+    js("(tr('/GUI/ShowBrowseView').state = false, 1)")
+    time.sleep(1)
+    look = """(function(){const g=(n,k)=>tr('/Engine/Deck'+n+'/'+k)||{};return [Date.now(),g(1,'BeatNumber').unnormalized,g(2,'BeatNumber').unnormalized,(g(1,'Track/TrackPosition').unnormalized||0)/44100,
+(g(2,'Track/TrackPosition').unnormalized||0)/44100,!!g(1,'PlayState').state,!!g(2,'PlayState').state,g(1,'SyncMode').string,g(1,'CurrentBPM').unnormalized]})()"""
+    length = tr("/Engine/Deck1/Track/TrackLength", field="unnormalized") / 44100
+    length2 = tr("/Engine/Deck2/Track/TrackLength", field="unnormalized") / 44100
+    ways = os.environ.get("AM_WAYS", "lit pressed moved moved-pressed").split()
+    n, off, dark = int(os.environ.get("AM_STARTS", "20")), {w: [] for w in ways}, 0
+    for k in range(len(ways) * n):
+        how = ways[k % len(ways)]
+        if js(look)[4] > length2 - 14:
+            tr("/Engine/Deck2/Track/SetSongPosition", 5.0 / length2, "value")
+            time.sleep(1.5)
+        if how != "pressed" and js(look)[7] == "Off":
+            tap("/Engine/Deck1/Sync")
+            time.sleep(0.6)
+        if how == "pressed" and js(look)[7] != "Off":
+            tap("/Engine/Deck1/UnSync")
+            time.sleep(0.4)
+        tr("/Engine/Deck1/Track/SetSongPosition", 0.252 / length, "value")
+        if how == "pressed":
+            tap("/Engine/Deck1/Sync")
+        if how.startswith("moved"):  # as in Auto Mix: the next song is there and stands, and the DJ moves the one that plays; the place of the next one is set once more
+            time.sleep(0.8)
+            tr("/Engine/Deck2/Track/SetSongPosition", (8.0 + k * 0.37 % 9) / length2, "value")
+            time.sleep(1)
+            tr("/Engine/Deck1/Track/SetSongPosition", 0.252 / length, "value")
+            if how == "moved-pressed":
+                tap("/Engine/Deck1/Sync")
+        time.sleep(1.2)
+        if k // len(ways) % 2 == 0:  # on a bar of the song that plays, as Auto Mix does it
+            until(lambda: js(look), lambda v: v[2] % 4 < 0.25, 3, 0.02)
+        before = js(look)
+        tr("/Engine/Deck1/Play", True)
+        time.sleep(0.9)
+        v = js(look)
+        x = (v[1] - v[2]) % 1.0
+        x = x - 1 if x > 0.5 else x
+        off[how].append(x)
+        dark += how != "pressed" and v[7] == "Off"
+        if abs(x) > 0.02:
+            say("INFO", "start %d (%s): %.3f of a beat beside it" % (k, how, x), "before %s, after %s" % (before, v))
+        tr("/Engine/Deck1/Play", False)
+        time.sleep(0.5)
+    for how, xs in off.items():
+        bad = [round(x, 3) for x in xs if abs(x) > 0.02]
+        check(not bad, "SYNC %s: %d starts lie on the beat" % (how, len(xs)), bad)
+    check(not dark, "SYNC that is lit stays lit", dark)
+    quiet_decks()
 
 
 TOUCH = [

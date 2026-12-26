@@ -126,7 +126,7 @@ function unit(source, opts) {
                 if (path === "fade") {
                     for (let d = 1; d <= 4; d++) if (q.get("d" + d)) {
                         const [kind, ms, keep] = q.get("d" + d).split(":")
-                        sim.fades.push([sim.now, d, kind, Number(ms || 0), q.get("apart") === "1"])
+                        sim.fades.push([sim.now, d, kind, Number(ms || 0), q.get("apart") === "1", q.get("why") || "", q.get("bpm") || ""])
                         if (o.hook && !(o.hookDies && sim.fades.length > o.hookDies)) D[d].fade = {kind, ms: Number(ms || 0), keep: Number(keep || 0), at: sim.now, from: D[d].gain}
                     }
                     answer({taken: o.hook && !(o.hookDies && sim.fades.length > o.hookDies)})
@@ -173,6 +173,9 @@ function unit(source, opts) {
                 if (x.pos >= x.song.len) { x.pos = x.song.len; x.plays = false; sim.log.push([sim.now, "end " + d]); if (sim.cont) sim.load(d, sim.advance(d), true) }
             }
             x.was = x.plays
+            // Engine tells the page of a PLAY, a stop and a load (its Connections), also while Auto Mix is off
+            const told = x.plays + "|" + !!props(d, "Track/SongLoaded").state
+            if (told !== x.told) { x.told = told; if (root.scAmBeforeTold) root.scAmBeforeTold(d, sim.now) }
         }
         const heard = [1, 2, 3, 4].filter(d => D[d].plays && D[d].gain > 0.02)
         if (heard.length > 1) sim.over += ms
