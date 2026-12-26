@@ -13,7 +13,7 @@ hang on its network switch, so they lose each other too), restart (the players' 
 Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
 --mixer real takes x1850_standin.py instead of Engine's own mixer: written after a recording of a real one (it calls the players, asks its own questions first,
 writes the player number, keeps its id over a restart). Its cases say PASS or FAIL: `real` (what each player shows --watch seconds after switching on, then after the mixer alone was off and on), `again` (the players'
-software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `volumes` (its faders arrive at them), `rounds` (it asks everything --rounds times while both play), `quick` (the mixer is away for a moment only).
+software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `volumes` (its faders arrive at them), `other` (what the other player hears of a player's decks), `rounds` (it asks everything --rounds times while both play), `quick` (the mixer is away for a moment only).
 --first players leaves the mixer's network switch dead until the players have started, as it is when the mixer is off.
 The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
 Results in <work-dir>/connect.jsonl, one line per case.
@@ -723,6 +723,29 @@ def case_layers(players, mixer):
             time.sleep(2)
 
 
+def case_other(players, mixer):
+    """What the other player hears of the same decks, by the same two ways as the mixer: every deck as it is, under its own number. Its silent copies follow that."""
+    def told(v, i):
+        at = "[1, 2, 3, 4].map(n => tr('/Engine/BeatInfoSenderControl/%s/PositionInSamples' + n).value)" % i
+        first = v.js(at)
+        time.sleep(0.5)
+        plays = v.js("[1, 2, 3, 4].map(function (n) { const t = tr('/RemoteState/%s/RemoteProperties/Engine/Deck' + n + '/PlayState'); return t && t.string ? JSON.parse(t.string).state : null })" % i)
+        return plays, [x != y for x, y in zip(first, v.js(at))]
+    for u, v in (players, players[::-1]):
+        i = u.js("get('/Network/NetworkId').string")
+        v.js("(tr('/Engine/BeatInfoSenderControl/%s/Enabled').state = true, 1)" % i)
+        for n in (1, 2, 3, 4):  # one a time, as our screens do it
+            v.js("(tr('/RemoteState/%s/Register').string = '/Engine/Deck%d/PlayState', 1)" % (i, n))
+        for n in (0, 1):
+            play(u, n)
+            time.sleep(3)
+            real = u.js("[1, 2, 3, 4].map(n => tr('/Engine/Deck' + n + '/PlayState').state)")
+            plays, moves = told(v, i)
+            verdict(any(real) and real == plays == moves, "%s, Layer %s plays: its decks 1 to 4 play %s, %s hears %s and by BeatInfo %s" % (u.name, "AB"[n], real, v.name, plays, moves))
+            play(u, n, False)
+            time.sleep(1)
+
+
 def case_volumes(players, mixer):
     """What the mixer writes into a player, the faders of its Layers A and B, still arrives where our screens take it from, on the player it belongs to alone."""
     def shown():
@@ -771,7 +794,7 @@ def case_rounds(players, mixer):
     verdict(good == a.rounds, "%d of %d rounds of questions, both playing, with loads and the mixer off and on: right, and nobody stood still" % (good, a.rounds))
 
 
-CASES = {"rounds": case_rounds, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+CASES = {"rounds": case_rounds, "other": case_other, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():

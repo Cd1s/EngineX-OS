@@ -83,6 +83,7 @@ class Unit:
         self.ip, self.port, self.token, self.name = ip, port, token, name
         self.called = time.time()
         self.answers, self.wanted, self.sm, self.alive, self.answered_at, self.introduced = known.setdefault(ip, {}), [], None, True, None, False
+        self.beat = None  # the line of BeatInfo
         self.beats = []  # [moves, tempo] of every entry of the last BeatInfo message
         self.send_lock = threading.Lock()
 
@@ -114,6 +115,7 @@ class Unit:
             beat.sendall(struct.pack(">I", 0) + TOKEN + text("BeatInfo") + struct.pack(">H", 50012) + bytes.fromhex("0000000400000000"))
             sm.settimeout(None)  # an idle player says nothing for a long time
             beat.settimeout(None)
+            self.beat = beat
             threading.Thread(target=self.listen, args=(beat,), daemon=True).start()
             self.sm = sm
             threading.Thread(target=self.ask_all, daemon=True).start()
@@ -155,10 +157,11 @@ class Unit:
 
     def close(self):
         self.alive = False
-        try:
-            self.sm and self.sm.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+        for line in (self.sm, self.beat):  # both: as long as the old one stands, a player sends BeatInfo there and not on the new one
+            try:
+                line and line.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def send(self, kind, path, value=None):
         b = b"smaa" + struct.pack(">I", kind) + text(path) + (struct.pack(">I", 100) if value is None else text(json.dumps(value, separators=(",", ":"))))
