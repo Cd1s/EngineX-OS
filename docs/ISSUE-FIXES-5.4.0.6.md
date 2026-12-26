@@ -27,6 +27,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **playalong: a page that a server sends instead of a song is not kept as one** | `pkg/providers/selfhosted.go`, `internal/audioheader/sound.go`, `pkg/webui/jobs.go` | 1368, 1373 | 7872869e7, b0e0e42e8 | a server that answers with a sign-in page |
 | **playalong: a song's cover is fetched beside the song and not behind it** | `pkg/webui/tidal_gateway.go` | 1370 | 11cbef2e3 | none |
 | **playalong: a song whose analysis came after it had been played has it in the history** | `pkg/dbhealer/history_analysis.go`, `pkg/dbhealer/db.go`, `internal/cli/guardian_edits.go` | 1374 | fa7165836, 4d8615733 | the history of a unit that plays new songs from a server |
+| **Auto Mix says which fader it is waiting for** | `tools/ui-mod/auto_mix.qml`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv`, `tools/az01-packer/auto-mix-driver.py` | 1376 | 3adbd59a8, f88f1434a, f80470e56, 9558bf38f | the line on a unit with a mixer |
+| **A song that starts while one of our loads is on its way keeps playing (#536)** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/build_packs.py`, `docs/remote-load-api.md`, `tools/shadow-twin/check_locked_deck.py` | 1377 | 4c972770c, 0ecb1907f | the slow stick on a unit |
 
 ## 1b. Deferred to the next update
 
