@@ -2160,6 +2160,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
         const struct sc_room room[2] = {mi.room[0], mi.room[1]};
+        const float more = mi.more;
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
         const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
         const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
@@ -2171,6 +2172,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
             mi.lim[1] = lim[1];
             mi.room[0] = room[0];
             mi.room[1] = room[1];
+            mi.more = more;
             MI_SET(mi.rising, rising);
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);
@@ -2909,12 +2911,14 @@ static int mi_engine_says(void *handle, const uchar *e) {
     return hold;
 }
 
-/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. */
-static void mi_engine_zone(const uchar *e) {
+/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. And the Headphone Gain of the settings,
+ * controller 0x5F, 0 to 20 for -10 to +10 dB: with CH3 for DVS its last six steps are ours (mixer_inputs.h). */
+static void mi_engine_sets(const uchar *e) {
     uint32_t cc[2]; /* ALSA's snd_seq_ev_ctrl_t: the controller, its value */
     if (e[0] != 10 /* SND_SEQ_EVENT_CONTROLLER */ || e[16] != 15) return;
     memcpy(cc, e + 20, sizeof cc);
     if (cc[0] == 0x65u) __atomic_store_n(&mi_zone, cc[1] != 0u, __ATOMIC_RELEASE);
+    if (cc[0] == 0x5fu && cc[1] <= 20u) MI_SET(mi.phones, mi_phones_more((int)cc[1] - 10));
 }
 
 /* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port and no name, so
@@ -3006,7 +3010,7 @@ int snd_seq_event_output_direct(void *handle, void *ev) {
     if (!real) return -ENOSYS;
     if (ev && is_engine() && hf_on(HF_DVS)) {
         if (mi_engine_says(handle, ev)) return SEQ_EV_SIZE;
-        mi_engine_zone(ev);
+        mi_engine_sets(ev);
         mi_lights(real, handle, ev);
     }
     if (!ev || !is_engine() || !hf_on(HF_UI_PACKS)) return real(handle, ev);

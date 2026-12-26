@@ -24,6 +24,7 @@
  * 12. When CH3 is wanted and cannot be asked for, the status and the journal say why.
  * 13. A mix that is too loud for the second way is turned down as a whole and stays so from beat to beat: it is still the song, and it does not come back
  *     louder than it was.
+ * 14. The Headphone Gain of the settings reaches as far as in Engine's way: at +10 a deck's CUE is as loud there as ever, never louder, and the master does not change for it.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -203,6 +204,13 @@ static void engine_lights(int channel, int note, int velocity) {
 static void engine_zone(int on) { /* zoneOutActivated of JC11*_Mixer_Assignments.qml */
     uchar e[SEQ_EV_SIZE] = {10};
     const uint32_t cc[2] = {0x65, on ? 4 : 0};
+    e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+    memcpy(e + 20, cc, sizeof cc);
+    assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
+}
+static void engine_phones(int gain) { /* headphoneGain of JC11*_Mixer_Assignments.qml: -10 to +10 dB */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t cc[2] = {0x5f, (uint32_t)(gain + 10)};
     e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
     memcpy(e + 20, cc, sizeof cc);
     assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
@@ -952,6 +960,78 @@ static void test_loud_mix(const char *dir) {
 }
 
 /* Who reads which turntable, for every choice of decks. */
+/* "The headphone level is very low, with the Headphone gain in the settings turned up to 10" (#506). The CUE of one deck, `db` above a song at full level, as loud as Engine sends
+ * it to the master with the fader up. At the sockets, before the hardware's own Headphone Gain and its knob: how loud against Engine's way, how much is not the song. */
+struct cue { double loud, bent, top, step; };
+static struct cue play_cue(int gain, double db, double seconds, int32_t *master, int blocks) {
+    static int32_t made[N * MI_CH], sent[N * MI_CH];
+    const double level = .1811 / .178 * pow(10.0, db / 20.0); /* measured in the real 5.4.0 */
+    struct cue c = {0};
+    double xx = 0, yy = 0, left = 0, was = 0;
+    long t = 0;
+    engine_phones(gain);
+    for (int k = 0; k < (int)(seconds * FS / N); k++) {
+        double x[N], bxy = 0, bxx = 1e-12, byy = 0;
+        for (int i = 0; i < N; i++, t++) {
+            x[i] = level * beat_at(t);
+            for (int ch = 0; ch < MI_CH; ch++) made[i * MI_CH + ch] = s32(ch == 4 || ch == 5 ? x[i] : ch < 2 ? .5 * x[i] : 0);
+        }
+        mi.unheard = 0; mi.first = 0;
+        mi_play(&mi, made, sent, N, FS);
+        if (master && k < blocks) for (int i = 0; i < N; i++) {
+            if (gain == 0) master[k * N + i] = sent[i * MI_CH];
+            else assert(master[k * N + i] == sent[i * MI_CH]);
+        }
+        for (int i = 0; i < N; i++) {
+            const double y = sent[i * MI_CH + 2] / 2147483647.0;
+            assert(sent[i * MI_CH + 2] == sent[i * MI_CH + 3]);
+            if (fabs(y) > c.top) c.top = fabs(y);
+            bxy += x[i] * y; bxx += x[i] * x[i]; byy += y * y;
+        }
+        const double g = bxy / bxx;
+        if (k && fabs(g / was - 1) > c.step) c.step = fabs(g / was - 1);
+        was = g;
+        if (k < 6 * FS / N) continue;
+        left += byy - g * bxy; xx += bxx; yy += byy;
+    }
+    c.loud = 10 * log10(yy / xx) - 20.0; /* the hardware takes 20 dB off */
+    c.bent = 10 * log10(left / yy + 1e-15);
+    return c;
+}
+static void test_phones(const char *dir) {
+    enum { BLOCKS = 8 * FS / N };
+    static int32_t master[BLOCKS * N];
+    static const int gains[] = {0, -10, 4, 5, 7, 10};
+    static const double songs[] = {-12, -6, 0, 3};
+    for (unsigned s = 0; s < sizeof songs / sizeof *songs; s++)
+        for (unsigned g = 0; g < sizeof gains / sizeof *gains; g++) {
+            start(dir, "JC11");
+            mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
+            const struct cue c = play_cue(gains[g], songs[s], 12.0, master, BLOCKS);
+            const double all = gains[g] <= 4 ? -6.0 : gains[g] - 10; /* what the hardware's own gain cannot give any more is ours */
+            printf("a CUE at %+3.0f dB, Headphone Gain %+3d: %5.1f dB against Engine's way, not the song %6.1f dB, top %.3f\n", songs[s], gains[g], c.loud, c.bent, c.top);
+            assert(c.loud < all + .05 && c.top < .9881); /* as loud as ever, never louder */
+            if (songs[s] < -5) assert(c.loud > all - .05 && c.bent < -60); /* it fits: exactly, and nothing is bent */
+            if (songs[s] <= 0 && gains[g] == 10) assert(c.loud > -4.4 && c.bent < -25); /* a bare kick at full level: 1.7 dB of the 6 and more */
+        }
+    /* The DJ moves the setting while a deck is on CUE: it goes there within a tenth of a second, without a step. */
+    start(dir, "JC11");
+    mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
+    (void)play_cue(4, -12, 1.0, NULL, 0);
+    engine_phones(10);
+    const struct cue c = play_cue(10, -12, 8.0, NULL, 0);
+    assert(c.loud > -.05 && c.loud < .05 && c.step < .08 && mi.more > 1.995f && mi.phones == MI_PHONES_MORE);
+    /* What is no such setting changes nothing. */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t odd[][2] = {{0x5f, 21}, {0x5f, 0xffffffffu}, {0x5e, 3}, {0x15f, 3}};
+    for (unsigned i = 0; i < sizeof odd / sizeof *odd; i++) {
+        e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+        memcpy(e + 20, odd[i], sizeof odd[i]);
+        assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE && mi.phones == MI_PHONES_MORE);
+    }
+    stop();
+}
+
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
         uint8_t home[4], order[4];
@@ -1015,6 +1095,7 @@ int main(void) {
     test_says_why(dir);
     test_auto_gain(dir);
     test_loud_mix(dir);
+    test_phones(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;

@@ -54,12 +54,29 @@ enum {
 #define MI_RISE 0.19188f   /* 1/s: and the way back is 10 dB up in 6 s of music. Until r10 6 dB in 4 s, by as much of full scale every second: 1.9 dB in the first */
 #define MI_GAIN 5.0f /* the headphones: 14 dB. And the recording, below */
 
+/* The headphones get 14 dB back, for a CUE is one song. They are 6 dB quieter than without DVS, whatever their knob says, and the hardware's own Headphone Gain
+ * (Settings, -10 to +10 dB) ends at +10. Up to +4 the DJ turns it up by those 6 dB and has them back, clean, for the hardware does it behind this way. Above that there
+ * is nothing left to turn up, and in a loud room the headphones were too quiet (#506): each of the last six steps gives one dB more from here, so at +10 a deck's CUE
+ * gets the whole 20 dB again, as loud as ever and never louder. A song at full level is then up to 5 dB more than fits in, as it is at that end of the ordinary way,
+ * where the hardware cuts it off. Here a third of the step is the limiter's, 2 dB at the most (more is heard as dirt on a kick), and the rest is turned down as a
+ * whole. The master has no part in this. */
+enum { MI_PHONES_FROM = 4, MI_PHONES_MORE = 6 };
+static const float mi_more[MI_PHONES_MORE + 1] = {1.0f, 1.12202f, 1.25893f, 1.41254f, 1.58489f, 1.77828f, 1.99526f}; /* dB */
+static const float mi_bends[MI_PHONES_MORE + 1] = {1.0f, 1.03912f, 1.07978f, 1.12202f, 1.16591f, 1.21153f, 1.25893f}; /* a third as many */
+#define MI_PHONES_HOLD 60.0f     /* s: a CUE that goes on and off is no mix. The headphones come back sooner, */
+#define MI_PHONES_BACK 0.011513f /* 1/s: by 6 dB a minute */
+static inline int mi_phones_more(int headphone_gain) {
+    const int more = headphone_gain - MI_PHONES_FROM;
+    return more < 0 ? 0 : more > MI_PHONES_MORE ? MI_PHONES_MORE : more;
+}
+
 struct mixer_inputs {
     /* set off the audio threads */
     int armed;                 /* 0: nothing here runs */
     int want;                  /* what the output is to be sorted for: 1 = external USB */
     int sound;                 /* 0: fade out and stay silent */
     int anew;                  /* 1: Engine sets the hardware up */
+    int phones;                /* so many dB more for the headphones (mi_phones_more) */
     /* capture side */
     uint32_t second, first;    /* blocks in a row that show the second way, or the first */
     uint32_t unheard;          /* frames played since the last captured block: with none, nobody can say what the hardware does */
@@ -74,6 +91,7 @@ struct mixer_inputs {
     int loud;                  /* the last block had something to hear in it (above -48 dB) */
     struct sc_room room[2];    /* master, headphones */
     struct sc_lim lim[2];      /* of the same */
+    float more;                /* the headphones' dB as a gain, on its way there; 0: not begun */
     float x[4][MI_CHUNK];
 };
 
@@ -145,14 +163,24 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
     if (rising && !m->now)
         for (uint32_t i = 0; i < frames * MI_CH && up == 1.0f; i++) /* master, booth or zone: something comes out of a speaker */
             if ((i & 6u) != 4u && (in[i] > 1 << 23 || in[i] < -(1 << 23))) up = 1.0f + MI_RISE / (float)rate;
+    const int phones = MI_GET(m->phones) & 7;
+    const float more = mi_more[phones > MI_PHONES_MORE ? MI_PHONES_MORE : phones], glide = 10.0f / (float)rate; /* 6 dB in a tenth of a second */
+    m->room[1].may = mi_bends[phones > MI_PHONES_MORE ? MI_PHONES_MORE : phones];
+    m->room[1].hold = MI_PHONES_HOLD;
+    m->room[1].back = MI_PHONES_BACK;
+    if (!(m->more >= 1.0f) || !m->now) m->more = more;
     while (frames) {
         const uint32_t n = frames < MI_CHUNK ? frames : MI_CHUNK;
         if (m->now) {
+            float loud_as = m->more;
             for (uint32_t i = 0; i < n; i++) {
                 const int32_t *f = in + i * MI_CH;
+                if (loud_as != more) loud_as = loud_as < more ? (loud_as + glide < more ? loud_as + glide : more) : loud_as - glide > more ? loud_as - glide : more;
+                const float cue = to_phones * loud_as;
                 m->x[0][i] = (float)f[0] * to_master; m->x[1][i] = (float)f[1] * to_master;
-                m->x[2][i] = (float)f[4] * to_phones; m->x[3][i] = (float)f[5] * to_phones; /* headphones */
+                m->x[2][i] = (float)f[4] * cue; m->x[3][i] = (float)f[5] * cue; /* headphones */
             }
+            m->more = loud_as;
             for (unsigned k = 0; k < 2; k++) {
                 sc_room_planar(&m->room[k], m->x[2 * k], m->x[2 * k + 1], n, rate);
                 sc_lim_set_rate(&m->lim[k], rate);
