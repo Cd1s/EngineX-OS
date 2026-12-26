@@ -1497,7 +1497,8 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
     job on it (GAP_HOLDS, ms), with A's audio playing on; (2) while songs are loaded on A's other deck again and again (GAP_LOADS
     of them, from the stick and, with --stream, from the stand-in for TIDAL). With the loads: GAP_LOAD_HOLD=2500 holds A's screen
     that long at each; GAP_SLOW=3.2 with GAP_SLOWPY=<a script that slows a process's threads> makes A's Engine and service slower;
-    GAP_STICK_MS=30 makes every request to A's stick wait. Last, the other deck is ejected GAP_EJECTS times."""
+    GAP_STICK_MS=30 makes every request to A's stick wait. GAP_BOTH=1: B plays too and loads at the same moment as A.
+    GAP_BLIPS="down:1,both:3" first takes the link out that long. Last, the other deck is ejected GAP_EJECTS times."""
     a, b = U["A"], U["B"]
 
     def lane_changes(since_ms: float) -> list:
@@ -1534,8 +1535,9 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
         say("HOLD", screen_held_ms=hold, lane_taken_off_after_ms=off[0] if off else None, back_after_ms=on[0] if off and on else None, deck_plays=dj.playing(1))
 
     blips = [x.split(":") for x in os.environ.get("GAP_BLIPS", "").split(",") if x]  # "down:1,both:3": the link out that long
-    if blips:
-        w.acted[2] = time.time() + 10 ** 6
+    both = bool(os.environ.get("GAP_BOTH"))  # B plays too, and loads on its other deck at the moment A does
+    if blips or both:
+        w.acted[2] = w.acted[4] = time.time() + 10 ** 6
         dj.load(2, STICK_B[0], "RBSTICKB", "browse")
         dj.play(2)
     for mode, seconds in blips:
@@ -1560,12 +1562,12 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
     slowers, stop = [], twin.WORK / "out/slow-stop"
     stop.unlink(missing_ok=True)
     if os.environ.get("GAP_SLOW"):
-        for pid in (cld.engine_pid("A"), sync_pid("A")):
+        for pid in (p for s in (SIDES if both else ("A",)) for p in (cld.engine_pid(s), sync_pid(s))):
             if pid:
                 slowers.append(subprocess.Popen([sys.executable, os.environ["GAP_SLOWPY"], str(pid), os.environ["GAP_SLOW"], str(stop)]))
         time.sleep(1)
     songs = [t for t in STICK_A[1:] if t.file.split("-")[0] in ("bea", "cat", "dan", "fay", "eve", "hal")]
-    taken, done, longest = 0, 0, 0
+    taken, taken_b, done, longest = 0, 0, 0, 0
     stick_ms, load_hold = int(os.environ.get("GAP_STICK_MS") or 0), int(os.environ.get("GAP_LOAD_HOLD") or 0)
     if stick_ms:
         stick_delay(stick_ms)
@@ -1582,7 +1584,24 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
                 in_ns("A", "sh", "-c", f"find {twin.WORK / 'A/root/media/STICKA'} -type f -exec dd if={{}} iflag=nocache count=0 status=none \\;", check=False)
             stalls_before = len(a.stalls)
             since = float(a.js("return String(Date.now())", timeout=60))
-            dj.load(3, t, src, "browse")
+            if both:  # each screen then has its own load and the copy of the other's, as when two DJs load at once
+                if not dj.playing(2) or i % 25 == 0:
+                    b.js(f"W.P('/Engine/Deck{at(2)}/Track/SetSongPosition').value=0.02;W.P('/Engine/Deck{at(2)}/Play').state=true;return 'x'")
+                end = time.time() + 40
+                while time.time() < end and not a.get(2, "ready"):
+                    time.sleep(0.1)
+                theirs = STICK_B[1 + i % (len(STICK_B) - 1)]
+                stalls_b = len(b.stalls)
+                with ThreadPoolExecutor(2) as pool:
+                    list(pool.map(lambda x: dj.load(*x), ((3, t, src, "browse"), (4, theirs, "RBSTICKB", "browse"))))
+                time.sleep(1.5)
+                gone = [(round(ms - since), bool(v)) for ms, n, k, v in list(a.hist) if n == 2 and k == "ready" and ms >= since]
+                if any(not v for _, v in gone):
+                    taken_b += 1
+                    say("TAKEN-B", load=i, lane_of_b_on_a=gone)
+                longest = max([longest, *[g for _, g in b.stalls[stalls_b:]]])
+            else:
+                dj.load(3, t, src, "browse")
             if load_hold:  # a long job on the screen with the load: GAP_LOAD_HOLD ms
                 hold_screen(load_hold)
                 time.sleep(load_hold / 1000 + 1)
@@ -1612,7 +1631,7 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
         while time.time() < t + 8 and b.get(3, "L"):
             time.sleep(0.05)
         emptied.append(None if b.get(3, "L") else round(time.time() - t, 2))
-    say("ONLY", name="copy-gap", loads=done, lane_taken_off=taken, longest_screen_stall_ms=longest, slow=os.environ.get("GAP_SLOW"), stick_ms=stick_ms or None,
+    say("ONLY", name="copy-gap", loads=done, lane_taken_off=taken, lane_of_b_taken_off=taken_b if both else None, longest_screen_stall_ms=longest, slow=os.environ.get("GAP_SLOW"), stick_ms=stick_ms or None,
         load_hold_ms=load_hold or None, ejected_lane_empty_after_s=emptied)
 
 
