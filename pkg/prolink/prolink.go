@@ -210,9 +210,9 @@ func ParsePacket(b []byte, port int, remote net.IP) (Device, error) {
 			return d, fmt.Errorf("prolink: truncated absolute position packet")
 		}
 		d.Number = b[0x21]
-		trackLen := binary.BigEndian.Uint32(b[0x24:0x28])
-		if trackLen > 0 && trackLen != 0xffffffff {
-			d.DurationMS = uint32(min(uint64(trackLen)*1000, math.MaxInt32)) // clamp: uint32 multiply would wrap
+		// The seconds of the song are the lower half alone: a CDJ-3000 that plays has marks of its own in the upper one (0x000b00f0: 240 s).
+		if seconds := binary.BigEndian.Uint16(b[0x26:]); seconds > 0 && seconds != 0xffff {
+			d.DurationMS = uint32(seconds) * 1000
 		}
 		playhead := binary.BigEndian.Uint32(b[0x28:0x2c])
 		if playhead != 0xffffffff {
