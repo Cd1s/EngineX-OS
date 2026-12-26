@@ -148,6 +148,11 @@ boot; start; over
 want 'off by default' in_engine
 want 'nothing asked, nothing said' no grep -q 'Computer Mode' "$W/log"
 want 'nothing asked, nothing done' no test -e "$T_CALLS.amidi"
+# A unit without the VIEW choice has no listener pid. The cleanup hooks are
+# guarded and leave /run untouched when service/launch run normally.
+want 'no-choice listener stop is guarded' grep -q '\[ -e "\$cm_listener_pid_file" \] || return 0' "$GUARD"
+want 'no-choice listener discard is guarded' grep -q 'computer-mode-panel.pid}" \] || return 0' "$GUARD"
+want 'no-choice cleanup leaves no panel files' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
 echo 'PASS off by default'
 
 # next: once, taken back before anything else

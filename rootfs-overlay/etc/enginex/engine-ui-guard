@@ -708,6 +708,7 @@ cm_tell() { # <what the panel is told>
 # second live in /run and are consumed by cm_button below.
 cm_panel_listener_stop() {
     cm_listener_pid_file=${ENGINEX_COMPUTER_MODE_PANEL_PID:-${cm_run%/*}/computer-mode-panel.pid}
+    [ -e "$cm_listener_pid_file" ] || return 0
     if [ -r "$cm_listener_pid_file" ]; then
         IFS= read -r cm_listener_pid < "$cm_listener_pid_file" 2>/dev/null || cm_listener_pid=
         case $cm_listener_pid in ''|*[!0-9]*) cm_listener_pid= ;; esac
@@ -718,6 +719,7 @@ cm_panel_listener_stop() {
 }
 cm_panel_listener_discard() {
     cm_listener_dir=${cm_run%/*}
+    [ -e "${ENGINEX_COMPUTER_MODE_PANEL_PID:-$cm_listener_dir/computer-mode-panel.pid}" ] || return 0
     rm -f "${ENGINEX_COMPUTER_MODE_PANEL_FILE:-$cm_listener_dir/computer-mode-panel}" \
         "${ENGINEX_COMPUTER_MODE_PANEL_HIT:-$cm_listener_dir/computer-mode-panel-hit}" \
         "${ENGINEX_COMPUTER_MODE_PANEL_START:-$cm_listener_dir/computer-mode-panel-start}" \
