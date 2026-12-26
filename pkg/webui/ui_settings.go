@@ -286,7 +286,7 @@ var (
 	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
 	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
 	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
-	uiGlideRates        = []float64{0.5, 1, 2, 5} // Glide to Original Tempo: BPM change per bar
+	uiGlideRates        = []float64{0.5, 1, 2, 5, 10, 15} // Glide to Original Tempo: BPM change per bar
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	// Keep style order stable across upgrades. Engine names are accepted only for legacy clients.

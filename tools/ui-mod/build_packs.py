@@ -13740,8 +13740,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Glide Rate (BPM per bar)"
 			visible: root.scGlideToOriginal
 			readonly property bool scStopAtEnds: true
-			readonly property var ids: [0.5, 1, 2, 5]
-			values: ["0.5", "1", "2", "5"]
+			readonly property var ids: [0.5, 1, 2, 5, 10, 15]
+			values: ["0.5", "1", "2", "5", "10", "15"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scGlideRate))]
 			onSelected: function(index) { root.scCall("glideRate=" + ids[index]) }
 		},
@@ -15089,7 +15089,7 @@ SMART_SYNC_MAIN = """
 	// unit does not own, not with no track; and not under a control record. One 50 ms Timer, running only while a glide is active.
 	property bool scGlideToOriginal: false
 	property real scGlideRate: 1
-	readonly property var scGlideRates: [0.5, 1, 2, 5]
+	readonly property var scGlideRates: [0.5, 1, 2, 5, 10, 15]
 	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
 	property var scGlideOn: ({}) // deck -> {soft, wrote, file, t0, last, off}; reassigned on start/stop so bindings follow
 	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
