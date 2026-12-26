@@ -26,8 +26,10 @@ type besideBench struct {
 	jumps       int
 	orders      []besideOrder
 	unknownTill time.Time
-	every       int64   // ms from one report to the next, 100 without it
-	wrong       float64 // ms the report puts our deck beside where it is
+	every       int64     // ms from one report to the next, 100 without it
+	wrong       float64   // ms the report puts our deck beside where it is
+	stuckTill   time.Time // until then the network holds the CDJ's packets back, and then they come all at once
+	stuck       []int     // which beats
 }
 
 type besideOrder struct {
@@ -43,9 +45,17 @@ func (b *besideBench) run(d time.Duration) {
 	for end := b.now.Add(d); b.now.Before(end); {
 		was := math.Floor(b.leadAt)
 		b.now = b.now.Add(tick)
+		if !b.now.Before(b.stuckTill) {
+			for _, inBar := range b.stuck {
+				b.lead.heard(b.now, inBar, b.leadTrack, (b.leadBPM/b.leadTrack-1)*100)
+			}
+			b.stuck = nil
+		}
 		b.leadAt += tick.Seconds() * 1.00005 * b.leadBPM / 60 // its clock is not ours
 		b.deckAt += tick.Seconds() * b.heardBPM() / 60
-		if whole := math.Floor(b.leadAt); whole != was {
+		if whole := math.Floor(b.leadAt); whole != was && b.now.Before(b.stuckTill) {
+			b.stuck = append(b.stuck, int(math.Mod(whole, 4)))
+		} else if whole != was {
 			// The packet says the beat a little late: the network, and the player's own clock.
 			late := time.Duration(b.rnd.ExpFloat64() * float64(2*time.Millisecond))
 			since := time.Duration((b.leadAt - whole) * 60 / b.leadBPM * float64(time.Second))
@@ -196,6 +206,27 @@ func TestTheDeckGoesOnWhenTheCDJIsNotHeard(t *testing.T) {
 	b.run(8 * time.Second)
 	if d := math.Abs(b.off(1)); d > 8 || b.jumps != jumps+1 {
 		t.Errorf("after the CDJ's jump: %.1f ms beside the beat, %d jumps", d, b.jumps-jumps)
+	}
+}
+
+// Over Wi-Fi the packets of a CDJ can be held back and then come all at once. A beat counts only when it lies where the ones before it say: three
+// that arrive together say nothing, and the deck that the audience hears stays where it is.
+func TestBeatsThatComeAllAtOnceDoNotMoveTheDeck(t *testing.T) {
+	for _, held := range []time.Duration{120, 300, 480, 700, 950, 1400, 2100, 3000} {
+		b := newBeside(t, 124, 128, 0, 0.2)
+		b.run(10 * time.Second)
+		jumps, worst := b.jumps, 0.0
+		for range 25 {
+			b.stuckTill = b.now.Add(held*time.Millisecond + time.Duration(b.rnd.Intn(200))*time.Millisecond)
+			for range 60 {
+				b.run(100 * time.Millisecond)
+				worst = max(worst, math.Abs(b.off(1)))
+			}
+		}
+		t.Logf("held back for %d ms, 25 times: up to %.1f ms beside the beat, %d jumps", held, worst, b.jumps-jumps)
+		if b.jumps != jumps || worst > 15 {
+			t.Errorf("packets held back for %d ms: %d jumps, up to %.1f ms beside the beat", held, b.jumps-jumps, worst)
+		}
 	}
 }
 
