@@ -324,8 +324,8 @@ func (m *Monitor) ObserveDiscovery(ctx context.Context, ip string, pkt Discovery
 	sctx, cancel := context.WithCancel(ctx)
 	m.activeAddr = ip
 	m.sessionStop = cancel
-	m.state.DeviceName = pkt.Source
-	m.state.Address = ip
+	// The faders of an earlier session say nothing about where they stand now.
+	m.state = MixerState{Channels: 4, Crossfader: 0.5, DeviceName: pkt.Source, Address: ip}
 	m.mu.Unlock()
 
 	go m.runSession(sctx, ip, pkt.Port, pkt.Token)
@@ -334,7 +334,7 @@ func (m *Monitor) ObserveDiscovery(ctx context.Context, ip string, pkt Discovery
 func (m *Monitor) runSession(ctx context.Context, ip string, dirPort uint16, targetTok [16]byte) {
 	defer func() {
 		m.mu.Lock()
-		if m.activeAddr == ip {
+		if ctx.Err() == nil && m.activeAddr == ip { // else stopSession cleared it, and the address may be a new session's
 			m.activeAddr = ""
 			m.sessionStop = nil
 			m.state.Connected = false
