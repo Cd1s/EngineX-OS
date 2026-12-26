@@ -13,7 +13,7 @@ hang on its network switch, so they lose each other too), restart (the players' 
 Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
 --mixer real takes x1850_standin.py instead of Engine's own mixer: written after a recording of a real one (it calls the players, asks its own questions first,
 writes the player number, keeps its id over a restart). Its cases say PASS or FAIL: `real` (what each player shows --watch seconds after switching on, then after the mixer alone was off and on), `again` (the players'
-software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `quick` (the mixer is away for a moment only).
+software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `rounds` (it asks everything --rounds times while both play), `quick` (the mixer is away for a moment only).
 --first players leaves the mixer's network switch dead until the players have started, as it is when the mixer is off.
 The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
 Results in <work-dir>/connect.jsonl, one line per case.
@@ -680,27 +680,73 @@ def case_colours(players, mixer):
         look("changed to %s and %s" % new)
 
 
+def facts(u, mixer):
+    """[plays, tempo, loop, leads] of a player's Layers A and B: on its decks, and as the mixer has heard of Deck1 and Deck2."""
+    own = [int(d) for d in u.role] if u.role else [1, 2]
+    real = u.js("%s.map(function (d) { const g = p => tr('/Engine/Deck' + d + '/' + p); return [g('PlayState').state, Math.round(g('Track/CurrentBPM').unnormalized * 10) / 10,"
+                " g('Track/LoopEnableState').state, g('DeckIsMaster').state] })" % json.dumps(own))
+    x = next((v["answers"] for ip, v in mixer.ask("state")["units"].items() if ip == u.ip), {})
+    get = lambda n, p: x.get("/Engine/Deck%d/%s" % (n, p), {})
+    mix = [[get(n, "PlayState").get("state"), round(get(n, "Track/CurrentBPM").get("value", 0), 1), get(n, "Track/LoopEnableState").get("state"), get(n, "DeckIsMaster").get("state")] for n in (1, 2)]
+    return real, mix
+
+
+SONGS = {0: ("deck-song.wav", 0.2), 1: ("wav-two.wav", 0.9)}  # layer -> song and place of the pitch fader: two tempos
+
+
+def play(u, layer, yes=True, load=True):
+    d = ([int(x) for x in u.role] if u.role else [1, 2])[layer]
+    if yes and load:
+        u.js("load('/media/STICK/Music/%s', %d)" % (SONGS[layer][0], d))
+        until(lambda: u.js("deck(%d)" % d), lambda v: v["loaded"], 30, 0.5)
+    u.js("(function () { const t = tr('/Engine/Deck%d/Speed'); t.softValue = t.value = %s; tr('/Engine/Deck%d/Play').state = %s; return 1 })()" % (d, SONGS[layer][1], d, "true" if yes else "false"))
+
+
 def case_layers(players, mixer):
-    """What the mixer knows as Deck1 and Deck2 of a player are its Layers A and B: play state, tempo, loop, master. Its effects run by them."""
-    def heard(u, n):
-        x = next(v["answers"] for ip, v in mixer.ask("state")["units"].items() if ip == u.ip)
-        get = lambda p: x.get("/Engine/Deck%d/%s" % (n, p), {})
-        return [get("PlayState").get("state"), round(get("Track/CurrentBPM").get("value", 0), 1), get("Track/LoopEnableState").get("state")]
+    """What the mixer knows as Deck1 and Deck2 of a player are its Layers A and B: its effects run by their tempo."""
     for u in players:  # one after the other: with the layout on, the other one shows a copy
-        own = [int(d) for d in u.role] if u.role else [1, 2]
         for n in (0, 1):
-            u.js("load('/media/STICK/Music/deck-song.wav', %d)" % own[n])
-            until(lambda: u.js("deck(%d)" % own[n]), lambda v: v["loaded"], 30, 0.5)
-            u.js("(tr('/Engine/Deck%d/Play').state = true, tr('/Engine/Deck%d/Speed').value = %s, 1)" % (own[n], own[n], 0.9 if n else 0.2))
+            play(u, n)
             time.sleep(4)
-            real = [u.js("(function () { const g = p => tr('/Engine/Deck%d/' + p); return [g('PlayState').state, Math.round(g('Track/CurrentBPM').value * 10) / 10, g('Track/LoopEnableState').state] })()" % d) for d in own]
-            mix = [heard(u, 1), heard(u, 2)]
-            verdict(real == mix, "%s, Layer %s plays: layers A, B are [plays, tempo, loop] %s, the mixer hears %s" % (u.name, "AB"[n], real, mix))
-            u.js("(tr('/Engine/Deck%d/Play').state = false, 1)" % own[n])
+            real, mix = facts(u, mixer)
+            verdict(real == mix, "%s, Layer %s plays: layers A, B are [plays, tempo, loop, leads] %s, the mixer hears %s" % (u.name, "AB"[n], real, mix))
+            play(u, n, False)
             time.sleep(2)
 
 
-CASES = {"layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+def frozen(u):
+    """Engine's own freeze checker, and whether the screen answers at once."""
+    t = time.time()
+    u.js("1")
+    return len(re.findall("probes have frozen", (u.dir / "engine.log").read_text(errors="replace"))), round(time.time() - t, 1)
+
+
+def case_rounds(players, mixer):
+    """The mixer asks all its questions again and again: both players play, songs are loaded, the mixer is switched off and on. Nobody may stand still."""
+    good = 0
+    for n in range(a.rounds):
+        if n % 4 == 0:
+            both(players, lambda u: play(u, 0))
+        if n % 4 == 2:
+            both(players, lambda u: play(u, 1))  # a LOAD on the other layer while the first one plays
+        if n % 5 == 4:
+            mixer.stop()
+            time.sleep(14)
+            mixer.start()
+        else:
+            mixer.ask("again")
+        until(lambda: all(len(v["answers"]) >= 13 for v in mixer.ask("state")["units"].values()) and len(mixer.ask("state")["units"]) == len(players), bool, 20, 0.5)
+        time.sleep(2)
+        got = {u.name: facts(u, mixer) for u in players}
+        still = both(players, frozen)
+        ok = all(real == mix for real, mix in got.values()) and all(v[0] == 0 for v in still.values())
+        good += ok
+        if not ok:
+            print("  round %d: layers and what the mixer hears %s, frozen and seconds %s" % (n + 1, got, still), flush=True)
+    verdict(good == a.rounds, "%d of %d rounds of questions, both playing, with loads and the mixer off and on: right, and nobody stood still" % (good, a.rounds))
+
+
+CASES = {"rounds": case_rounds, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():

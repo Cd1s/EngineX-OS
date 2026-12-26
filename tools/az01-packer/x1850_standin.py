@@ -17,7 +17,7 @@ lasted over a restart of the players all the same, and were lost with the mixer'
 The player number is written about a second after the call, whatever the rule (in the recording 0.14 s after the count).
 
     x1850_standin.py --ip 169.254.58.19 --log <file> [--rule colours|answers|open]      in the network namespace of the mixer
-Commands, one a line on stdin: connect (the Engine Connect button is held), release, fader <channel> <0..1>, state. Log: one JSON object a line.
+Commands, one a line on stdin: connect (the Engine Connect button is held), release, fader <channel> <0..1>, again (it hangs up and calls anew), state. Log: one JSON object a line.
 """
 import argparse
 import json
@@ -317,6 +317,11 @@ def main():
                 for u in list(units.values()):
                     if u.introduced:
                         u.volumes()
+                print("{}", flush=True)
+            elif w[:1] == ["again"]:  # hangs up; it calls again with the next greeting and asks everything anew
+                for u in list(units.values()):
+                    u.close()
+                known.clear()
                 print("{}", flush=True)
             elif w[:1] == ["state"]:
                 print(json.dumps(state()), flush=True)

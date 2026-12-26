@@ -5852,6 +5852,7 @@ static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
 static uint32_t layer_colours_jump[2];
+static uint32_t mixer_question_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
 static uint32_t input_wait_jump[2]; // prepare_input_wait
 static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
@@ -9727,21 +9728,56 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
 // clears. They are links: the stock player's lead to the colours of Deck1 and Deck2. Here they are made at the same moment, by the same two functions, and
 // lead to the two decks this player has, so they follow every change of a colour by themselves.
 struct engine_string { const char *text; uint32_t size; char local[16]; }; // std::string, only read by both functions
-static void (*colour_link_make)(void **link, void *properties, const struct engine_string *path); // 0x16f4554
-static void (*colour_link_lead)(void *link, const struct engine_string *path); // 0x16f36f0
+static void (*engine_link_make)(void **link, void *properties, const struct engine_string *path); // 0x16f4554
+static void (*engine_link_lead)(void *link, const struct engine_string *path); // 0x16f36f0
+
+// The deck (0-3) behind a player's Layer A (0) or B (1). A player with one deck has a silent Layer B: the deck its role leaves out.
+static int layer_deck(int layer) {
+    return four_deck_route[layer] >= 0 ? four_deck_route[layer] : (four_deck_route[0] + 2) & 3;
+}
+
+// What such a mixer asks of Deck1 and Deck2 (all of it, as recorded): it takes them for the player's Layers A and B, and their tempo runs its effects.
+// The tempo it asks for is a link itself, which Engine makes only later, to the deck's CurrentBPM: ours leads to that at once.
+static const struct { const char *asked, *own; } layer_values[] = {
+    {"Track/CurrentBPM", "CurrentBPM"}, {"DeckIsMaster", "DeckIsMaster"}, {"PlayState", "PlayState"}, {"Track/LoopEnableState", "Track/LoopEnableState"}};
+#define LAYER_VALUES (int)(sizeof layer_values / sizeof *layer_values)
+static void *layer_links[2][sizeof layer_values / sizeof *layer_values]; // ours for good, a restart makes new ones
+
+// In our 4-deck layout Deck2 is the other player's silent copy on player 1, and on player 2 Deck1 is one and Deck2 is its own Layer A. So for each of these
+// values there is a link that leads to the player's own layer. Engine sends an answer under the property's own path, and a link has one of its own (+0x30):
+// it is kept as /engine/Deck2/..., a name nobody else has, and says /Engine/Deck2/... to the mixer (mixer_question). They are made here, before anybody can
+// ask: making one tells every connection of a new property, and at the question that connection still holds its lock (Engine stood still for good).
+static void layer_links_make(void *properties) {
+    for (int layer = 0; layer < 2; layer++) {
+        const int deck = layer_deck(layer);
+        if (deck == layer) continue; // Engine's own names are right for this layer
+        for (int v = 0; v < LAYER_VALUES; v++) {
+            char name[64], own[64];
+            const struct engine_string link_name = {name, (uint32_t)snprintf(name, sizeof name, "/engine/Deck%d/%s", layer + 1, layer_values[v].asked), ""};
+            const struct engine_string own_path = {own, (uint32_t)snprintf(own, sizeof own, "/Engine/Deck%d/%s", deck + 1, layer_values[v].own), ""};
+            void *link = NULL;
+            engine_link_make(&link, properties, &link_name);
+            if (!link) continue;
+            struct engine_string *says = (struct engine_string *)((char *)link + 0x30);
+            if (says->size != link_name.size || memcmp(says->text, name, says->size)) continue; // not the object we know: never used
+            ((char *)(uintptr_t)says->text)[1] = 'E'; // its own copy of the name
+            engine_link_lead(link, &own_path);
+            layer_links[layer][v] = link;
+        }
+    }
+}
 
 static void layer_colours(char *preferences) {
     static const char *const names[] = {"/Client/Preferences/PlayerJogColorA", "/Client/Preferences/PlayerJogColorB"};
     static const char *const colours[] = {"/Engine/Deck1/Color", "/Engine/Deck2/Color", "/Engine/Deck3/Color", "/Engine/Deck4/Color"};
     void **links = (void **)(preferences + 0xa4); // where the stock player keeps them, null for everybody else; released with the object
     for (int i = 0; i < 2; i++) {
-        int deck = four_deck_route[i];
-        if (deck < 0) deck = (four_deck_route[0] + 2) & 3; // a player with one deck: its silent Layer B
-        const struct engine_string name = {names[i], (uint32_t)strlen(names[i]), ""}, colour = {colours[deck & 3], 19, ""};
+        const struct engine_string name = {names[i], (uint32_t)strlen(names[i]), ""}, colour = {colours[layer_deck(i) & 3], 19, ""};
         if (links[i]) continue;
-        colour_link_make(&links[i], *(void **)(preferences + 0xc), &name);
-        if (links[i]) colour_link_lead(links[i], &colour);
+        engine_link_make(&links[i], *(void **)(preferences + 0xc), &name);
+        if (links[i]) engine_link_lead(links[i], &colour);
     }
+    if (mixer_question_jump[1] && !layer_links[0][0] && !layer_links[1][0]) layer_links_make(*(void **)(preferences + 0xc));
 }
 
 AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
@@ -9751,8 +9787,8 @@ A32_ONLY static void prepare_layer_colours(uintptr_t base, size_t page) {
     uintptr_t site = base + 0x1c9e8b0u; // the constructor of the preferences, for everybody who is not isPlayer; r5 is the object
     if (memcmp((const void *)site, branch, sizeof branch) || memcmp((const void *)(base + 0x16f4554u), make, sizeof make) ||
         memcmp((const void *)(base + 0x16f36f0u), lead, sizeof lead)) return;
-    colour_link_make = (void (*)(void **, void *, const struct engine_string *))(base + 0x16f4554u);
-    colour_link_lead = (void (*)(void *, const struct engine_string *))(base + 0x16f36f0u);
+    engine_link_make = (void (*)(void **, void *, const struct engine_string *))(base + 0x16f4554u);
+    engine_link_lead = (void (*)(void *, const struct engine_string *))(base + 0x16f36f0u);
     uint32_t code[] = {
         0xe1a00005,             // mov r0, r5
         0xe59fc014, 0xe12fff3c, // call layer_colours (the stack is aligned here: the constructor is between two calls)
@@ -9762,6 +9798,60 @@ A32_ONLY static void prepare_layer_colours(uintptr_t base, size_t page) {
     };
     layer_colours_jump[0] = 0xe51ff004;
     layer_colours_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+}
+
+// #583: a question of another unit, at the one call that looks up the asked value. A mixer's question about Deck1 or Deck2 finds the link that was made for it
+// (layer_links_make) by its name with a small e; nothing else happens here: no lock, nothing made. Only for a mixer, whose id begins with zeros as no other
+// unit's does: the other player asks for the same names and wants the copies. What a mixer writes, the faders, does not come this way (scHandFaders).
+static void (*property_get)(void **property, void *properties, const struct engine_string *path); // 0x16f2238
+static void (*node_path)(struct engine_string *path, const void *node); // 0x1708690
+static void (*engine_string_end)(struct engine_string *text); // 0x3b2744
+
+static void mixer_question(void **property, void *properties, const struct engine_string *path, const char *asker) {
+    static const char deck[] = "/Engine/Deck", mixer[] = "/RemoteState/{00000000-0000-0000-";
+    const size_t digit = sizeof deck - 1;
+    char name[64];
+    struct engine_string link_name = {name, path->size, ""};
+    if (path->size > digit + 2 && path->size < sizeof name && !memcmp(path->text, deck, digit) && path->text[digit + 1] == '/' &&
+        (path->text[digit] == '1' || path->text[digit] == '2')) {
+        const int layer = path->text[digit] - '1';
+        for (int v = 0; v < LAYER_VALUES; v++) {
+            const char *asked = layer_values[v].asked;
+            if (!layer_links[layer][v] || path->size != digit + 2 + strlen(asked) || memcmp(path->text + digit + 2, asked, path->size - digit - 2)) continue;
+            struct engine_string from;
+            node_path(&from, asker + 8);
+            const int is_mixer = from.size > sizeof mixer && !memcmp(from.text, mixer, sizeof mixer - 1);
+            engine_string_end(&from);
+            if (is_mixer) {
+                memcpy(name, path->text, path->size + 1);
+                name[1] = 'e';
+                path = &link_name;
+            }
+            break;
+        }
+    }
+    property_get(property, properties, path);
+}
+
+AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+A32_ONLY static void prepare_mixer_question(uintptr_t base, size_t page) {
+    static const uint32_t call[] = {0xe1a02009, 0xe1a01007, 0xe24b00cc, 0xebfebf1d, 0xe1a00009}, get[] = {0xe59fc5a8, 0xe16d42f4, 0xe1a05000},
+                          node[] = {0xe59f2344, 0xe59f3344, 0xe16d42f0}, end[] = {0xe1a02000, 0xe1a03000, 0xe4920008};
+    if (!layer_colours_jump[1]) return; // it makes its links with the same two functions
+    uintptr_t site = base + 0x17425b4u; // a question of another unit (eRegister): r8 is what stands for that unit, r9 the path, r7 all properties
+    if (memcmp((const void *)(site - 4), call, sizeof call) || memcmp((const void *)(base + 0x16f2238u), get, sizeof get) ||
+        memcmp((const void *)(base + 0x1708690u), node, sizeof node) || memcmp((const void *)(base + 0x3b2744u), end, sizeof end)) return;
+    property_get = (void (*)(void **, void *, const struct engine_string *))(base + 0x16f2238u);
+    node_path = (void (*)(struct engine_string *, const void *))(base + 0x1708690u);
+    engine_string_end = (void (*)(struct engine_string *))(base + 0x3b2744u);
+    uint32_t code[] = {
+        0xe1a01007, 0xe24b00cc, // displaced: mov r1, r7; sub r0, fp, #204 (r2 is the path)
+        0xe1a03008,             // mov r3, r8
+        0xe59fc008, 0xe12fff3c, // call mixer_question in the place of the call behind the site
+        0xe51ff004, (uint32_t)(site + 12), (uint32_t)(uintptr_t)mixer_question,
+    };
+    mixer_question_jump[0] = 0xe51ff004;
+    mixer_question_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
 }
 
 // #207 / #369: armhf uses the edit-table trampoline below. AZ04 uses its stock
@@ -10207,6 +10297,8 @@ static const struct engine_edit edits_540[] = {
     {0x1a4ca28u, "\x4e\x01\x00\x1a", "\x4e\x01\x00\xea", 4, EDIT_ONE, HF_FOUR_DECK},
     // #583 the colours an X1800 / X1850 asks a player for, in the 4-deck layout too
     {0x1c9e8b0u, "\x08\x21\x1b\xe5\x3e\x22\xd2\xe5", (const char *)layer_colours_jump, 8, EDIT_ONE, HF_FOUR_DECK},
+    // #583 what such a mixer asks of Deck1 and Deck2 is told of the player's own two layers
+    {0x17425b4u, "\x07\x10\xa0\xe1\xcc\x00\x4b\xe2", (const char *)mixer_question_jump, 8, EDIT_ONE, HF_FOUR_DECK},
     // #207 Reverb (Classic) decay formula
     {0x1825ac8u, "\x67\x7a\x37\xee\x5f\x8a\x9f\xed", (const char *)reverb_time_jump, 8, EDIT_REVERB, HF_REVERB_TAIL},
     // #391 Outer-ring JogWheel PlayNudge (JP07/JP13) and MotorizedPlatter Motor-Off PlayNudge (JP08/JP14)
@@ -11810,6 +11902,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (e->replacement == (const char *)stems_feature_jump && !stems_feature_jump[1]) continue;
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
         if (e->replacement == (const char *)layer_colours_jump && !layer_colours_jump[1]) continue;
+        if (e->replacement == (const char *)mixer_question_jump && !mixer_question_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
         if (e->replacement == (const char *)jog_wheel_jump && !jog_wheel_jump[1]) continue;
         if (e->replacement == (const char *)jog_motor_off_jump && !jog_motor_off_jump[1]) continue;
@@ -12076,6 +12169,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_shadow_sync_play(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
     prepare_layer_colours(base, page);
+    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+    prepare_mixer_question(base, page);
     AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
