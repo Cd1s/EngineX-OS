@@ -96,6 +96,7 @@
 #include "play_along.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
+#include "rekordbox_list_link.h"
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
@@ -16797,10 +16798,16 @@ static void tune_database(int rc, const char *filename, void **db) {
         db_prewarm_enqueue(local_path);
 }
 
+// A library in a linked deck (Engine Link) was opened: its list's rows may be a rekordbox stick's (rekordbox_browse.h).
+static void note_linked_library(int rc, const char *filename) {
+    if (!rc && filename && hf_on(HF_RB_BRIDGE) && strstr(filename, "net://")) sc_rbb_link_opened();
+}
+
 static int __attribute__((used)) tuned_sqlite_open_v2(const char *filename, void **db, int flags, const char *vfs) {
     const char *target = analytics_db(filename) ? ":memory:" : filename;
     int rc = sqlite_open_v2_original(target, db, flags, vfs);
     tune_database(rc, target, db);
+    note_linked_library(rc, target);
     return rc;
 }
 
@@ -16808,6 +16815,7 @@ static int __attribute__((used)) tuned_sqlite_open(const char *filename, void **
     const char *target = analytics_db(filename) ? ":memory:" : filename;
     int rc = sqlite_open_original(target, db);
     tune_database(rc, target, db);
+    note_linked_library(rc, target);
     return rc;
 }
 
@@ -18330,6 +18338,7 @@ static void install_rekordbox_browse(uintptr_t base, size_t page) {
     sc_rbb_sq.db_handle = (void *(*)(void *))(uintptr_t)api[49];
     sc_rbb_sq.sql = (const char *(*)(void *))(uintptr_t)api[153];
     sc_rbb_sq.db_filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
+    sc_rbb_link_install((int (*)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **))(base + build->sqlite_exec));
 
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[19], sc_rbb_column_blob_hook, page);
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[20], sc_rbb_column_bytes_hook, page);
