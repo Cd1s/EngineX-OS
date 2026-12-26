@@ -4007,6 +4007,7 @@ func readDVSStatus() ([]byte, string) {
 			Active, Drive, Heard, Locked  bool
 			Speed, NeedleMs, NeedleSkipMs float64
 			LeadMs                        float64
+			Why                           string // why no place is read from the record, for the unit's screen
 		} `json:"decks"`
 	}
 	if json.Unmarshal(b, &st) != nil {
@@ -4021,7 +4022,7 @@ func readDVSStatus() ([]byte, string) {
 			return b, "" // a record that turns and a hook that does not move the deck
 		}
 		// A drop counts once its place is known, so "locked" matters only then.
-		fmt.Fprintf(&sig, "%d.%d.%t.%t.%d.%t.%.5f_", d.Deck, d.CarrierHz, d.Drive, d.Heard, d.NeedleSeq, d.NeedleSeq == 0 || d.Locked, d.Speed)
+		fmt.Fprintf(&sig, "%d.%d.%t.%t.%d.%t.%.5f%s_", d.Deck, d.CarrierHz, d.Drive, d.Heard, d.NeedleSeq, d.NeedleSeq == 0 || d.Locked, d.Speed, d.Why)
 	}
 	if sig.Len() == 0 {
 		return b, "none"

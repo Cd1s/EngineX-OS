@@ -166,6 +166,7 @@ sub('systemctl restart --no-block $services || :', ":")
 sub('systemctl start --no-block enginex-data-grow.service || :', ":")
 sub("systemctl stop enginex-rb-bridge.service enginex-deemixd.service 2>/dev/null || :", ":")
 sub('[ "$timesyncd_changed" = 0 ] || systemctl restart --no-block systemd-timesyncd.service || :', ":")
+sub('systemctl start enginex-computer-mode-panel.service || :', ":")  # #571: only with "With VIEW" chosen, tests/test_computer_mode_start.sh covers it
 sub('pgrep -x "enginex-suite|$legacy_suite" 2>/dev/null', ":")
 sub("engine.service", unit)
 # What may still reach the host's systemd: the reload, the restart of our unit, and two
