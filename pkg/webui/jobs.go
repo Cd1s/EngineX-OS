@@ -1804,6 +1804,30 @@ func (j *Jobs) fromPeerServer(ctx context.Context, t providers.Track) (*deemixcl
 	return j.finishDownloadedTrack(p)
 }
 
+var errNotASong = errors.New("nas: the server's answer is not a song")
+
+// notASong: Inspect does not know the file at path, and it is no song. Inspect knows FLAC, MP3 and Ogg alone: WAV, AIFF, M4A and whatever else
+// Engine may be able to play stay, unless they are written text (an error page that came with status 200). What is called .flac, .mp3 or .ogg
+// has to have the sound of some kind that we know: an MP3 with something in front of it, MPEG layer II, an M4A under a wrong name.
+func notASong(path, ext string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	if head = head[:n]; providers.IsText(head) {
+		return true
+	}
+	if ext != ".flac" && ext != ".mp3" && ext != ".ogg" {
+		return false
+	}
+	t, err := analyzer.ProbeTimelineReader(f)
+	mpeg := n > 1 && head[0] == 0xff && head[1]&0xe0 == 0xe0
+	return err == nil && (t.Format == "" || t.Format == "unknown") && !mpeg
+}
+
 func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	ext := strings.ToLower(filepath.Ext(p))
 	if ext == ".m4a" || ext == ".aac" {
@@ -1815,6 +1839,10 @@ func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	}
 	q, ierr := deemixclient.Inspect(p)
 	if ierr != nil {
+		if notASong(p, ext) {
+			_ = os.Remove(p) // the next LOAD asks the server again
+			return nil, errNotASong
+		}
 		fmtName := strings.TrimPrefix(ext, ".")
 		if fmtName == "" {
 			fmtName = "mp3"

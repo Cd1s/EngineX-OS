@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const defaultMaxCache = 5000
@@ -605,9 +607,33 @@ func (p *SelfHostedProvider) subsonicSearch(ctx context.Context, query string) (
 	return out, nil
 }
 
+// IsText says that head, the beginning of a file, is written text: a sign-in page, an error message. Every kind of sound file has bytes in its
+// first few hundred that no text has.
+func IsText(head []byte) bool {
+	for _, sound := range []string{"ID3", "fLaC", "RIFF", "FORM", "OggS"} {
+		if bytes.HasPrefix(head, []byte(sound)) {
+			return false
+		}
+	}
+	for i, r := range string(head) {
+		cut := i > len(head)-utf8.UTFMax // a letter at the end of head can be cut off
+		if r == utf8.RuneError && !cut || r < ' ' && !strings.ContainsRune("\t\n\f\r", r) || r == 0x7f {
+			return false
+		}
+	}
+	return len(head) > 0
+}
+
 // A NAS or sign-in proxy may return an error document with HTTP 200. Reject
-// it before replacing a cached track, but allow generic and missing types.
+// it before replacing a cached track, but allow generic and missing types:
+// there the answer's first bytes say whether it is a document.
 func checkNASMediaError(resp *http.Response, provider string) error {
+	whole := bufio.NewReaderSize(resp.Body, 512)
+	head, headErr := whole.Peek(512)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{whole, resp.Body}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = ct[:semi]
@@ -619,7 +645,15 @@ func checkNASMediaError(resp *http.Response, provider string) error {
 	isJSON := ct == "application/json" || ct == "text/json" || strings.HasSuffix(ct, "+json")
 	isXML := ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
 	if !isJSON && !isXML {
-		return nil
+		if headErr != nil && headErr != io.EOF || !IsText(head) {
+			return nil // sound; or the line broke, and whoever reads on hears of it
+		}
+		start := strings.TrimLeft(string(head), "\ufeff \t\r\n")
+		isJSON, isXML = strings.HasPrefix(start, "{"), strings.HasPrefix(start, "<")
+		if !isJSON && !isXML {
+			return nil // words alone: whoever keeps the file looks at it once more (notASong in pkg/webui)
+		}
+		ct = "text"
 	}
 	if provider != "subsonic" {
 		return fmt.Errorf("%s: unexpected document instead of audio", provider)
