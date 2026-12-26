@@ -107,8 +107,8 @@ type loudnessDriveState struct {
 }
 
 type loudnessDriveUUID struct {
-	dev, ino uint64
-	uuid     string
+	mdb  fileSig
+	uuid string
 }
 
 // loudnessDriveStats is what one pass over a drive library did.
@@ -171,11 +171,12 @@ func (s *Server) onMountedDrive(mdb string) bool {
 // loudnessDriveRoot is the drive root of a library's m.db (<root>/Engine Library/Database2/m.db).
 func loudnessDriveRoot(mdb string) string { return filepath.Dir(filepath.Dir(filepath.Dir(mdb))) }
 
-// loudnessDriveUUIDOf reads (and remembers per m.db file) the library uuid of mdb; "" when it has none.
+// loudnessDriveUUIDOf reads the library uuid of mdb ("" when it has none), and remembers it while the file is as it was: a
+// card that comes back with a new library can have it at the same place under the same number (discussion 554).
 func (s *Server) loudnessDriveUUIDOf(ctx context.Context, mdb string, sig fileSig) string {
 	st := &s.loudDrive
 	st.mu.Lock()
-	if u, ok := st.uuids[mdb]; ok && u.dev == sig.dev && u.ino == sig.ino {
+	if u, ok := st.uuids[mdb]; ok && u.mdb == sig {
 		st.mu.Unlock()
 		return u.uuid
 	}
@@ -188,7 +189,7 @@ func (s *Server) loudnessDriveUUIDOf(ctx context.Context, mdb string, sig fileSi
 	if st.uuids == nil {
 		st.uuids = map[string]loudnessDriveUUID{}
 	}
-	st.uuids[mdb] = loudnessDriveUUID{dev: sig.dev, ino: sig.ino, uuid: uuid}
+	st.uuids[mdb] = loudnessDriveUUID{mdb: sig, uuid: uuid}
 	st.mu.Unlock()
 	return uuid
 }
