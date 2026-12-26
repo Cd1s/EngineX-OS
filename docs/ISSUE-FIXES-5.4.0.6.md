@@ -49,6 +49,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#506: and the headphones are as loud as ever at the end of Headphone Gain** | `tools/ui-mod/mixer_inputs.h`, `tools/ui-mod/engine_ui_hook.c` | 1407 | 0676ed6ee | the reporter's PRIME 4 |
 | **#506: the log says when the screen stood still, and why** | `tools/ui-mod/screen_gap.h`, `tools/ui-mod/engine_ui_hook.c`, `pkg/webui/logs_export.go` | 1408 | 712b517b5 | the reporter's PRIME 4 |
 | **A loaded song keeps its small waveform in the list of a rekordbox stick (found on the way to discussion 567)** | `tools/ui-mod/build_packs.py` (`Overview.qml`) | 1409 | a24bd2556, b3a2adc36 | nobody has reported it |
+| **Discussion 567: a rekordbox stick's list on the linked player has its small waveforms** | `pkg/bridge/listwave.go`, `pkg/webui/rekordbox_list_wave.go`, `tools/ui-mod/rekordbox_browse.h`, `tools/ui-mod/rekordbox_list_link.h` | 1410–1413 | c8e938d21, aff8eb563, a3274ad85, 7868de7de, 660ca7a9a, 3f063ed84, 1f94e0167 | two linked units, the reporter's SC6000s |
+| **Discussion 567: every unit knows its own Engine Link id from its screen, so a console with the stick answers without Console linking** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go` | 1414 | 8232d8fb7 | a console with a stick and a second unit |
 
 ## 1b. Deferred to the next update
 
