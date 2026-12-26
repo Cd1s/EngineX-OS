@@ -252,6 +252,8 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | A linked unit's drive is missing in the sources when both units were switched on at the same moment | seen once on two SC5000, 5.3.0; not tried with the official software alone. Restart the unit that misses it | - |
 | Covers can disappear after songs were removed from a drive: the software deletes the picture files that one of the drive's databases no longer needs, though the library, the history and two more share the folder | read 5.3.0, the same statement is in 5.4.0; never seen happening | #584 |
 | A LOAD that is pressed in the very moment in which the song before it is put on the deck is ignored; press it again | seen 5.4.0 on a test bench, SC6000 | - |
+| A USB drive is pulled out while a set is recorded onto it: the box says "Error when writing to device", but behind it, and again when Record is opened later, the Record screen says "Success. Your recording was saved to the destination". The drive that fills up is told rightly | seen 5.4.0 on a test bench, PRIME 4, three times of three; not tried with every feature of ours off | - |
+| Key Lock on and the tempo all the way down at -100 %: a steady tone goes on sounding although the song stands | measured 5.4.0, PRIME 4, with the official stretcher and ours | - |
 | An MP3 without a head that says its length (no Xing, Info or VBRI frame) is taken for as long as its size and its first bit rate make it: with a large picture at its end it goes on in silence, and one that begins at 320 kbit/s and goes on with less ends early (34 of 60 s) | measured 5.4.0, SC6000 and PRIME 4 G2 | - |
 
 ## Repairs without a check of the official software
