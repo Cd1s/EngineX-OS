@@ -71,7 +71,8 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.failed: list[str] = []
-        self.rows = len(TITLES) if twin.PLAYER else 6  # what this model's screen holds of the list
+        # What this model's screen holds of the list: a console's upright layout, without drawing, has room for six.
+        self.rows = len(TITLES) if twin.PLAYER or os.environ.get("SHADOW_TWIN_CARD") else 6
         self.stuck: list[int] = []
         self.b = Browse(argparse.Namespace(style="3band", engine_env="", settle=0.5))
         self.b.build = twin.prepare_build_source(local=True)
@@ -290,7 +291,7 @@ class Check:
     def run_big(self) -> None:
         self.up()
         if not twin.PLAYER:
-            self.tell_console_its_link_id()
+            self.console_knows_its_link_id()
         n = self.select("B")
         self.select("A")
         a_rows = self.who
@@ -361,20 +362,17 @@ class Check:
             print(f"  longest stop of B's screen: {twin.evj('B', 'JSON.stringify(root.rtBench.gap)', timeout=60)} ms", flush=True)
             self.screen("B", "pulled")
 
-    def tell_console_its_link_id(self) -> None:
-        """A console's screen tells its service the unit's Engine Link id only while Console linking (or a view like it) is
-        on; without the id it answers no linked deck, neither about a LOAD nor about its list. Said here once, as that
-        screen says it."""
+    def console_knows_its_link_id(self) -> None:
+        """A console's screen tells its service the unit's Engine Link id with its settings poll, with no linked view of
+        any kind on; without the id it would answer no linked deck, neither about a LOAD nor about its list."""
         link = twin.ev("A", '(root.scTr("/Network/NetworkId") || {string: ""}).string').strip().strip("{}").lower()
         t0, heard = time.monotonic(), False
-        while not heard and time.monotonic() - t0 < 40:
-            subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["A"]["netns"], "curl", "-s", "-m", "3", "-H", f"X-EngineX-Link: {link}",
-                            "http://127.0.0.1:8080/v1/enginex/consolesend?asked=1"], capture_output=True)
+        while not heard and time.monotonic() - t0 < 60:
             probe = subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], "curl", "-s", "-i", "-m", "3",
                                     f"http://{twin.SIDE_CFG['A']['ip']}:8080/peer/rekordbox/track-file?owner={link}"], capture_output=True, text=True).stdout
             heard = "x-rb-status: owner" in probe.lower()
             time.sleep(0 if heard else 0.5)
-        print(f"  the stick's console has told its service its id; the other unit hears it answer: {heard} after {time.monotonic() - t0:.1f} s", flush=True)
+        self.expect(heard, f"the stick's console knows its Engine Link id from its own screen ({time.monotonic() - t0:.1f} s)")
 
     def run_engine_stick(self) -> None:
         """An Engine library and nothing of rekordbox's: B's list is what A's is, and the other deck is not asked row by row."""
@@ -402,7 +400,7 @@ class Check:
     def run(self) -> None:
         self.up()
         if not twin.PLAYER:
-            self.tell_console_its_link_id()
+            self.console_knows_its_link_id()
         files, filled = self.stick_state()
         n = self.select("B")
         print(f"B's list of A's stick: {n} rows", flush=True)
@@ -481,6 +479,21 @@ class Check:
         if not self.args.expect_none:
             same = sum(x == y for x, y in zip(mine, linked))
             self.expect(len(mine) == len(linked) == self.rows and same == self.rows, f"the same picture on both, row by row: {same} of {self.rows}")
+        if not self.args.expect_none:  # the Denon style, chosen on both: the same rows, drawn the same
+            for s in "AB":
+                self.style(s, "denon")
+            self.select("B")
+            got, _ = self.shown("B", 8.0)
+            theirs = self.pictures("B", "denon")
+            self.screen("B", "denon")
+            self.select("A")
+            self.shown("A", 8.0)
+            mine = self.pictures("A", "denon")
+            same = sum(x == y for x, y in zip(mine, theirs))
+            self.expect(got == [1] * self.rows and same == self.rows, f"Denon style: {same} of {self.rows} the same on both, B {got}")
+            for s in "AB":
+                self.style(s, "3band")
+
         after, after_filled = self.stick_state()
         changed = sorted(k for k in set(files) | set(after) if files.get(k) != after.get(k))
         self.expect(not changed and after_filled == filled, f"browsing wrote nothing to the stick: {changed}, filled rows {filled} then {after_filled}")
