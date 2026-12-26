@@ -18,6 +18,7 @@
 #include "dvs_decoder.h"
 #include "../ui-mod/dvs_rt.h"
 #include "../ui-mod/dvs_missing.h"
+#include "../ui-mod/flush_zero.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -529,6 +530,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    sc_flush_zero(); /* the filters of a record that stands or is lifted ring out here as Engine's do; the threads that build the tables get it from this one */
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
