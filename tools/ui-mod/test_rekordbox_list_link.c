@@ -329,13 +329,35 @@ int main(void) {
     answer(PICTURE);
     struct row z = {net, 302, 1, NULL, 0};
     assert(drawn(&z, 120) && count() == 13);
+    // Slow at first only (it is being looked for): the pictures come, and nothing has been paused.
+    struct sc_rbb_link *link = NULL;
+    for (int i = 0; i < SC_RBB_LINKS; i++)
+        if (!strcmp(sc_rbb_links[i].db, net)) link = &sc_rbb_links[i];
+    assert(link && !link->quiet_until && !link->strikes);
+    // A deck that never answers is "later" to the service after every pause, and silent from then on. "Later" takes
+    // nothing back, so the next pause is twice as long.
+    answer(SILENT);
+    for (int64_t id = 400; id < 402; id++) {
+        struct row s = {net, id, 1, NULL, 0};
+        assert(!drawn(&s, 0));
+    }
+    assert(count() == 15 && link->strikes == 1);
+    link->quiet_until = 0; // the first pause is over
+    answer(LATER);
+    struct row l1 = {net, 402, 1, NULL, 0}, l2 = {net, 403, 1, NULL, 0};
+    assert(!drawn(&l1, 0) && !drawn(&l2, 0) && count() == 17 && !link->quiet_until);
+    answer(SILENT);
+    struct row again = {net, 404, 1, NULL, 0};
+    assert(!drawn(&again, 0) && count() == 18);
+    assert(link->strikes == 2 && link->quiet_until - sc_rbb_mono_sec() >= 2 * SC_RBB_LINK_QUIET_SECS - 1);
+    answer(PICTURE);
     // The service gone altogether: no wait, no crash.
     sc_rbb_link_opened();
     sc_rbs_ondemand_sock = "/nonexistent/socket";
     const long long t1 = ms();
     struct row w = {net, 303, 1, NULL, 0};
-    assert(!drawn(&w, 0) && ms() - t1 < 100 && count() == 13);
-    printf("list-link: refused, busy and absent services are each taken as they are: PASS\n");
+    assert(!drawn(&w, 0) && ms() - t1 < 100 && count() == 18);
+    printf("list-link: refused, busy, never answering and absent are each taken as they are: PASS\n");
 
     unlink(sock);
     rmdir(dir);

@@ -1322,7 +1322,7 @@ static int sc_rbb_fetch_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_
             }
         } else if (got == SC_RBB_ASK_REFUSED) {
             l->quiet_until = now + SC_RBB_LINK_REFUSED_SECS;
-        } else {
+        } else if (got != SC_RBB_ASK_LATER) { // "later" says nothing either way: a deck that never answers gets it too
             l->misses = l->strikes = 0;
         }
     }
