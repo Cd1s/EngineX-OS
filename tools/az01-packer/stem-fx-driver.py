@@ -1387,9 +1387,11 @@ def case_arrowdecks():
     arrow("left", False)
     play(False)
     time.sleep(2)
+    # a player's second layer leaves by an output of its own: the pair that plays now
+    pair = max(range(a.channels // 2), key=lambda k: float(np.abs(pcm(frames() - BEAT, BEAT, k)).max()) * (1.01 if k == main_pair else 1.0))
     at = arrow("right", True, 2)
     wait(9)
-    x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT)[:, 0]
+    x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT, pair)[:, 0]
     o, misfit, got, beside = heard_echo(x, HZ["vocal"], BEAT)
     check(misfit < 0.08 and all(abs(g / c - 1) < 0.1 for g, c in zip(got, curve(HZ["vocal"]))) and abs(beside) <= 10 and engine_on(engine_part_state(sas[1])) == [True] * 4,
           "Shift + right on deck 2: its vocal rings, and deck 1 keeps its parts", "%s of the part, %d ms beside the beat" % (" ".join("%.3f" % g for g in got), beside))
