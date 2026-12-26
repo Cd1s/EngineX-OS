@@ -148,6 +148,39 @@ def scene_dvs(f):
     ], tail=0.4, during=listen)
 
 
+@scene
+def scene_dvs_live4(f):
+    """SC LIVE 4 JP21: two records, AUX on Deck 1 and MIC 1/2 on Deck 2."""
+    if os.path.exists(f.R + "/tmp/records-turn"):
+        os.unlink(f.R + "/tmp/records-turn")
+    f.setting("dvsDeck1=off&dvsMics=off")
+    seconds = 18.0
+    one = turning([(0.0, 0.0), (0.35, motor())], seconds)
+    two = turning([(0.0, None), (2.0, 1.0), (5.0, 1.0),
+                   (6.0, lambda t: 2.2 * np.sin(2 * np.pi * 1.8 * t)),
+                   (8.0, -1.2), (10.0, 1.0), (12.0, 0.0), (16.0, 1.0)], seconds)
+    f.record(1, "traktor_a", 12.0, one)
+    f.record(2, "serato_2a", 12.0, two)
+    f.load(1, "Slow Tide")
+    f.load(2, "Paper Lanterns")
+    two_decks(f, 12)
+    place(f, 1, 12.0)
+    place(f, 2, 12.0)
+    f.shot("dvs-live4-decks")
+    playback_page(f, "DVS Deck 1")
+    f.shot("dvs-live4-page")
+    if os.path.exists(f.O + "/look"):
+        return
+    f.mark(one=row_value("DVS Deck 1", "Auto"), two=row_value("DVS Deck 2", "Auto"), close=CLOSE)
+    f.film("dvs-live4", [
+        (0.6, tap("one")),
+        (1.4, tap("two")),
+        (2.3, tap("close")),
+        (2.5, RECORDS),
+        (18.0, "1"),
+    ], tail=0.4)
+
+
 # The panel of a PRIME 4: the notes of deck 1's pads (stem-fx-driver.py), played by controller-seq-fixture.c as the real panel sends them.
 def pad(n, channel=4):
     """A finger on pad n of the deck's panel: JavaScript for a step of a film."""
