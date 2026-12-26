@@ -2096,12 +2096,22 @@ SERVICES_MAIN = """
 	property string scDvsMissingSaid: ""
 	// The same for one deck, in the record service's word (dvs_why.h) and with its number: something arrives on its input, and no place is read from it (#506).
 	// Not while its channel is on LINE: there the DJ hears the input itself, and an ordinary record is as welcome as any.
+	// Two decks at once: each gets its turn, the one that stands on the screen keeps its time.
+	property var scDvsWhySaid: ({}) // deck: what was said of it last, with its song
 	function scDvsWhy() {
+		const all = []
 		for (let d = 1; d <= 4; d++) {
 			const ds = scDvsSnap ? scDvsSnap[d] : null
-			if (ds && ds.active && ds.why && !scLineKeepOnLine(d)) return String(ds.why) + d
+			if (ds && ds.active && ds.why && !scLineKeepOnLine(d)) all.push(String(ds.why) + d)
+			else delete scDvsWhySaid[d]
 		}
-		return ""
+		const now = all.indexOf(scDvsMissing) >= 0 ? scDvsMissing : ""
+		if (now !== "" && scDvsMissingShown) return now
+		const next = all.filter(w => scDvsWhySaid[w.slice(-1)] !== w + scDvsSong(w.slice(-1)))
+		return next.length ? next[0] : now !== "" ? now : all.length ? all[0] : ""
+	}
+	function scDvsSong(d) { // a streamed one has no path
+		return ["/Track/TrackNetworkPath", "/Track/TrackUri"].map(p => root.scTr("/Engine/Deck" + d + p)).map(t => t ? String(t.string) : "").join(" ")
 	}
 	function scDvsWhyText(word) {
 		const deck = word.slice(-1)
@@ -2130,8 +2140,8 @@ SERVICES_MAIN = """
 		scDvsMissing = word
 		const own = /^(left|right|record|sound)([1-4])$/.exec(word)
 		const decks = own ? [Number(own[2])] : word === "oneonly" ? [1, 2] : word.indexOf("aux") === 0 && scDvsDeck1 !== "off" ? [1] : [2]
-		const song = d => ["/Track/TrackNetworkPath", "/Track/TrackUri"].map(p => root.scTr("/Engine/Deck" + d + p)).map(t => t ? String(t.string) : "").join(" ") // a streamed one has no path
-		const said = scDvsMissingText() === "" ? "" : [word].concat(decks.map(song)).join(" | ")
+		const said = scDvsMissingText() === "" ? "" : [word].concat(decks.map(d => root.scDvsSong(d))).join(" | ")
+		if (own) scDvsWhySaid[own[2]] = word + root.scDvsSong(own[2])
 		if (said === scDvsMissingSaid) return
 		scDvsMissingSaid = said
 		scDvsMissingShown = said !== ""

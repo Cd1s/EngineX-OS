@@ -31287,7 +31287,7 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         words = re.findall(r'\[DVS_WHY_[A-Z]+\] = "([a-z]+)"', (repo / "tools/dvs/dvsd.c").read_text(encoding="utf-8"))
         kinds = re.search(r"DVS_WHY_NOTHING = 0,(.*?)DVS_WHY_KINDS", (repo / "tools/dvs/dvs_why.h").read_text(encoding="utf-8"), re.S)[1]
         self.assertEqual(len(words), len(re.findall(r"^\s*DVS_WHY_", kinds, re.M)))
-        functions = {n: PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsWhy", "scDvsWhyText", "scDvsMissingText", "scDvsMissingTell")}
+        functions = {n: PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsWhy", "scDvsSong", "scDvsWhyText", "scDvsMissingText", "scDvsMissingTell")}
         said = dict(re.findall(r'case "([a-z]+)": return scT\("(.*?)"\)\.replace\("%1", deck\)', functions["scDvsWhyText"]))
         self.assertEqual(sorted(said), sorted(words))
         for word, text in said.items():
@@ -31298,10 +31298,10 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         self.assertEqual(sorted(words), ["left", "record", "right", "sound"])
         script = '''const assert = require("node:assert/strict");
 let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "off", scDvsSnap = null, restarts = 0;
-const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b", 3: "c", 4: "d"}, line = {};
+const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b", 3: "c", 4: "d"}, line = {}, scDvsWhySaid = {};
 const scLineKeepOnLine = d => !!line[d];
 %s
-const root = {scDvsAnyActive: true, scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsWhy};
+const root = {scDvsAnyActive: true, scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsWhy, scDvsSong};
 const decks = (...a) => { scDvsSnap = {}; a.forEach((why, i) => { scDvsSnap[i + 1] = {deck: i + 1, active: why !== null, why: why || undefined} }) };
 function tell(word, shown, is) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, shown); assert.equal(scDvsMissing, is); return scDvsMissingText() }
 assert.equal(tell("", false, ""), ""); // nothing is known yet
@@ -31317,6 +31317,12 @@ decks(null, null, "record", "left"); assert.match(tell("", true, "record3"), /^D
 line[3] = true; tell("", true, "left4"); line[3] = false;
 decks(null, null, "", "sound"); assert.match(tell("", true, "sound4"), /^Deck 4: there is sound on its input, but no control record/);
 assert.match(tell("mic2", true, "mic2"), /^Only MIC 1/); // what the hook knows of its sockets comes first
+decks(null, null, "", ""); tell("", false, "");
+decks(null, null, "left", "right"); // both decks at once: one after the other, and the first keeps its time on the screen
+tell("", true, "left3"); scDvsMissingShown = true; scDvsMissingTell(""); assert.equal(scDvsMissing, "left3");
+tell("", true, "right4"); tell("", false, "right4");
+song[3] = "a third"; tell("", true, "left3"); tell("", false, "left3");
+decks(null, null, "left", ""); tell("", false, "left3"); decks(null, null, "left", "right"); tell("", true, "right4"); // gone for a while, and there again
 decks(null, null, "", ""); assert.equal(tell("", false, ""), "");
 decks("right"); assert.match(tell("", true, "right1"), /^Deck 1: only the right side/);
 root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes off: the last status is an old one
@@ -31351,7 +31357,8 @@ root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes 
         script = '''const assert = require("node:assert/strict");
 let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "auto", restarts = 0;
 const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b"};
-const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]})};
+const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsSong};
+%s
 %s
 %s
 function tell(word, again) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, again, word + JSON.stringify(song)); assert.equal(scDvsMissing, word) }
@@ -31361,7 +31368,7 @@ tell("mic2switch", true); song[1] = "e"; tell("mic2switch", false); song[2] = "f
 tell("oneonly", true); song[1] = "g"; tell("oneonly", true); song[2] = "h"; tell("oneonly", true); tell("oneonly", false);
 scDvsDeck1 = "off"; tell("aux", true); song[1] = "i"; tell("aux", false); song[2] = "j"; tell("aux", true); // Deck 2 alone is on AUX
 tell("", false); tell("something new", false); tell("aux", true);
-''' % (function, PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingTell"))
+''' % (function, *(PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsSong", "scDvsMissingTell")))
         run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         self.assertIn('ExternalScratchWheelTouch', src)
