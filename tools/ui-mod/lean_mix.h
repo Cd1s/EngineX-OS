@@ -1,5 +1,7 @@
 /* The same sound with less work (feature lean-mix, #506; the 32-bit models). Three places of the official Engine 5.4.0 where a sound thread does much more than the result needs.
- * All give the same numbers to the last bit; test_lean_mix.c compares them with the official ones.
+ * All give the same numbers to the last bit; test_lean_mix.c compares them with the official ones. Two things that are no sound are left out of that promise, both in the sends, because
+ * the wide registers know no other way: a NaN that comes in stays a NaN, but not with the bits it had, and a number too small to be a normal one is a zero here also with the switch
+ * flush-zero off (with it on, every sound thread does the same).
  *
  * 1. A whole number becomes a double (__aeabi_l2d). Engine works out the place in the song for every sample, and each time turns 64-bit sample counts into doubles: 2,800 times a
  *    block for a playing deck. The compiler's library does that with integer instructions, 33 of them for a small number. Here a number below 2^51 goes straight into the bits

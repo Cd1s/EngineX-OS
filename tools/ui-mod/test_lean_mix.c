@@ -90,6 +90,44 @@ static void same(const char *what, int frames) {
         assert(0);
     }
 }
+/* What is no number any more: infinities have to come out with the same bits, and so has what two of them against each other make. A NaN that comes in stays a NaN; its bits may be others
+ * (lean_mix.h), so only that is asked of it. The buffers are cleared of both. */
+static void odd_values(sends_fn official, const float *const *from, float *const (*to)[2]) {
+    static const uint32_t infinite[] = {0x7f800000u, 0xff800000u}, no_number[] = {0x7fc00000u, 0xffc00000u, 0x7fc12345u, 0xffedcba9u, 0x7f800001u, 0xffa5a5a5u}; /* the last two: signalling */
+    static const struct { unsigned n; int frames; } sizes[] = {{1, 256}, {2, 450}, {5, 17}, {23, 256}, {9, 512}};
+    unsigned infinities = 0, nans = 0, others = 0;
+    for (size_t z = 0; z < sizeof sizes / sizeof *sizes; z++) {
+        const unsigned n = sizes[z].n;
+        const int frames = sizes[z].frames;
+        build_mixer(&stock, n); build_mixer(&lean, n); memset(sends_seen, 0, sizeof sends_seen);
+        for (int i = 0; i < 24; i++) {
+            const int nan = i % 2;
+            const unsigned before = sends_lean;
+            block(n, frames, i % 6);
+            for (int put = 0; put < frames / 4 + 2; put++) {
+                const uint32_t v = nan && dice() % 2 ? no_number[dice() % 6] : infinite[dice() % 2];
+                const unsigned k = dice() % (n + 1);
+                const int c = (int)(dice() % 2), at = (int)(dice() % (unsigned)frames);
+                if (k == n) memcpy(&in[c][at], &v, 4);
+                else memcpy(&stock.data[k][c][at], &v, 4), memcpy(&lean.data[k][c][at], &v, 4);
+            }
+            memset(out, 0x55, sizeof out);
+            sends_original(&stock.sends, 2, from, 2, to[0], frames);
+            official(&lean.sends, 2, from, 2, to[1], frames);
+            assert(sends_lean - before == (i ? 1u : 0u));
+            assert(!memcmp(stock.data, lean.data, sizeof stock.data));
+            for (int c = 0; c < 2; c++) for (int at = 0; at < ROOM; at++) {
+                uint32_t is[2];
+                memcpy(&is[0], &out[0][c][at], 4); memcpy(&is[1], &out[1][c][at], 4);
+                const int no[2] = {(is[0] & 0x7fffffffu) > 0x7f800000u, (is[1] & 0x7fffffffu) > 0x7f800000u};
+                if (is[0] != is[1] && !(nan && no[0] && no[1])) { printf("no number any more: %u senders, sample %d of channel %d: %08x, official %08x\n", n, at, c, is[1], is[0]); assert(0); }
+                infinities += (is[0] & 0x7fffffffu) == 0x7f800000u; nans += (unsigned)no[0]; others += is[0] != is[1];
+            }
+        }
+    }
+    printf("lean-mix: %u infinities as the official ones, %u NaN are a NaN here too, %u of them with other bits\n", infinities, nans, others);
+    assert(infinities > 1000 && nans > 1000);
+}
 static int crowd_at;
 static void *crowd(void *who) { /* a sound thread with a mixer of its own */
     const void *mine = (const void *)((uintptr_t)who * 4096);
@@ -142,6 +180,7 @@ static void test_sends(const char *path) {
     }
     printf("lean-mix: %u of 400 mixes went the short way\n", sends_lean);
     assert(sends_lean > 200); /* and most blocks did go the short way */
+    odd_values(official, from, to);
     /* What only the long way clears: something behind the block, a mono mixer, no block. */
     build_mixer(&stock, 5); build_mixer(&lean, 5); memset(sends_seen, 0, sizeof sends_seen);
     for (int i = 0; i < 6; i++) {
