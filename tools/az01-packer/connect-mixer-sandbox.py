@@ -13,7 +13,7 @@ hang on its network switch, so they lose each other too), restart (the players' 
 Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
 --mixer real takes x1850_standin.py instead of Engine's own mixer: written after a recording of a real one (it calls the players, asks its own questions first,
 writes the player number, keeps its id over a restart). Its cases say PASS or FAIL: `real` (what each player shows --watch seconds after switching on, then after the mixer alone was off and on), `again` (the players'
-software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two).
+software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `quick` (the mixer is away for a moment only).
 --first players leaves the mixer's network switch dead until the players have started, as it is when the mixer is off.
 The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
 Results in <work-dir>/connect.jsonl, one line per case.
@@ -680,7 +680,27 @@ def case_colours(players, mixer):
         look("changed to %s and %s" % new)
 
 
-CASES = {"real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+def case_layers(players, mixer):
+    """What the mixer knows as Deck1 and Deck2 of a player are its Layers A and B: play state, tempo, loop, master. Its effects run by them."""
+    def heard(u, n):
+        x = next(v["answers"] for ip, v in mixer.ask("state")["units"].items() if ip == u.ip)
+        get = lambda p: x.get("/Engine/Deck%d/%s" % (n, p), {})
+        return [get("PlayState").get("state"), round(get("Track/CurrentBPM").get("value", 0), 1), get("Track/LoopEnableState").get("state")]
+    for u in players:  # one after the other: with the layout on, the other one shows a copy
+        own = [int(d) for d in u.role] if u.role else [1, 2]
+        for n in (0, 1):
+            u.js("load('/media/STICK/Music/deck-song.wav', %d)" % own[n])
+            until(lambda: u.js("deck(%d)" % own[n]), lambda v: v["loaded"], 30, 0.5)
+            u.js("(tr('/Engine/Deck%d/Play').state = true, tr('/Engine/Deck%d/Speed').value = %s, 1)" % (own[n], own[n], 0.9 if n else 0.2))
+            time.sleep(4)
+            real = [u.js("(function () { const g = p => tr('/Engine/Deck%d/' + p); return [g('PlayState').state, Math.round(g('Track/CurrentBPM').value * 10) / 10, g('Track/LoopEnableState').state] })()" % d) for d in own]
+            mix = [heard(u, 1), heard(u, 2)]
+            verdict(real == mix, "%s, Layer %s plays: layers A, B are [plays, tempo, loop] %s, the mixer hears %s" % (u.name, "AB"[n], real, mix))
+            u.js("(tr('/Engine/Deck%d/Play').state = false, 1)" % own[n])
+            time.sleep(2)
+
+
+CASES = {"layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():
