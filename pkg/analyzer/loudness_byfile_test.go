@@ -168,3 +168,43 @@ func TestLoudnessOfGoneTracksIsBounded(t *testing.T) {
 		t.Errorf("%d lines, %d of them readable", bytes.Count(b, []byte("\n")), lines)
 	}
 }
+
+// A reading that was only found by its file is marked in the sidecar and on the drive. It is no source for the next search and is not put aside, and
+// one that was measured beats it, whichever is newer.
+func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
+	dir := bfDir(t)
+	const uuid = "7a6b5c4d-5540-4a1b-8c2d-0123456789ee"
+	guess, measured := bfReading(1000, 1_762_092_200, -9.5, 200), bfReading(1000, 1_762_092_200, -7, 100)
+	guess.Guess = true
+	if n, err := ImportLoudness(uuid, map[int64]LoudnessEntry{7: guess}, func(int64, LoudnessEntry, bool, LoudnessEntry) bool { return true }); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if e, ok := LookupLoudnessEntry(uuid, 7); !ok || !e.Guess {
+		t.Fatalf("the sidecar: %v %+v", ok, e)
+	}
+	b, err := EncodeDriveLoudness(uuid, map[int64]LoudnessEntry{7: guess, 8: measured})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, st := ParseDriveLoudness(b, uuid); st != DriveOK || !m[7].Guess || m[8].Guess {
+		t.Fatalf("the drive copy: %v %+v", st, m)
+	}
+	if _, _, ok := LoadLoudnessFiles().Find(guess.Stamp); ok {
+		t.Error("a reading that was found by its file is found again")
+	}
+	if err := KeepGoneLoudness(map[int64]LoudnessEntry{7: guess}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, loudnessGone)); err == nil {
+		t.Error("it was put aside")
+	}
+	if !PreferLoudness(measured, guess, nil) || PreferLoudness(guess, measured, nil) {
+		t.Error("a measured reading does not beat one that was found by its file")
+	}
+	if err := RecordFileLoudness(uuid, 7, FileLoudness{LUFS: -7, PeakDB: -1}, guess.Stamp); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := LookupLoudnessEntry(uuid, 7); !ok || e.Guess || e.LUFS != -7 {
+		t.Fatalf("after the measurement: %v %+v", ok, e)
+	}
+}

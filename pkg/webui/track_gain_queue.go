@@ -39,6 +39,7 @@ type trackGainJob struct {
 	file     string
 	bulk     bool   // waits in the bulk list; a load that asks for the same row moves it to the urgent one
 	backfill bool   // counted in the backfill's run
+	check    bool   // a reading that was found by the file alone does not do (track_gain_refind.go)
 	mdb      string // the library the backfill found it in
 }
 
@@ -181,6 +182,9 @@ func (q *trackGainQueue) enqueue(job *trackGainJob) bool {
 		return false
 	}
 	if cur, ok := q.queued[job.key]; ok {
+		if !q.runningLocked(cur) {
+			cur.check = cur.check || job.check
+		}
 		if cur.bulk && !job.bulk && !q.runningLocked(cur) {
 			for i, b := range q.bulk {
 				if b == cur {
@@ -426,15 +430,20 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		return true
 	}
 	stamp := analyzer.StampOf(fi)
-	if e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id); ok && e.ValidFor(fi) {
+	have := func() (analyzer.LoudnessEntry, bool) {
+		e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id)
+		return e, ok && e.ValidFor(fi) && !(e.Guess && job.check)
+	}
+	was, ok := have()
+	if ok {
 		if q.done != nil {
-			q.done(job, &e.TrackLoudness) // measured by another job or a library analysis meanwhile
+			q.done(job, &was.TrackLoudness) // measured by another job or a library analysis meanwhile
 		}
 		finish(&q.bf.skipped, nil)
 		return true
 	}
 	if q.driveImport != nil && q.driveImport(q.ctx, job.key.uuid) > 0 {
-		if e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id); ok && e.ValidFor(fi) {
+		if e, ok := have(); ok {
 			log.Printf("track-gain: loudness %s/%d %s: %.2f LUFS from the drive copy", job.key.uuid, job.key.id, name, e.LUFS)
 			if q.done != nil {
 				q.done(job, &e.TrackLoudness) // measured on another deck: its reading came with the drive
@@ -487,6 +496,9 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		return true
 	}
 	log.Printf("track-gain: loudness %s/%d %s: %.2f LUFS peak %.2f dBFS stereo=%v in %s", job.key.uuid, job.key.id, name, fl.LUFS, fl.PeakDB, fl.Stereo, time.Since(started).Round(time.Millisecond))
+	if was.Guess && was.Stamp == stamp && !analyzer.SameSound(was.TrackLoudness, analyzer.TrackLoudness{LUFS: fl.LUFS, PeakDB: max(fl.PeakDB, -200)}) {
+		log.Printf("track-gain: loudness %s/%d %s: the reading found by its file was another song's: %.2f LUFS", job.key.uuid, job.key.id, name, was.LUFS)
+	}
 	q.mu.Lock()
 	q.measured++
 	q.mu.Unlock()

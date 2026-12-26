@@ -231,7 +231,8 @@ func SameLoudness(a, b LoudnessEntry) bool {
 
 // PreferLoudness says whether reading a of a track should replace reading b of the same track, from another copy.
 // fi is the track's audio file as it is now (nil when it cannot be looked at): a reading that stands for it (ValidFor)
-// beats one that does not, since a reading of a file that changed is not trusted. Then the newer reading wins. Equal
+// beats one that does not, since a reading of a file that changed is not trusted. Then one that was measured under this
+// number beats one that was only found by the file (Guess), and then the newer reading wins. Equal
 // times are settled by the readings themselves (a stamped reading first, then the stamp and the values), so every deck
 // that merges the same two copies keeps the same one and the copies settle instead of trading places.
 func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo) bool {
@@ -239,6 +240,9 @@ func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo) bool {
 		if va, vb := a.ValidFor(fi), b.ValidFor(fi); va != vb {
 			return va
 		}
+	}
+	if a.Guess != b.Guess {
+		return b.Guess
 	}
 	if a.When != b.When {
 		return a.When > b.When

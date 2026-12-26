@@ -52,6 +52,9 @@ type sidecarLine struct {
 	When int64 `json:"w,omitempty"`
 	// Own marks a reading that stays on this deck: it is never copied to a drive (a streamed track's download).
 	Own bool `json:"o,omitempty"`
+	// Guess marks a reading that was found by the song's file (webui, track_gain_refind.go): it counts at once, and the
+	// first load of the song measures it all the same. A version that does not know the mark takes it for measured.
+	Guess bool `json:"g,omitempty"`
 }
 
 // loudnessNow stamps the readings (When). A variable for tests.
@@ -69,6 +72,7 @@ type LoudnessEntry struct {
 	Stamp FileStamp // zero for a line from a library analysis
 	When  int64     // Unix seconds the reading was made; 0 when not known (written before 5.4.0.4)
 	Own   bool      // stays on this deck: never copied to a drive
+	Guess bool      // found by the file, not measured yet
 }
 
 // ValidFor says whether the reading still stands for the file fi. A line without a stamp (a library analysis
@@ -160,12 +164,13 @@ func entryOf(l sidecarLine) LoudnessEntry {
 		Stamp:         FileStamp{Size: l.Size, MTime: l.MTime},
 		When:          l.When,
 		Own:           l.Own,
+		Guess:         l.Guess,
 	}
 }
 
 // lineOf is the sidecar line of track id's entry e.
 func lineOf(id int64, e LoudnessEntry) sidecarLine {
-	return sidecarLine{Track: id, LUFS: e.LUFS, PeakDB: e.PeakDB, Size: e.Stamp.Size, MTime: e.Stamp.MTime, When: e.When, Own: e.Own}
+	return sidecarLine{Track: id, LUFS: e.LUFS, PeakDB: e.PeakDB, Size: e.Stamp.Size, MTime: e.Stamp.MTime, When: e.When, Own: e.Own, Guess: e.Guess}
 }
 
 // ImportLoudness appends to library uuid's sidecar the readings of in (from a drive's copy, loudness_drive.go) that

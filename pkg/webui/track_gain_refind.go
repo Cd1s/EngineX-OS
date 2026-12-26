@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,10 @@ import (
 // the file is that one. After trackGainRefindPoints of them (one is enough when the file's time is the old one, too) the
 // readings of the other songs are looked up by their files (analyzer.LoudnessFiles) in one pass that only stats them,
 // while the decks leave the drives alone. "Analyze loudness" gets there the same way, by the first songs it measures.
+//
+// A size is no proof. A master that was bounced again is as long as the old one, and so are the loops of a pack. So a reading
+// that came this way counts at once, for it is nearly always right and better than the estimate from the picture, but it is
+// marked (LoudnessEntry.Guess), and the first load of its song measures it like any other: a wrong one lasts for one load.
 
 const (
 	trackGainRefindPoints = 3
@@ -49,7 +54,7 @@ func (s *Server) trackGainRefind(job *trackGainJob, st analyzer.FileStamp) func(
 		is := analyzer.TrackLoudness{LUFS: fl.LUFS, PeakDB: max(fl.PeakDB, -200), PeakKnown: true, Source: analyzer.LoudnessBS1770}
 		r.mu.Lock()
 		files.Add(analyzer.LoudnessEntry{TrackLoudness: is, Stamp: st, When: time.Now().Unix()})
-		if !ok {
+		if !ok || job.check { // or a song that got its reading in the pass: it says nothing new about the library
 			r.mu.Unlock()
 			return
 		}
@@ -140,7 +145,7 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 			continue
 		}
 		missing := map[int64]analyzer.FileStamp{}
-		seen, sizes, stamps := map[string]bool{}, map[int64]int{}, map[analyzer.FileStamp]int{}
+		seen, bySize := map[string]bool{}, map[int64][]analyzer.FileStamp{}
 		for _, row := range rows {
 			if !pause() {
 				return
@@ -156,24 +161,39 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 			st := analyzer.StampOf(fi)
 			if !seen[file] {
 				seen[file] = true
-				sizes[st.Size]++
-				stamps[st]++
+				bySize[st.Size] = append(bySize[st.Size], st)
 			}
 			if e, ok := idx[row.id]; !ok || !e.ValidFor(fi) {
 				missing[row.id] = st
 			}
 		}
-		r.mu.Lock()
+		found, moved := map[int64]analyzer.LoudnessEntry{}, map[int64]analyzer.LoudnessEntry{}
+		r.mu.Lock() // to the end of the search: the queue adds what it measures
 		old = s.loudnessFilesLocked()
-		r.mu.Unlock()
-		found := map[int64]analyzer.LoudnessEntry{}
 		for id, st := range missing {
 			e, sure, ok := old.Find(st)
-			// With a second song of this size (and time) in the library nobody knows whose reading it is.
-			if ok && (sure && stamps[st] == 1 || !sure && sizes[st.Size] == 1) {
-				e.Stamp = st
-				found[id] = e
+			if !ok {
+				continue
 			}
+			n := 0
+			for _, o := range bySize[st.Size] {
+				if !sure || o.SameFile(st) {
+					n++
+				}
+			}
+			if n > 1 { // with a second song of this size (and time) in the library nobody knows whose reading it is
+				continue
+			}
+			e.Stamp, e.Guess = st, true
+			if sure {
+				found[id] = e
+			} else {
+				moved[id] = e
+			}
+		}
+		r.mu.Unlock()
+		if len(moved) > len(found) { // where the files kept their times, one of another time is another file
+			maps.Copy(found, moved)
 		}
 		n, err := analyzer.ImportLoudness(uuid, found, func(_ int64, cur analyzer.LoudnessEntry, has bool, e analyzer.LoudnessEntry) bool {
 			return !has || cur.Stamp != e.Stamp // measured meanwhile
