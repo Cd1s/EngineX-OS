@@ -28,7 +28,7 @@ screen · [known, not repaired](#known-not-repaired) · [repairs without a check
 In this order. `OLD` is the 5.4.0 program we know, `NEW` the new one, both the file `usr/Engine/Engine` out of the official images. There are three
 different programs: first generation, SC LIVE 4 and its family, and the 64-bit one of PRIME 4 G2 and SYSTEM ONE.
 
-1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 20 of the
+1. **Is the code of each bug still there?** `python3 tools/ui-mod/official_bug_sites.py OLD NEW`, half a minute for each of the three programs. It answers for 21 of the
    bugs below ("Code check") and gives the new addresses.
 2. **Did the official screens change?** Build the UI pack (`tools/ui-mod/build_packs.py`) from the new files. It stops at every official screen file whose text at a
    repaired place is no longer the one we know ("Pack build"): read that file before the repair is made to fit again.
@@ -172,6 +172,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | The unit can restart when a drive goes while a list still slides | read 5.4.0; measured with memory that is overwritten when freed, not seen on a unit | 974, #499 | UI, the track list | the waiting row is dropped with its drive | pack build | - |
 | Playlists are gone on the unit after an export with Engine DJ Desktop 5.0.0 | reported; read: 5.3.0 asks for a mark that this export leaves out | 454, #336 | runs when a drive is mounted | `pkg/dbhealer/db.go`, `healPlaylistPersistence()` | no check yet | - |
 | A song that was just analysed counts as new again, its key is missing | measured 5.4.0 (10 of 240 on a slow drive); 5.3.0 saves in the same way, its tempo job was not checked | 1103 | `sqlite-tuning` | `tools/ui-mod/track_turns.h` | code check | - |
+| A song shows its cover at the first load and never again, neither on the deck nor on the jog wheel | measured 5.4.0 (6 of 12 songs with covers of 3000 x 3000, none of 36 with smaller ones); 5.3.0 has the same jobs, not measured | 1331, #584 | `sqlite-tuning` | `tools/ui-mod/track_turns.h`: the job that writes the tempo waits for the one that makes the cover | code check; in Engine: `wheel-cover-driver.py` with `SFX_STOCK=1` and large covers (`wheel-cover-songs.py <dir> 60 12`) | - |
 | Songs appear twice in a playlist, or a playlist cannot be exported | reported | 453, #336 | runs when a drive is mounted | `pkg/dbhealer/chains.go`, `healPlaylistEntityIntegrity()` | no check yet | - |
 | Songs with accents, Vietnamese or Korean names are red after a sync on a Mac | measured (official program, FAT and exFAT); explained by inMusic in 2022 | 406, #322 | runs when a drive is mounted | `pkg/dbhealer/dropbox.go`, `runMountTrackPass()` | no check yet | - |
 | Songs whose names have trailing spaces, dots or odd signs are red after a sync on a Mac | reported | 466, #336 | runs when a drive is mounted | the same pass | no check yet | - |
