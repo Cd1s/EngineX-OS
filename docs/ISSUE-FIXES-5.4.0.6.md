@@ -44,6 +44,10 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **Loudness values found by the file: once heard, no other unit measures them again (discussion 554)** | `pkg/analyzer/loudness_drive.go` | 1402 | 892d9ead8 | none reported by an owner |
 | **#517, Automix DJ 3.3.2 by Loris Linic in the Mod list** | `docs/mods/packages/automix-go-3.3.2.tar.gz`, `docs/mods/registry.json`, `tools/mods/build_official_mods.py`, `docs/mods/test_mods.py` | 1403 | 78fc37106, b07539510, 1dd78f60b | a real PRIME GO, by its author |
 | **The Mods' packages are rebuilt and compared by the automatic tests** | `internal/soundfile/sound.go`, `pkg/providers/selfhosted.go`, `tools/dev/suites.py` | 1404 | 0fc14d7c8 | - |
+| **#506, #333: Key Lock on a record holds through dust, pops and a run-down; SLIP the same** | `tools/ui-mod/dvs_run.h`, `tools/ui-mod/dvs_slip.h`, `tools/ui-mod/engine_ui_hook.c` | 1405 | cad97351b | the reporters' PRIME 4 and PRIME 4+ |
+| **#506: with DVS on Deck 1 to 3 of PRIME 4 / 4+ the level stays while mixing** | `tools/ui-mod/master_limiter.h`, `tools/ui-mod/mixer_inputs.h`, `pkg/webui/index.html` | 1406 | fcd820b1d | the reporter's PRIME 4 |
+| **#506: and the headphones are as loud as ever at the end of Headphone Gain** | `tools/ui-mod/mixer_inputs.h`, `tools/ui-mod/engine_ui_hook.c` | 1407 | 0676ed6ee | the reporter's PRIME 4 |
+| **#506: the log says when the screen stood still, and why** | `tools/ui-mod/screen_gap.h`, `tools/ui-mod/engine_ui_hook.c`, `pkg/webui/logs_export.go` | 1408 | 712b517b5 | the reporter's PRIME 4 |
 
 ## 1b. Deferred to the next update
 
