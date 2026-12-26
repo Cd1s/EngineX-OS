@@ -492,6 +492,7 @@ class Watch:
         self.had: dict = {}
         self.dumps: dict = {}
         self.last_act: dict = {}
+        self.gone: dict = {}  # a copy that went while its deck seemed to keep the song: judged a moment later
 
     # -- words
 
@@ -555,7 +556,13 @@ class Watch:
             now_there = (a.get(n, "fn"), a.since.get((n, "fn")), bool(b.get(n, "ready")))
             before = self.had.get(n)
             if before and before[2] and not now_there[2] and before[:2] == now_there[:2] and a.get(n, "L") and not a.get(n, "G") and now > self.quiet_until and now * 1000 - (now_there[1] or 0) > 6000:
-                self.lead(f"copy{n}: taken off and loaded again though its deck kept the track", track=now_there[0], touched_s_ago=round(now - self.acted[n], 1), last=self.last_act.get(n))
+                self.gone.setdefault(n, (now, now_there[:2], {"track": now_there[0], "touched_s_ago": round(now - self.acted[n], 1), "last": self.last_act.get(n)}))
+            # A deck's new song reaches this program up to half a second after the other player has let its copy go, so a
+            # LOAD looked like a copy lost. It counts if the deck still has that song.
+            if n in self.gone and now - self.gone[n][0] >= 1.5:
+                _, song, info = self.gone.pop(n)
+                if now_there[:2] == song:
+                    self.lead(f"copy{n}: taken off and loaded again though its deck kept the track", **info)
             self.had[n] = now_there
             loaded, loading, browse = a.get(n, "L"), a.get(n, "G"), b.get(0, "browse")
             if loading:
@@ -1526,6 +1533,30 @@ def only_copy_gap(dj: Dj, w: Watch) -> None:
         on = [round(ms - t0) for ms, v in rows if v]
         say("HOLD", screen_held_ms=hold, lane_taken_off_after_ms=off[0] if off else None, back_after_ms=on[0] if off and on else None, deck_plays=dj.playing(1))
 
+    blips = [x.split(":") for x in os.environ.get("GAP_BLIPS", "").split(",") if x]  # "down:1,both:3": the link out that long
+    if blips:
+        w.acted[2] = time.time() + 10 ** 6
+        dj.load(2, STICK_B[0], "RBSTICKB", "browse")
+        dj.play(2)
+    for mode, seconds in blips:
+        end = time.time() + 40
+        while time.time() < end and not (b.get(1, "ready") and a.get(2, "ready")):
+            time.sleep(0.1)
+        time.sleep(3)
+        before = (len(a.stalls), len(b.stalls))
+        w.quiet_until = time.time() + 600
+        t0 = time.time() * 1000
+        cld.link(mode, up=False)
+        time.sleep(float(seconds))
+        cld.link(mode, up=True)
+        time.sleep(14)
+        w.quiet_until = 0.0
+        out = {}
+        for name, u, n in (("a_deck1_on_b", b, 1), ("b_deck2_on_a", a, 2)):
+            rows = [(ms, v) for ms, d, k, v in list(u.hist) if d == n and k == "ready" and ms >= t0]
+            out[name] = [(round(ms - t0), bool(v)) for ms, v in rows]
+        say("BLIP", mode=mode, out_s=float(seconds), lane_changes=out, a_stalls_from_ms=[(round(ms - g - t0), g) for ms, g in a.stalls[before[0]:]],
+            b_stalls_from_ms=[(round(ms - g - t0), g) for ms, g in b.stalls[before[1]:]])
     slowers, stop = [], twin.WORK / "out/slow-stop"
     stop.unlink(missing_ok=True)
     if os.environ.get("GAP_SLOW"):
