@@ -120,5 +120,36 @@ unit("", 1, [], false, []); scIsPlayerBoard = false; start();
 assert.equal(controller.isPlaying, true); assert.equal(state[SAFETY].unnormalized, 1);""")
 
 
+@unittest.skipUnless(shutil.which("node"), "Node is required to run the QML functions")
+class SamplerOutputTest(unittest.TestCase):
+    """`Sampler Output`: stock means deck 1 with "Layer A" and deck 2 with "Layer B". By sound: player 2 was heard on no channel with Layer A."""
+
+    def list_for(self, role, quitting=False, left=("0", "1"), player=True):
+        text = BUILD_PACKS.read_text(encoding="utf-8")
+        decks = re.search(r"^\treadonly property string scSamplerDecks: (.*)$", text, re.M)
+        function = re.search(r"^\tfunction scSamplerOutput\(.*?^\t\}$", text, re.M | re.S)
+        r = subprocess.run(["node", "-e", """
+const [role, quitting, left, player] = %s, scFourDeckRole = role, scIsPlayerBoard = player, root = { isQuitting: quitting };
+const output = { valueString: n => left[n], setValueString(n, v) { left[n] = v } };
+const scTr = () => output, scSamplerDecks = %s;
+%s
+if (typeof scSamplerOutput === "function") scSamplerOutput();
+console.log(JSON.stringify(left));""" % (json.dumps([role, quitting, list(left), player]), decks.group(1) if decks else '"12"', function.group(0) if function else "")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        return "".join(str(int(v) + 1) for v in json.loads(r.stdout))
+
+    def test_the_decks_of_this_player(self):
+        for role, decks in (("13", "13"), ("24", "24"), ("12", "12"), ("34", "34"), ("2", "22"), ("3", "33"), ("", "12")):
+            self.assertEqual(self.list_for(role), decks, role)
+
+    def test_engine_never_writes_our_list_down(self):
+        self.assertEqual(self.list_for("24", quitting=True, left=("1", "3")), "12")
+        self.assertEqual(self.list_for("", left=("1", "3")), "12", "a list left by a power cut")
+
+    def test_units_with_a_mixer_keep_their_own(self):
+        self.assertEqual(self.list_for("", left=("4", "2"), player=False), "53")
+
+
 if __name__ == "__main__":
     unittest.main()
