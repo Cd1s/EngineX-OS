@@ -40,6 +40,7 @@ type Report struct {
 	Waveforms                int       `json:"waveforms_replaced"`
 	Loops                    int       `json:"loops_aligned"`
 	OwnAnalyses              int       `json:"own_analyses_given_back"` // giveBackOwnAnalysis
+	Stars                    int       `json:"stars_shown,omitempty"`   // healStars
 	history                  bool      // the history database: its tracks are not loaded from there
 	Artwork                  int       `json:"artwork_resized"`
 	ArtworkReconciled        int       `json:"artwork_reconciled,omitempty"`
@@ -538,6 +539,12 @@ func healWithHooksAndResizedContextPreChecked(
 		}
 		if err = healArtworkMetadata(ctx, tx, &txReport); err != nil {
 			return err
+		}
+		if err = healStars(ctx, tx, &txReport); err != nil {
+			return err
+		}
+		if txReport.Stars > 0 {
+			txReport.Warnings = append(txReport.Warnings, fmt.Sprintf("the stars of %d rekordbox songs can be seen now", txReport.Stars))
 		}
 		if !dataOnly {
 			if resized, err = resizeOversizedArtworkBlobsTx(ctx, tx, &txReport); err != nil {
@@ -2192,7 +2199,7 @@ const (
 
 // libraryChanges is the number of rows the base heal of a library changed.
 func libraryChanges(r Report) int {
-	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.OwnAnalyses + r.Artwork
+	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.OwnAnalyses + r.Stars + r.Artwork
 }
 
 func finishHistoryHeal(
@@ -2294,6 +2301,7 @@ func finishHistoryHeal(
 			r.Playlists += hr.Playlists
 			r.Waveforms += hr.Waveforms
 			r.Loops += hr.Loops
+			r.Stars += hr.Stars
 			r.Artwork += hr.Artwork
 			r.ArtworkReconciled += hr.ArtworkReconciled
 			r.OrphanArtwork += hr.OrphanArtwork
@@ -2355,6 +2363,7 @@ func finishHistoryHeal(
 		r.Playlists += hr.Playlists
 		r.Waveforms += hr.Waveforms
 		r.Loops += hr.Loops
+		r.Stars += hr.Stars
 		r.Artwork += hr.Artwork
 		r.ArtworkReconciled += hr.ArtworkReconciled
 		r.OrphanArtwork += hr.OrphanArtwork
