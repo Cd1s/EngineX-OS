@@ -5141,6 +5141,7 @@ struct engine_build {
     // tt_invoker is where the object keeps it. 0: not verified, nothing is changed.
     uint32_t tt_bpm_slot, tt_bpm_fn, tt_task_slot, tt_task_fn, tt_save[2];
     uint16_t tt_invoker;
+    uint32_t tt_cover_slot, tt_cover_fn; // the same for ReimportTrackMetadataJob, which makes a new song's cover (#584)
 };
 static const struct engine_build *build;
 
@@ -10146,7 +10147,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_buf_site = 0x1abf6b0,
      .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
-     .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138,
+     .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138, .tt_cover_slot = 0x2eadbb0 + 0xa0, .tt_cover_fn = 0xcafa10,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
      .recorder_wav_write_prefix_size = 16,
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
@@ -10372,7 +10373,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_buf_site = 0x1a9ab58,
      .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
-     .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac,
+     .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac, .tt_cover_slot = 0x2cce010 + 0x50, .tt_cover_fn = 0xbeb774,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -10448,7 +10449,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_buf_site = 0x1b1f82c,
      .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
-     .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac,
+     .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac, .tt_cover_slot = 0x2d4f840 + 0x50, .tt_cover_fn = 0xbf2c78,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -18133,16 +18134,27 @@ static void install_uuid_overview_hook(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: Database::resetUuid overview hook installed\n");
 }
 
-// Engine's job that saves a song's tempo waits for the one that saves the song (track_turns.h).
+// Engine's job that saves a song's tempo waits for the ones that save the song and its cover (track_turns.h).
 typedef void (*tt_run_fn)(void *job);
+typedef void (*tt_cover_fn)(void *job, void *self, void *thread); // ThreadWeaver's Job::run(JobPointer, Thread *)
 static tt_run_fn tt_bpm_orig, tt_task_orig;
 static uintptr_t tt_save[2];
 static size_t tt_invoker;
-static struct sc_saves tt_saves;
+static struct sc_saves tt_saves, tt_tempos; // tt_saves: the covers that are being made, too
+static tt_cover_fn tt_cover_orig;
 
 static void tt_bpm_run(void *job) {
-    sc_save_wait(&tt_saves);
+    uint64_t mine;
+    const int place = sc_tempo_begin(&tt_saves, &tt_tempos, &mine);
     tt_bpm_orig(job);
+    sc_save_end(&tt_tempos, place, mine);
+}
+
+static void tt_cover_run(void *job, void *self, void *thread) {
+    uint64_t mine;
+    const int place = sc_cover_begin(&tt_saves, &tt_tempos, &mine);
+    tt_cover_orig(job, self, thread);
+    sc_save_end(&tt_saves, place, mine);
 }
 
 static void tt_task_run(void *job) {
@@ -18168,7 +18180,13 @@ static void install_track_turns(uintptr_t base, size_t page) {
     for (int i = 0; i < 2; i++) tt_save[i] = build->tt_save[i] ? base + build->tt_save[i] : 0;
     patch_pointer(HF_SQLITE_TUNING, bpm, (uintptr_t)tt_bpm_run, page);
     patch_pointer(HF_SQLITE_TUNING, task, (uintptr_t)tt_task_run, page);
-    fprintf(stderr, "engine-ui-hook: a song's tempo waits until the song is saved\n");
+    uintptr_t *cover = (uintptr_t *)(base + build->tt_cover_slot);
+    const int covers = build->tt_cover_slot && *cover == base + build->tt_cover_fn;
+    if (covers) {
+        tt_cover_orig = (tt_cover_fn)*cover;
+        patch_pointer(HF_SQLITE_TUNING, cover, (uintptr_t)tt_cover_run, page);
+    }
+    fprintf(stderr, "engine-ui-hook: a song's tempo waits until the song%s saved\n", covers ? " and its cover are" : " is");
 }
 
 typedef _Bool (*dp_eject_cb_fn)(void *capture, const uint32_t *deck_idx, const void *track_str);
