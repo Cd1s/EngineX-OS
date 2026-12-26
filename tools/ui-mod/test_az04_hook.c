@@ -1286,6 +1286,13 @@ __attribute__((noinline, noipa)) static void call_a64_sret_stub(void *stub, void
     );
 }
 
+#include "test_no_drive_library.h"
+
+static int no_drive_refused_a64(const char *path) {
+    void *out_sp[2] = {NULL, NULL};
+    return get_or_create_db_a64_check(out_sp, NULL, &path);
+}
+
 static void test_readonly_media_az04(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     uchar *elf = map_image(filename, &len);
@@ -1366,6 +1373,7 @@ static void test_readonly_media_az04(const char *filename) {
     assert(az04_goc_orig_calls == 2 && az04_goc_seen_x1 == &p_root && out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL);
 
     ro_statvfs_override = NULL;
+    check_no_drive_library(no_drive_refused_a64);
     is_readonly_orig = NULL;
     db_is_readonly_orig = NULL;
     printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub, #451 the deck's own library: PASS\n", build->name);

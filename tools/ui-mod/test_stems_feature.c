@@ -3390,6 +3390,21 @@ static void test_readonly_media_hooks(void) {
     puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://, #451 the deck's own library): PASS");
 }
 
+#include "test_no_drive_library.h"
+
+static int no_drive_refused(const char *path) {
+    uint32_t out_sp[2] = {0xdeadbeefu, 0xcafebabeu};
+    const int before = ro_test_get_or_create_calls;
+    get_or_create_db_hook(out_sp, NULL, &path);
+    return ro_test_get_or_create_calls == before;
+}
+
+static void test_no_drive_library(void) {
+    get_or_create_db_orig = ro_test_get_or_create_orig;
+    check_no_drive_library(no_drive_refused);
+    get_or_create_db_orig = NULL;
+}
+
 #include "test_rekordbox_file.h"
 #include "test_rekordbox_wave.h"
 
@@ -3504,5 +3519,6 @@ int main(int argc, char **argv) {
     }
     test_oa_is_shadow_path_edge_cases();
     test_readonly_media_hooks();
+    test_no_drive_library();
     return 0;
 }

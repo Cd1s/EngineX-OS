@@ -19259,6 +19259,36 @@ static int path_on_ro_mount_no_view_cstr(const char *path_in) {
     return has_writable_engine_library_view(path_in) ? 0 : 1;
 }
 
+// /media is the unit's own memory, and a drive is what is mounted in it. Asked to load a file by its path on a drive that is not there (pulled, or
+// plugged in and not mounted yet), the official Engine makes a library in that memory under the drive's name before it sees that the file is
+// missing. It holds the one song, never analysed: the next time the drive is put in it does not show, and a row of that library has no grid, cues
+// or loops until Engine starts again. So a path under /media with no mount on the way to it has no library. statx tells a mount, a bind mount too
+// (the internal drive is one). Nothing is judged where /media or the mount flag cannot be asked.
+#ifndef STATX_ATTR_MOUNT_ROOT
+#define STATX_ATTR_MOUNT_ROOT 0x00002000
+#endif
+static int path_is_mount_root(const char *path) { // 1: a mount begins here, or the kernel cannot say; 0: not there, or a plain folder
+    struct statx st; // the raw call: our own statx is for Engine's reads
+    if (syscall(SYS_statx, AT_FDCWD, path, 0, STATX_TYPE, &st)) return errno != ENOENT && errno != ENOTDIR;
+    return !(st.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) || (st.stx_attributes & STATX_ATTR_MOUNT_ROOT);
+}
+
+static int path_without_a_drive_cstr(const char *path_in) {
+    static const char media[] = "/media/";
+    struct statvfs sv;
+    char dir[PATH_MAX];
+    if (!path_in || strncmp(path_in, media, sizeof media - 1) || !path_in[sizeof media - 1]) return 0;
+    const size_t n = strlen(path_in);
+    if (n >= sizeof dir || ro_statvfs_call("/media", &sv) != 0) return 0;
+    memcpy(dir, path_in, n + 1);
+    for (char *slash = dir + n; slash > dir + sizeof media - 2; slash = strrchr(dir, '/')) { // the path and each folder above it, below /media
+        *slash = 0;
+        if (path_is_mount_root(dir)) return 0;
+    }
+    fprintf(stderr, "engine-ui-hook: no library under /media where no drive is mounted\n");
+    return 1;
+}
+
 typedef int (*is_readonly_fn_t)(void *self, const struct oa_string *path);
 typedef int (*db_is_readonly_fn_t)(void *db_self);
 static is_readonly_fn_t is_readonly_orig;
@@ -19292,7 +19322,7 @@ static int db_is_readonly_hook(void *db_self) {
 static int get_or_create_db_a64_check(void **out_sp, void *self, const void *bf_path) {
     (void)self;
     const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
-    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+    if (cstr && (path_on_ro_mount_no_view_cstr(cstr) || path_without_a_drive_cstr(cstr))) {
         if (out_sp) {
             out_sp[0] = NULL;
             out_sp[1] = NULL;
@@ -19336,7 +19366,7 @@ static get_or_create_db_fn_t get_or_create_db_orig;
 
 static void *get_or_create_db_hook(void *out_sp, void *self, const void *bf_path) {
     const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
-    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+    if (cstr && (path_on_ro_mount_no_view_cstr(cstr) || path_without_a_drive_cstr(cstr))) {
         if (out_sp) {
             uint32_t *sp = (uint32_t *)out_sp;
             sp[0] = 0;

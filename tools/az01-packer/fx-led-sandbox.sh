@@ -188,6 +188,7 @@ drive=()
 if [ -n "${FXLED_STICK:-}" ]; then
     mount -t tmpfs tmpfs "$R/media"
     mkdir -p "$R/media/STICK"
+    mount -t tmpfs tmpfs "$R/media/STICK" # A drive is a mount: the hook makes no library for a plain folder under /media.
     cp -a "$FXLED_STICK/." "$R/media/STICK/"
     drive=(-extraDriveDir=/media/STICK)
 fi
