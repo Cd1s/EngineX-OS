@@ -84,6 +84,7 @@ type deckState struct {
 	Progress     float64 `json:"progress,omitempty"`     // while loading, 0..1: how much of the copy (Engine mode) or of the source's detail waveform is done. Absent: not known, the QML shows a ring that turns
 	Error        string  `json:"error,omitempty"`        // Engine mode: why the copy failed (shadowCopy.err); it is tried again
 	Stale        bool    `json:"stale,omitempty"`        // frozen display sample; not an eject/goodbye
+	Busy         bool    `json:"busy,omitempty"`         // stale only because its screen is behind: its Engine runs on
 	MetadataOnly bool    `json:"metadataOnly,omitempty"` // CDJ state has no peer display asset endpoint
 	LineIn       bool    `json:"lineIn,omitempty"`       // all-in-one console: shadow source mapped to Line In channel
 	DisplayOnly  bool    `json:"displayOnly,omitempty"`  // this slot goes to the display renderer; Engine must not load it
@@ -564,6 +565,9 @@ type shadowState struct {
 	streamLookupMu sync.Mutex
 	streamLookup   map[string]streamLookupAt
 }
+
+// engineRanSince: the Engine that runs now ran already d ago (engine_watch_linux.go). One started since is another.
+var engineRanSince = func(time.Duration) bool { return false }
 
 func newShadowState() *shadowState {
 	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerLinks: map[string]peerLink{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
@@ -1390,10 +1394,16 @@ func wrapBarBeat(b float64) float64 {
 func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 	var out []deckState
 	if len(sh.own) != 0 {
+		// No word from our screen for two seconds: stale. Busy with it: the Engine that sent these decks still runs and
+		// plays on, only its screen is behind (a long job on it). The other player keeps them then; those of an Engine
+		// that stopped go at once. Asked only while the other player could still hold them.
+		silent := now.Sub(sh.ownAt)
+		stale := silent >= 2*time.Second
+		busy := stale && silent < shadowPeerDeckTimeout && engineRanSince(silent)
 		for _, d := range sh.own {
 			d.Path = ""
 			d.StreamURI = d.streamURI
-			d.Stale = now.Sub(sh.ownAt) >= 2*time.Second
+			d.Stale, d.Busy = stale, busy
 			if d.Playing && !d.Scratch {
 				// The QML posts only on a change and pings in between: carry the
 				// position and beat phase on while it is alive, at most 2 s past its last word.
@@ -2226,6 +2236,12 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		old, ok := sh.peerDecks[slot]
 		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
+		}
+		// Its screen is only behind: the last sample it made stays, on its line, as through a network dropout, and the
+		// slot is free after shadowPeerDeckTimeout without a newer one. Taken as stale it left the slot at once, and the
+		// copy of a deck that played was unloaded and loaded again.
+		if d.Busy && ok && !old.Stale {
+			continue
 		}
 		// A heartbeat must not restart the stability window. A new load,
 		// stale peer, or generation starts a new window.
