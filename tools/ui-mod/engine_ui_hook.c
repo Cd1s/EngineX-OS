@@ -999,21 +999,21 @@ static uint32_t dvs_mmap_epoch;
 typedef void (*dvs_scratch_fill_fn)(void *self, uint32_t frames);
 static dvs_scratch_fill_fn dvs_scratch_fill_orig; /* NULL: not installed, the UI sends ticks as before */
 static uint32_t dvs_scratch_decks;                /* decks moved this way so far: only these need no ticks from the UI */
-enum { DVS_SCRATCH_HELD = 6, DVS_SCRATCH_FRAMES = 2048 };
+enum { DVS_SCRATCH_FREE = 0, DVS_SCRATCH_HELD = 6, DVS_SCRATCH_FRAMES = 2048 };
 #if defined(__aarch64__)
 enum { DVS_SC_OWNER = 0x90, DVS_SC_DECK = 0xa8, DVS_SC_INDEX = 0xb0, DVS_SC_RATE = 0xa4, DVS_SC_SPEED = 0xb0,
-       DVS_SC_ANGLE = 0x40b8, DVS_SC_ANGLE_BEFORE = 0x40c0, DVS_SC_MODE = 0x40dc };
+       DVS_SC_ANGLE = 0x40b8, DVS_SC_ANGLE_BEFORE = 0x40c0, DVS_SC_MODE = 0x40dc, DVS_SC_TOUCHED = 0x4118, DVS_SC_IDLE = 0xa8 };
 /* From the control's owner to the deck's player, and the words of the time stretcher in it (its TimeStretchingModifier). */
-enum { DVS_OW_DECK = 0xa0, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
+enum { DVS_OW_DECK = 0xa0, DVS_OW_PLATTER = 0xc8, DVS_OW_BLOCK = 0x90, DVS_DE_PLAYS = 48, DVS_DE_PLAYER = 200, DVS_IN_PLAYS = 0x198, DVS_IN_TS = 0x360,
        DVS_TS_STRETCHER = 72, DVS_TS_TEMPO = 0x68, DVS_TS_TRIM = 0x78, DVS_TS_LOCK = 0xa8, DVS_TS_HELD = 0xa9, DVS_TS_PLAYS = 0x100, DVS_EV_RATIO = 2 };
 /* The player's second position (its SlipModeModifier): where the pointer to it stands, and its words. */
-enum { DVS_IN_SLIP = 448, DVS_SL_BPM = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_EV_FLAG = 9 };
+enum { DVS_IN_SLIP = 448, DVS_SL_BPM = 80, DVS_SL_NUDGE = 120, DVS_SL_PLAYS = 96, DVS_SL_SCRATCH = 113, DVS_SL_ON = 132, DVS_SL_ACTION = 152, DVS_EV_FLAG = 9 };
 #else
 enum { DVS_SC_OWNER = 0x50, DVS_SC_DECK = 0x64, DVS_SC_INDEX = 0x60, DVS_SC_RATE = 0x5c, DVS_SC_SPEED = 0x68,
-       DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094 };
-enum { DVS_OW_DECK = 0x60, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
+       DVS_SC_ANGLE = 0x4070, DVS_SC_ANGLE_BEFORE = 0x4078, DVS_SC_MODE = 0x4094, DVS_SC_TOUCHED = 0x40b4, DVS_SC_IDLE = 0x60 };
+enum { DVS_OW_DECK = 0x60, DVS_OW_PLATTER = 0x74, DVS_OW_BLOCK = 0x50, DVS_DE_PLAYS = 24, DVS_DE_PLAYER = 120, DVS_IN_PLAYS = 0xf8, DVS_IN_TS = 0x248,
        DVS_TS_STRETCHER = 40, DVS_TS_TEMPO = 0x40, DVS_TS_TRIM = 0x50, DVS_TS_LOCK = 0x80, DVS_TS_HELD = 0x81, DVS_TS_PLAYS = 0xd0, DVS_EV_RATIO = 1 };
-enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_EV_FLAG = 5 };
+enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64, DVS_SL_SCRATCH = 81, DVS_SL_ON = 100, DVS_SL_ACTION = 120, DVS_EV_FLAG = 5 };
 #endif
 
 /* Key Lock on a deck that a record drives (dvs_run.h). The deck stays held, state 6, and its position goes on being the record's, sample by sample; for each of
@@ -1097,15 +1097,22 @@ static void dvs_slip_tell(unsigned char *sl, unsigned slot, const void *what) {
     ((void (*)(void *, const void *))(*(const uintptr_t *const *)(const void *)sl)[slot])(sl, what);
 }
 
-static void dvs_slip_drive(uint32_t bit, unsigned char *in, double speed, int hand) {
+/* rests: a hand holds the record still. With SLIP on that is told as what it is for the song, a pause, under which this position goes on in the official software too. So
+ * nothing changes when the deck is let go of, and PLAY then takes the song to where it would have been, as after any pause. */
+static void dvs_slip_drive(uint32_t bit, unsigned char *in, double speed, int hand, int rests) {
     unsigned char *sl = dvs_slip_part(in);
     if (!sl) return;
     if ((__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_slipping, bit, __ATOMIC_RELAXED);
     /* Its own speed is DVS_SL_BPM, the song's tempo with the fader in it, times this number and its nudge: the fader comes out again. */
     const double own = *(const double *)(const void *)(in + DVS_IN_TS + DVS_TS_TEMPO) * *(const double *)(const void *)(sl + DVS_SL_NUDGE);
     const double event[4] = {[DVS_EV_RATIO] = own > 0.01 ? speed / own : 0.0};
-    const unsigned char yes = 1u, scratch = hand != 0;
+    const unsigned char yes = 1u, no = 0u, scratch = hand != 0;
     dvs_slip_tell(sl, SLIP_SPEED, event); /* first: whatever begins now begins with it */
+    if (hand && rests && sl[DVS_SL_ON]) { /* in this order nothing ends */
+        if (sl[DVS_SL_PLAYS]) dvs_slip_tell(sl, SLIP_PLAYS, &no);
+        if (sl[DVS_SL_SCRATCH]) dvs_slip_tell(sl, SLIP_SCRATCH, &no);
+        return;
+    }
     if (sl[DVS_SL_SCRATCH] != scratch) dvs_slip_tell(sl, SLIP_SCRATCH, &scratch);
     if (!sl[DVS_SL_PLAYS]) dvs_slip_tell(sl, SLIP_PLAYS, &yes);
 }
@@ -1127,11 +1134,220 @@ static void dvs_slip_rest(uint32_t bit, unsigned char *in, int held) {
     dvs_slip_tell(sl, SLIP_SWITCH, event);
 }
 
+/* A record that a hand holds at the first beat (#506). For the ear it is the same as a needle in the air, so after two seconds the deck is the DJ's again, with its
+ * platter, PLAY, CUE and pads (the page lets go of it, scDvsHandBack). When such a record starts, the hook takes the deck back itself: Engine is told that a hand
+ * is on the platter by its own function, here, where it hears of the DJ's hand as well. That is in the block in which the record is seen to start, and what it moved before is
+ * in the queue, so nothing of the first beat is missing. The way through the page took 40 to 65 ms, on a busy unit more, and the song hurried after the record.
+ *
+ * Only a record that ran down to a stop under the needle has this right (dvs_motion.h), only on a deck that it had until then, and only while that deck is paused and nobody
+ * touches it. The page comes after and touches the platter in its way; from then on everything is as ever. Engine's word for "touched" stays the page's and the DJ's: while the
+ * hook has the deck it says no. If it becomes yes, somebody else has it; if PLAY, CUE or a pad starts the deck, it is let go of at once.
+ *
+ * Engine parts a platter from its deck as soon as it is let go of, and asks for no speeds any more, until the next touch puts them together again (a deck has one platter at a time:
+ * SYSTEM ONE has a second one, with a motor). So the capture watches the record meanwhile and asks for them to be put together when it starts (dvs_held_wake), and the thread that
+ * works on the deck does so at the beginning of its block, before Engine looks for a platter (hook_deck_block). */
+struct dvs_held {
+    /* The thread that works on the deck: */
+    int was;                 /* the record has the deck, or had it in the last block */
+    int mine;                /* the hook has taken the deck, and the page has not yet touched the platter */
+    uint32_t go;             /* the last start that is done with */
+    uint32_t calm, all;      /* frames since the deck was taken: in which the record stood; and all of them */
+    void *control;           /* the platter by which the record had the deck. Set before the bits below */
+    uint32_t lets, from;     /* how often the deck was let go of; and `go` then */
+    int within;              /* the record was starting just then */
+    double owes;             /* s of the song that are still to be made good (missed) */
+    uint32_t owes_for;       /* in so many frames */
+    /* The capture's: */
+    uint32_t seen;           /* the last start it knows */
+    uint32_t knew, gone;     /* `all` at its last look, and frames since that moved on */
+    uint32_t let; double lay; /* the last time it was let go of that it knows, and how far the record had moved by then */
+    float missed;            /* turns that the record moved since then, slower than a start: a hand that trembles. The deck did not go along */
+    uint32_t missed_go;      /* and the start that this was reckoned for; after it */
+};
+enum { DVS_TAKEN_CALM_MS = 250, DVS_TAKEN_MS = 2000, DVS_RUNS_MS = 100, DVS_OWES_FRAMES = 512 };
+#define DVS_OWES_MOST 0.02 /* s. More than that is no trembling */
+static struct dvs_held dvs_helds[4];
+static uint32_t dvs_waits;               /* bit per deck: its record rested when it was let go of, and may have it back */
+static uint32_t dvs_sleeps;              /* and one whose song goes on underneath meanwhile (SLIP) */
+static uint32_t dvs_asks;                /* and its record has started: the capture asks for its platter */
+static uint32_t dvs_taken;               /* mine, for the page */
+static void (*dvs_touch)(void *control, uint32_t on); /* "a hand is on the platter" or not. NULL: the page alone takes decks */
+static uint32_t (*dvs_join)(void *control);           /* puts a platter and its deck together, as Engine does before each touch; 0: another platter has the deck */
+static uint32_t dvs_joining;             /* and those that are at it at this moment */
+static void *(*dvs_end_orig[2])(void *control); /* Engine's ends of a platter: destroyed, and destroyed and freed. This ABI hands the object back */
+
+/* Engine destroys a platter. The hook has kept it (hook_deck_block), so it is taken from there first, and if a deck is just being put together with one, that is waited for: two
+ * pointers and their counts, no lock, no memory. Either that thread sees that it is gone, or this one sees that it is at it. Seen in the running Engine: at its end only, on the
+ * interface's thread, while three of the sound threads are still there. A sound thread never waits here. */
+static void dvs_held_forget(void *control) {
+    for (uint32_t d = 0u; d < 4u; d++) {
+        void *is = control;
+        (void)__atomic_compare_exchange_n(&dvs_helds[d].control, &is, NULL, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+    while (__atomic_load_n(&dvs_joining, __ATOMIC_SEQ_CST)) sched_yield();
+}
+static void *hook_platter_end(void *control) { dvs_held_forget(control); return dvs_end_orig[0](control); }
+static void *hook_platter_free(void *control) { dvs_held_forget(control); return dvs_end_orig[1](control); }
+
+static void dvs_bit(uint32_t *set, uint32_t bit, int on) {
+    if (((__atomic_load_n(set, __ATOMIC_RELAXED) & bit) != 0u) == (on != 0)) return;
+    if (on) __atomic_fetch_or(set, bit, __ATOMIC_RELEASE);
+    else __atomic_fetch_and(set, ~bit, __ATOMIC_RELEASE);
+}
+
+static void dvs_held_let_go(struct dvs_held *h, uint32_t bit, unsigned char *o) {
+    h->mine = 0;
+    h->owes_for = 0u;
+    dvs_bit(&dvs_taken, bit, 0);
+    if (o[DVS_SC_TOUCHED] || *(const int *)(const void *)(o + DVS_SC_MODE) != DVS_SCRATCH_HELD) return; /* somebody else has it, or nobody */
+    o[DVS_SC_TOUCHED] = 1;
+    dvs_touch(o, 0u);
+}
+
+/* The deck's thread, after Engine has heard of all touches. rest: the carrier of the record on this deck's input, turning or not; heard: it turned within the last two seconds. */
+static void dvs_held_look(uint32_t d, unsigned char *o, const unsigned char *in, struct dvs_motion_queue *q, int32_t rest, int heard, uint32_t frames, float rate) {
+    struct dvs_held *h = &dvs_helds[d];
+    const uint32_t bit = UINT32_C(1) << d, ms = (uint32_t)(rate / 1000.0f), go = __atomic_load_n(&q->go, __ATOMIC_ACQUIRE);
+    const int *const mode = (const int *)(const void *)(o + DVS_SC_MODE), rests = __atomic_load_n(&q->rests, __ATOMIC_ACQUIRE) != 0u;
+    float *const idle = (float *)(void *)(o + DVS_SC_IDLE);
+    if (o != __atomic_load_n(&h->control, __ATOMIC_RELAXED)) { /* the first time; or SYSTEM ONE's other platter has the deck: only by the one that the record had is it taken back */
+        if (*mode != DVS_SCRATCH_HELD || !heard) return;
+        __atomic_store_n(&h->control, (void *)o, __ATOMIC_RELEASE);
+        h->was = h->mine = 0;
+        dvs_bit(&dvs_taken, bit, 0);
+    }
+    if (rests) {
+        h->go = go;
+        h->within = 0;
+    }
+    if (h->mine) __atomic_store_n(&h->all, h->all + frames, __ATOMIC_RELAXED);
+    if (h->mine && (o[DVS_SC_TOUCHED] || *mode != DVS_SCRATCH_HELD || !in || !rest || in[DVS_IN_PLAYS] || h->calm > DVS_TAKEN_CALM_MS * ms || h->all > DVS_TAKEN_MS * ms))
+        dvs_held_let_go(h, bit, o);
+    if (*mode == DVS_SCRATCH_HELD) {
+        if (heard || h->mine) {
+            h->was = 1;
+            dvs_bit(&dvs_waits, bit, 0);
+        }
+        if (h->mine) *idle = 0.0f;   /* without a touch Engine parts them after 300 ms */
+        return;
+    }
+    if (h->was) {                    /* it is let go of in this block */
+        /* It rested, and still does, or it starts at this very moment: the two seconds of the page can be over just then. */
+        const int right = __atomic_load_n(&dvs_ring.motion[d].rests, __ATOMIC_RELAXED) && (rests || __atomic_load_n(&q->ran, __ATOMIC_RELAXED) <= DVS_RUNS_MS * ms);
+        h->was = 0;
+        h->within = right && !rests;
+        h->from = h->go;
+        __atomic_store_n(&h->lets, h->lets + 1u, __ATOMIC_RELEASE);
+        dvs_bit(&dvs_waits, bit, right);
+    }
+    if (!(__atomic_load_n(&dvs_waits, __ATOMIC_ACQUIRE) & bit) || go == h->go || rests || !rest || !in || in[DVS_IN_PLAYS] || *mode != DVS_SCRATCH_FREE || o[DVS_SC_TOUCHED]) return;
+    if (dvs_join && !dvs_join(o)) return; /* the DJ's hand has left it in this very block, and Engine has parted them; or another platter has the deck */
+    h->go = go;
+    dvs_touch(o, 1u);
+    o[DVS_SC_TOUCHED] = 0;
+    if (*mode != DVS_SCRATCH_HELD) return;
+    if (h->within) dvs_motion_resume(q); /* it has gone along until then, and goes on from there */
+    else dvs_motion_skip(q);         /* from its first movement on */
+    h->within = 0;
+    *idle = 0.0f;
+    h->was = h->mine = 1;
+    const double missed = __atomic_load_n(&h->missed_go, __ATOMIC_ACQUIRE) == go ? (double)h->missed / (double)rest : 0.0;
+    h->owes = missed < DVS_OWES_MOST && missed > -DVS_OWES_MOST ? missed : 0.0;
+    h->owes_for = DVS_OWES_FRAMES;
+    h->calm = 0u;
+    __atomic_store_n(&h->all, 0u, __ATOMIC_RELAXED);
+    dvs_bit(&dvs_waits, bit, 0);
+    dvs_bit(&dvs_taken, bit, 1);
+}
+
+/* The capture, after each block that the trackers have heard. It looks at numbers of the hook only, and touches nothing of Engine's. */
+static void dvs_held_wake(uint32_t frames, unsigned rate) {
+    const uint32_t waits = __atomic_load_n(&dvs_waits, __ATOMIC_ACQUIRE), taken = __atomic_load_n(&dvs_taken, __ATOMIC_ACQUIRE);
+    if (!(waits | taken) || !dvs_join) return;
+    const uint32_t active = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE), ms = rate >= 8000u ? rate / 1000u : 44u;
+    for (uint32_t d = 0u; d < 4u; d++) {
+        const uint32_t bit = UINT32_C(1) << d;
+        struct dvs_held *h = &dvs_helds[d];
+        const struct dvs_motion_queue *q = &dvs_ring.queue[d];
+        if (taken & bit) {           /* Engine has parted them itself, for another song: nobody asks the platter any more, and the page must not go by an old word */
+            const uint32_t all = __atomic_load_n(&h->all, __ATOMIC_RELAXED);
+            h->gone = all != h->knew ? 0u : h->gone + frames;
+            h->knew = all;
+            if (h->gone > DVS_TAKEN_CALM_MS * ms) dvs_bit(&dvs_taken, bit, 0);
+        } else {
+            h->gone = 0u;
+        }
+        if (waits & bit) {
+            const uint32_t go = __atomic_load_n(&q->go, __ATOMIC_RELAXED);
+            const int rests = __atomic_load_n(&q->rests, __ATOMIC_RELAXED) != 0u;
+            const uint32_t let = __atomic_load_n(&h->lets, __ATOMIC_ACQUIRE);
+            if (h->let != let) {     /* it rested then, or was just starting: what belongs to a start is in the queue */
+                h->let = let;
+                h->seen = h->from;
+                h->lay = rests ? q->all : q->all - (double)q->early;
+            }
+            if (rests) h->seen = go;
+            if (go != h->seen && h->missed_go != go) { /* what belongs to this start is in the queue */
+                h->missed = (float)(q->all - (double)q->early - h->lay);
+                __atomic_store_n(&h->missed_go, go, __ATOMIC_RELEASE);
+            }
+            /* It runs, and the deck is not its own: the page has a reason, "Track start" for one, or the DJ plays, or a hand is on the platter. */
+            if (!(active & bit) || !__atomic_load_n(&dvs_ring.rest[d], __ATOMIC_RELAXED) || q->ran > DVS_RUNS_MS * ms) dvs_bit(&dvs_waits, bit, 0);
+            else if (go != h->seen) dvs_bit(&dvs_asks, bit, 1); /* in every block, until the deck has been taken */
+        }
+    }
+}
+
+/* A hand holds the record, SLIP is on, and the deck was let go of: the song goes on underneath as under any pause, for as long as the DJ does nothing else. */
+static int dvs_slip_waits(uint32_t d, const unsigned char *in, int rests) {
+    const uint32_t bit = UINT32_C(1) << d;
+    if (!dvs_join || !dvs_slips[d].hand || !(__atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) & bit) || !(__atomic_load_n(&dvs_ring.active_mask, __ATOMIC_RELAXED) & bit)) return 0;
+    if (!rests && !(__atomic_load_n(&dvs_sleeps, __ATOMIC_RELAXED) & bit)) return 0;
+    const unsigned char *sl = dvs_slip_part(in);
+    return sl && sl[DVS_SL_ON] && sl[DVS_SL_ACTION] && !sl[DVS_SL_PLAYS] && !in[DVS_IN_PLAYS];
+}
+
+/* What Engine does for every deck in every block, on the thread that works on the deck, platter or not: it looks which platter the deck has, and lets that one work (its slot 18, which
+ * calls hook_scratch_fill, and which parts them again). A platter is joined here, before it looks, or in hook_scratch_fill, which is the same thread. Engine itself joins them on the
+ * threads of the panel, of the page and of the MIDI that goes out while the sound threads part them, without a lock (seen in the running Engine on JC11, JP21 and JP24:
+ * platter-callers.c). The hook adds no thread to those, and never joins them only to have a look: parted again in the same block, a touch that comes just then can leave a platter that
+ * is dead (test_platter_join.py plays every order of their steps). */
+typedef void (*dvs_deck_block_fn)(void *part, void *block, uint32_t frames, double time); /* part: the one of the owner's base classes that Engine calls it by, DVS_OW_BLOCK bytes in */
+static dvs_deck_block_fn dvs_deck_block_orig;
+static void dvs_held_turn(unsigned char *owner, uint32_t asks, uint32_t sleeps) {
+    const unsigned char *const deck = *(unsigned char *const *)(void *)(owner + DVS_SC_DECK);
+    const uint32_t d = deck ? *(const uint32_t *)(const void *)(deck + DVS_SC_INDEX) : 4u;
+    if (d > 3u || !((asks | sleeps) & UINT32_C(1) << d)) return;
+    const uint32_t bit = UINT32_C(1) << d;
+    unsigned char *const in = dvs_player(owner);
+    if (asks & bit) {
+        dvs_bit(&dvs_asks, bit, 0);
+        if ((__atomic_load_n(&dvs_waits, __ATOMIC_ACQUIRE) & bit) && in && !in[DVS_IN_PLAYS]) {
+            (void)__atomic_fetch_or(&dvs_joining, bit, __ATOMIC_SEQ_CST);
+            void *const control = __atomic_load_n(&dvs_helds[d].control, __ATOMIC_SEQ_CST);
+            if (control) (void)dvs_join(control);
+            (void)__atomic_fetch_and(&dvs_joining, ~bit, __ATOMIC_SEQ_CST);
+        }
+    }
+    /* Without a platter nobody calls hook_scratch_fill: a song that goes on underneath is looked after here. */
+    if (!(sleeps & bit) || __atomic_load_n((void **)(void *)(owner + DVS_OW_PLATTER), __ATOMIC_RELAXED)) return;
+    if (in && dvs_slip_waits(d, in, __atomic_load_n(&dvs_ring.queue[d].rests, __ATOMIC_ACQUIRE) != 0u)) return;
+    dvs_run_reset(&dvs_runs[d]);
+    dvs_slip_reset(&dvs_slips[d]);
+    if (in) dvs_slip_rest(bit, in, 0);
+    dvs_bit(&dvs_sleeps, bit, 0);
+}
+static void hook_deck_block(void *part, void *block, uint32_t frames, double time) {
+    const uint32_t asks = __atomic_load_n(&dvs_asks, __ATOMIC_ACQUIRE), sleeps = __atomic_load_n(&dvs_sleeps, __ATOMIC_RELAXED);
+    if (asks | sleeps) dvs_held_turn((unsigned char *)part - DVS_OW_BLOCK, asks, sleeps);
+    dvs_deck_block_orig(part, block, frames, time);
+}
+
 static void hook_scratch_fill(void *self, uint32_t frames) {
     unsigned char *o = self;
     dvs_scratch_fill_orig(self, frames); /* takes the jog's own events off its queue: touches, ticks, release */
     uint32_t active = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE);
-    if (!active && !(__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED))) return;
+    if (!active && !(__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_slipping, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_taken, __ATOMIC_RELAXED))) return;
     const unsigned char *owner = *(unsigned char *const *)(o + DVS_SC_OWNER);
     const unsigned char *deck = owner ? *(unsigned char *const *)(owner + DVS_SC_DECK) : NULL;
     if (!deck) return;
@@ -1139,28 +1355,47 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     if (d > 3u) return;
     const uint32_t bit = UINT32_C(1) << d;
     unsigned char *in = dvs_ts_stop ? dvs_player(owner) : NULL;
-    const int held = *(const int *)(o + DVS_SC_MODE) == DVS_SCRATCH_HELD;
     int32_t carrier = active & bit ? __atomic_load_n(&dvs_ring.carrier[d], __ATOMIC_ACQUIRE) : 0;
     struct dvs_motion_queue *q = &dvs_ring.queue[d];
+    float rate = *(const float *)(o + DVS_SC_RATE);
+    if (!(rate > 8000.0f && rate < 200000.0f)) rate = 44100.0f;
+    if (dvs_touch && frames && frames <= DVS_SCRATCH_FRAMES) {
+        const int32_t rest = active & bit ? __atomic_load_n(&dvs_ring.rest[d], __ATOMIC_ACQUIRE) : 0;
+        dvs_held_look(d, o, in, q, rest, carrier != 0, frames, rate);
+        /* Taken just now; or it has rested for two seconds, and the page has not let go of it yet. A needle that was lifted is gone by then, as ever: SLIP and Key Lock have to
+         * hear of that before the page lets go of the deck, or Engine ends the scratch itself and the song jumps. How it fell silent is asked, not whether it is silent: it starts now. */
+        if (!carrier && (dvs_helds[d].mine || (dvs_helds[d].was && __atomic_load_n(&dvs_ring.motion[d].rests, __ATOMIC_RELAXED)))) carrier = rest;
+    }
+    const int held = *(const int *)(o + DVS_SC_MODE) == DVS_SCRATCH_HELD;
     if (!carrier || !held || !frames || frames > DVS_SCRATCH_FRAMES) {
+        const int sleeps = in && !held && dvs_slip_waits(d, in, __atomic_load_n(&q->rests, __ATOMIC_ACQUIRE) != 0u);
         dvs_run_reset(&dvs_runs[d]);
-        dvs_slip_reset(&dvs_slips[d]);
-        if (in) {
-            dvs_key_rest(bit, in, held);
-            dvs_slip_rest(bit, in, held);
+        if (in) dvs_key_rest(bit, in, held);
+        if (!sleeps) {
+            dvs_slip_reset(&dvs_slips[d]);
+            if (in) dvs_slip_rest(bit, in, held);
         }
+        dvs_bit(&dvs_sleeps, bit, sleeps);
         if (active & bit) dvs_motion_skip(q);
         return;
     }
-    float rate = *(const float *)(o + DVS_SC_RATE);
-    if (!(rate > 8000.0f && rate < 200000.0f)) rate = 44100.0f;
+    dvs_bit(&dvs_sleeps, bit, 0);
     double *speeds = (double *)(void *)(o + DVS_SC_SPEED);
     double moved = dvs_motion_take(q, speeds, frames, DVS_DEGREES_PER_SECOND / (float)carrier, (unsigned)rate, __atomic_load_n(&dvs_ring.sample_rate, __ATOMIC_RELAXED));
+    if (dvs_helds[d].mine) dvs_helds[d].calm = moved != 0.0 ? 0u : dvs_helds[d].calm + frames;
+    if (dvs_helds[d].owes_for) {     /* evenly over a hundredth of a second */
+        struct dvs_held *h = &dvs_helds[d];
+        const uint32_t n = frames < h->owes_for ? frames : h->owes_for;
+        const double part = h->owes / (double)h->owes_for, more = part * DVS_DEGREES_PER_SECOND; /* degrees a sample, as all of them */
+        for (uint32_t i = 0u; i < n; i++) speeds[i] += more;
+        h->owes -= part * n;
+        h->owes_for -= n;
+    }
     if (in) {
         if (dvs_run_block(&dvs_runs[d], speeds, frames, (double)rate, in[DVS_IN_TS + DVS_TS_LOCK])) dvs_key_hold(d, in + DVS_IN_TS, dvs_runs[d].told);
         else dvs_key_rest(bit, in, 1);
         const int hand = dvs_slip_block(&dvs_slips[d], speeds, frames, (double)rate);
-        dvs_slip_drive(bit, in, dvs_slips[d].speed, hand);
+        dvs_slip_drive(bit, in, dvs_slips[d].speed, hand, dvs_touch && moved == 0.0 && __atomic_load_n(&q->rests, __ATOMIC_RELAXED));
     }
     /* Engine works out the platter's rpm from these two before the next block; only ticks move the first one. */
     *(double *)(void *)(o + DVS_SC_ANGLE_BEFORE) = *(const double *)(const void *)(o + DVS_SC_ANGLE) - moved;
@@ -2203,6 +2438,7 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
         dvs_muted = dvs_rt_capture_tap_and_mute(&dvs_ring, buffer, (uint32_t)rc,
                                                 dvs_info.format, dvs_info.channels,
                                                 dvs_info.frame_bytes, dvs_info.rate);
+        dvs_held_wake((uint32_t)rc, dvs_info.rate);
         if (card) mi_sort(buffer, (uint32_t)rc);
         dvs_pcm_leave_capture();
     }
@@ -2257,6 +2493,7 @@ int snd_pcm_mmap_begin(void *pcm, const void *areas, unsigned long *offset, unsi
                                                     (uint32_t)(*frames - skip),
                                                     dvs_info.format, dvs_info.channels,
                                                     dvs_info.frame_bytes, dvs_info.rate);
+                dvs_held_wake((uint32_t)(*frames - skip), dvs_info.rate);
             } else {
                 muted = __atomic_load_n(&dvs_ring.active_mask, __ATOMIC_ACQUIRE) != 0u;
             }
@@ -4638,7 +4875,9 @@ static void dvs_inputs_publish(const struct dvs_inputs *in, uint64_t now) {
     if (__atomic_load_n(&dvs_ring.curve, __ATOMIC_RELAXED) != curve) __atomic_store_n(&dvs_ring.curve, curve, __ATOMIC_RELEASE);
     for (unsigned d = 0u; d < 4u; d++) {
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
-        int32_t c = p < 4u && in->reply_pair[d] == p + 1u && dvs_turned_within(in, d, now, DVS_HOLD_MS) ? in->reply[d] : 0;
+        const int32_t known = p < 4u && in->reply_pair[d] == p + 1u ? in->reply[d] : 0;
+        int32_t c = dvs_turned_within(in, d, now, DVS_HOLD_MS) ? known : 0;
+        if (__atomic_load_n(&dvs_ring.rest[d], __ATOMIC_RELAXED) != known) __atomic_store_n(&dvs_ring.rest[d], known, __ATOMIC_RELEASE);
         if (__atomic_load_n(&dvs_ring.carrier[d], __ATOMIC_RELAXED) != c)
             __atomic_store_n(&dvs_ring.carrier[d], c, __ATOMIC_RELEASE);
     }
@@ -4686,7 +4925,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
     }
     h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
     h->missing = __atomic_load_n(&dvs_missing_now, __ATOMIC_RELAXED);
-    h->drive = (uint8_t)__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
+    h->drive = (uint8_t)(__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED) | __atomic_load_n(&dvs_taken, __ATOMIC_RELAXED) << 4);
     h->dropped = __atomic_load_n(&dvs_ring.dropped, __ATOMIC_RELAXED);
     h->dup_frames = __atomic_load_n(&dvs_ring.dup_frames, __ATOMIC_RELAXED);
 }
@@ -5037,7 +5276,9 @@ struct engine_build {
     // (hook_scratch_fill). Its class name follows from the typeinfo in the vtable. 0: not verified, not installed.
     // dvs_ts_*: TimeStretchingModifier's handlers for ScratchEvents::Start and Stop and for NudgeEvents::Nudge (Key Lock with a record, dvs_run.h).
     // dvs_slip_vtable: SlipModeModifier, the player's second position for loop rolls and SLIP (dvs_slip.h).
-    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn, dvs_slip_vtable;
+    // dvs_touch_fn: JogWheelScratchControl's own "a hand is on the platter, or not", what its events of kind 5 lead to; dvs_join_fn: puts it and its deck together
+    // before that. dvs_deck_slot: where ScratchControl, what a deck's platters belong to, has its "one block of this deck", dvs_deck_fn (hook_deck_block).
+    uint32_t dvs_scratch_slot, dvs_scratch_fn, dvs_ts_start_fn, dvs_ts_stop_fn, dvs_ts_nudge_fn, dvs_slip_vtable, dvs_touch_fn, dvs_join_fn, dvs_deck_slot, dvs_deck_fn;
     uint8_t recorder_wav_write_prefix_size;
     uchar recorder_wav_write_prefix[16];
     // #336 S9 (t/71431): LoopRegion::isLengthMultipleOf broken zero-rem divide and
@@ -10295,7 +10536,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xeec0b0, .hide_stems_feat_slot = 0x3059830,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1abf6b0,
-     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0,
+     .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0, .dvs_touch_fn = 0x109f784, .dvs_join_fn = 0xf851e0, .dvs_deck_slot = 0x2e1cd18, .dvs_deck_fn = 0xf765c4,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
      .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138, .tt_cover_slot = 0x2eadbb0 + 0xa0, .tt_cover_fn = 0xcafa10,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
@@ -10525,7 +10766,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe2f254, .hide_stems_feat_slot = 0x2e094fc,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1a9ab58,
-     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4,
+     .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4, .dvs_touch_fn = 0xfe3be0, .dvs_join_fn = 0xebe6e0, .dvs_deck_slot = 0x2c8afa4, .dvs_deck_fn = 0xea0b5c,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
      .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac, .tt_cover_slot = 0x2cce010 + 0x50, .tt_cover_fn = 0xbeb774,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
@@ -10602,7 +10843,7 @@ static const struct engine_build engine_builds[] = {
      .hide_stemmed_site = 0xe3e7e4, .hide_stems_feat_slot = 0x2e8b9e4,
      .track_is_demo_slot = 69, .track_is_stemmed_slot = 66,
      .recorder_buf_site = 0x1b1f82c,
-     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758,
+     .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758, .dvs_touch_fn = 0xff4b20, .dvs_join_fn = 0xecbfd8, .dvs_deck_slot = 0x2d0c704, .dvs_deck_fn = 0xeb3bfc,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
      .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac, .tt_cover_slot = 0x2d4f840 + 0x50, .tt_cover_fn = 0xbf2c78,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
@@ -18892,6 +19133,18 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
         dvs_ts_stop = (void (*)(void *, const void *))(base + build->dvs_ts_stop_fn);
         const uintptr_t *const slip = (const uintptr_t *)(base + build->dvs_slip_vtable);
         if (build->dvs_slip_vtable && !strcmp(((const char *const *)slip[-1])[1], "16SlipModeModifier")) dvs_slip_class = (uintptr_t)slip;
+    }
+    uintptr_t *const ends = slot - 25;   /* the first two of its vtable: destroyed; destroyed and freed */
+    uintptr_t *const block = build->dvs_deck_slot ? (uintptr_t *)(base + build->dvs_deck_slot) : NULL;
+    if (build->dvs_touch_fn && build->dvs_join_fn && dvs_ts_stop && ends[0] && ends[1] && block && *block == base + build->dvs_deck_fn && (intptr_t)block[-9] == -(intptr_t)DVS_OW_BLOCK) {
+        dvs_end_orig[0] = (void *(*)(void *))ends[0];
+        dvs_end_orig[1] = (void *(*)(void *))ends[1];
+        patch_pointer(HF_DVS, &ends[0], (uintptr_t)hook_platter_end, page);
+        patch_pointer(HF_DVS, &ends[1], (uintptr_t)hook_platter_free, page);
+        dvs_deck_block_orig = (dvs_deck_block_fn)*block;
+        patch_pointer(HF_DVS, block, (uintptr_t)hook_deck_block, page);
+        dvs_join = (uint32_t (*)(void *))(base + build->dvs_join_fn);
+        dvs_touch = (void (*)(void *, uint32_t))(base + build->dvs_touch_fn);
     }
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)stock, __ATOMIC_RELEASE);
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);

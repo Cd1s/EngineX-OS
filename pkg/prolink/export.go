@@ -325,7 +325,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 		r.songLocked(d.File)
 	}
 	if !d.Master {
-		r.handoff, r.yielded = 0, false
+		r.handoff, r.yielded, r.bySilence = 0, false, false
 	}
 	old, oldPlayers := r.player, r.players
 	if renumber {
@@ -375,7 +375,7 @@ func (e *Exporter) RequestMaster(ip net.IP) error {
 	// what a handoff is there to avoid. No answer for half a second: ask again
 	// (heardLocked), the request is one UDP packet.
 	now := time.Now()
-	r.yielded, r.asked, r.claimAt, r.askUntil = false, now, now.Add(masterWait), now.Add(masterAsk)
+	r.yielded, r.bySilence, r.asked, r.claimAt, r.askUntil = false, false, now, now.Add(masterWait), now.Add(masterAsk)
 	r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 	return nil
 }
@@ -392,6 +392,7 @@ func (e *Exporter) ClaimMaster() {
 	}
 	r.mu.Lock()
 	r.yielded, r.claimAt, r.askUntil = false, time.Time{}, time.Time{}
+	r.bySilence = r.bySilence || len(r.masters) > 0 // the player that has it does not answer, and never let go of it
 	r.mu.Unlock()
 }
 
@@ -622,6 +623,7 @@ type exportRun struct {
 	discovery, status *net.UDPConn
 	beat              *net.UDPConn // nil when the port is taken
 	statusCast        *net.UDPConn // the status port's broadcasts (rekordbox's 0x29); nil in tests
+	beatOwn           *net.UDPConn // what players send to our address alone on the beat port, MASTER and SYNC; nil in most tests
 	deck              ExportDeck
 	decks             []ExportDeck       // each deck of this unit, a player of its own
 	players           []byte             // our player numbers, players[0] == player; empty while we have none
@@ -632,6 +634,7 @@ type exportRun struct {
 	// asked, claimAt, askUntil: see RequestMaster. syncN is our sync counter
 	// (status bytes 84-87), syncMax the largest another player reported.
 	yielded                  bool
+	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
@@ -1179,6 +1182,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	} else {
 		r.wg.Add(1)
 		go r.receiveBeats()
+		r.listenOwnBeats(ip)
 	}
 	// rekordbox broadcasts its status (0x29, the master flag); Linux gives a broadcast
 	// only to a socket on the wildcard or the broadcast address, never to one on the
@@ -1199,6 +1203,24 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	go r.announceLoop(probe)
 	go r.beatLoop()
 	return r, nil
+}
+
+// listenOwnBeats opens the beat port on our own address. rb-bridge has the wildcard too, and of two such sockets the system gives a packet for one
+// address to a single one, that which was opened last: a CDJ that asked us for MASTER was never answered when it was the bridge's (#579). A
+// socket on the address itself comes before both.
+func (r *exportRun) listenOwnBeats(ip net.IP) {
+	at, ok := r.beat.LocalAddr().(*net.UDPAddr)
+	if !ok || !at.IP.IsUnspecified() {
+		return
+	}
+	c, err := listenLinkUDP(net.JoinHostPort(ip.String(), strconv.Itoa(at.Port)), false)
+	if err != nil {
+		log.Printf("prolink: what players send to us alone may get lost: %v", err)
+		return
+	}
+	r.beatOwn = c
+	r.wg.Add(1)
+	go r.receiveBeatsOn(c)
 }
 
 // beatAddress is where the export listens on the beat port. Players broadcast
@@ -1231,6 +1253,9 @@ func (r *exportRun) close() {
 	}
 	if r.beat != nil {
 		r.beat.Close()
+	}
+	if r.beatOwn != nil {
+		r.beatOwn.Close()
 	}
 	r.mu.Lock()
 	r.player, r.players = 0, nil
@@ -1556,8 +1581,8 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 		if _, was := r.masters[number]; was {
 			delete(r.masters, number)
 			// A paused deck leaves it vacant, as a paused CDJ would (MASTER pressed takes it).
-			if r.yielded && !r.peerMasterLocked(now) && r.deckLocked(r.masterPlayerLocked()).Playing {
-				r.yielded = false
+			if r.yielded && !r.peerMasterLocked(now) && r.leadPlaysLocked() {
+				r.yielded, r.bySilence = false, false
 			}
 		}
 		return
@@ -1576,7 +1601,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	case r.oursLocked(to):
 		// It hands master to us: claim it now. The request is settled, so a late
 		// or repeated answer to it changes nothing any more.
-		r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, now
+		r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, now
 	case r.handoff != 0 && number == r.handoff:
 		r.yielded, r.handoff, r.askUntil = true, 0, time.Time{} // the player we agreed to has taken it
 	case r.deck.Master && !r.yielded && r.handoff == 0 && !bytes.HasPrefix(b[11:], []byte("EngineX")):
@@ -1586,11 +1611,15 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 				r.asked = now
 				r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 			}
-		case !r.deckLocked(r.masterPlayerLocked()).Playing && !now.Before(r.claimAt):
+		case !r.leadPlaysLocked() && !now.Before(r.claimAt):
 			// It holds master and our master deck is paused, and nobody pressed MASTER
 			// on ours: a CDJ would not take it, so neither do we (rekordbox's Link panel
 			// showed our paused deck as MASTER next to its own).
 			r.yielded = true
+		case r.bySilence:
+			// It was only out of hearing (its cable, a switch that started again) and is MASTER still: it keeps it. A CDJ-3000 does
+			// not let go of it when it hears ours, so both said that they are MASTER for good.
+			r.yielded, r.bySilence = true, false
 		}
 	}
 }
@@ -1606,16 +1635,39 @@ func (r *exportRun) peerMasterLocked(now time.Time) bool {
 	return false
 }
 
+// leadPlaysLocked: the deck that is Engine's master plays. A CDJ can have the number of that deck, then another of our players speaks for it.
+// Caller holds r.mu.
+func (r *exportRun) leadPlaysLocked() bool { return r.spokenLocked(r.masterPlayerLocked()).Playing }
+
+// masterGone: a player that was MASTER and has said nothing for so long has left the link (its keepalives count as long). For the tests.
+var masterGone = 10 * time.Second
+
+// masterLeftLocked gives MASTER back to our deck when the player that had it was switched off or its cable was pulled: it did not let go of
+// it, and it can come back under another number. Caller holds r.mu.
+func (r *exportRun) masterLeftLocked(now time.Time) {
+	for n, at := range r.masters {
+		if now.Sub(at) > masterGone {
+			delete(r.masters, n)
+		}
+	}
+	if r.yielded && r.handoff == 0 && len(r.masters) == 0 && r.leadPlaysLocked() {
+		r.yielded, r.bySilence = false, true
+		r.wakeStatus()
+	}
+}
+
 func digit(c byte) bool { return c >= '0' && c <= '9' }
 
 // receiveBeats passes CDJ-3000 absolute position packets straight to Observe:
 // at 30 ms they filled the status queue and status packets (play/pause) were
 // dropped, so a paused CDJ still looked like it was playing.
-func (r *exportRun) receiveBeats() {
+func (r *exportRun) receiveBeats() { r.receiveBeatsOn(r.beat) }
+
+func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 	defer r.wg.Done()
 	b := make([]byte, 512)
 	for {
-		n, addr, err := r.beat.ReadFromUDP(b)
+		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
 			return
 		}
@@ -1623,7 +1675,7 @@ func (r *exportRun) receiveBeats() {
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
 			if time.Now().Before(r.askUntil) { // an answer to our request, once
-				r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
+				r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
 				r.wakeStatus()
 			}
 			r.mu.Unlock()
@@ -1685,7 +1737,7 @@ func (r *exportRun) applySyncControlLocked(b []byte) {
 				r.decks[i].Master = true
 			}
 		}
-		r.yielded, r.handoff, r.askUntil = false, 0, time.Time{}
+		r.yielded, r.bySilence, r.handoff, r.askUntil = false, false, 0, time.Time{}
 	}
 	r.wakeStatus()
 	r.wakeBeat()
@@ -1793,6 +1845,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			old := r.player
 			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
+			r.masterLeftLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()

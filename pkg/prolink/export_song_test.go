@@ -325,6 +325,19 @@ func TestMasterOfAUnitInTheStockLayout(t *testing.T) {
 	if ours() {
 		t.Fatal("our deck plays on and took MASTER from the CDJ")
 	}
+	// Its cable is out for a moment, and ours leads meanwhile. The CDJ has been MASTER all along: one of them has to give way.
+	r.mu.Lock()
+	r.masters[1] = time.Now().Add(-2 * time.Second)
+	r.mu.Unlock()
+	e.SetUnit(deck(true), false)
+	if !ours() {
+		t.Fatal("the CDJ is out of hearing, our deck plays: it is")
+	}
+	master(true)
+	e.SetUnit(deck(true), false)
+	if ours() {
+		t.Fatal("the cable is in again: the CDJ says MASTER, and so do we")
+	}
 	// MASTER pressed on ours: the CDJ is asked, and until it answers it stays the master.
 	master(true)
 	e.SetUnit(deck(true), true)
