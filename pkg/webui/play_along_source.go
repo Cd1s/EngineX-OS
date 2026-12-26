@@ -25,8 +25,9 @@ type alongSource struct {
 	begun alongMark     // when the present download was heard of, and what was here then
 	marks []alongMark   // the same at times of the last seconds
 	file  *os.File      // opened when the download says it: at its end the file gets another name, and tags, in a file of its own
-	read  int64         // what the reader has had
 	cut   error         // why it did not get the rest
+	most  int64         // how much of the song has ever been here, by whichever download
+	grew  time.Time     // and since when
 	// The reader's alone:
 	at     int64
 	sum    hash.Hash // of what it has had
@@ -80,11 +81,17 @@ func (a *alongSource) comes(path string, size int64) {
 	a.tellLocked()
 }
 
-// had is how much the reader has had.
-func (a *alongSource) had() int64 {
+// look sees whether more of the song is here than ever before; when is the time of the last such byte. What a download brings once more does not
+// count: with the memory full each try fills the room that the one before it has given back.
+func (a *alongSource) look() (when time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.read
+	if a.file != nil {
+		if st, err := a.file.Stat(); err == nil && st.Size() > a.most {
+			a.most, a.grew = st.Size(), time.Now()
+		}
+	}
+	return a.grew
 }
 
 // failed is why the reader did not get the rest.
@@ -188,12 +195,11 @@ type alongReader struct {
 
 func (r alongReader) Read(p []byte) (int, error) {
 	n, err := r.next(p)
-	r.a.mu.Lock()
-	r.a.read += int64(n)
 	if err != nil && err != io.EOF {
+		r.a.mu.Lock()
 		r.a.cut = err
+		r.a.mu.Unlock()
 	}
-	r.a.mu.Unlock()
 	return n, err
 }
 

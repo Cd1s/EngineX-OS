@@ -170,7 +170,7 @@ func newAlongUnitIn(t *testing.T, line *alongLine, base string, engine int) *alo
 	}
 	root, run := dir("data"), dir("run")
 	u.dir = filepath.Join(root, "downloads", "TIDAL")
-	oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldFree := shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, freeBytes
+	oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldPatience, oldFree := shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, alongPatience, freeBytes
 	shadowDataRoot, alongPagePath, alongDecode = root, filepath.Join(run, "play-along"), openWAVDecoder
 	alongHookState = func() hookRunState {
 		u.mu.Lock()
@@ -178,7 +178,7 @@ func newAlongUnitIn(t *testing.T, line *alongLine, base string, engine int) *alo
 		return hookRunState{ok: u.pid != 0, pid: u.pid, off: u.off}
 	}
 	t.Cleanup(func() {
-		shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, freeBytes = oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldFree
+		shadowDataRoot, alongPagePath, alongHookState, alongDecode, alongFind, alongTry, alongPatience, freeBytes = oldRoot, oldPage, oldState, oldDecode, oldFind, oldTry, oldPatience, oldFree
 	})
 	alongTry = 20 * time.Millisecond
 	if engine == 0 {
@@ -585,6 +585,41 @@ func TestAlongALineThatIsGoneBreaksTheSongOff(t *testing.T) {
 	}
 }
 
+// The patience with a line counts from the last byte, whatever has waited for it: a download that ends after it has waited that long itself is the last.
+func TestAlongPatienceIsCountedOnce(t *testing.T) {
+	song := noiseWAV(12, 31)
+	u := newAlongUnit(t, newAlongLine(t, float64(len(song))/3, map[string][]byte{"one.wav": song}))
+	alongPatience = 1500 * time.Millisecond
+	u.line.held.Store(int32(len(song) / 3)) // the last third does not come
+	file, _, err := u.load(u.row("one.wav"))
+	if err != nil || !ours(file) {
+		t.Fatal(err, ours(file))
+	}
+	x := u.s.along.playing(file)
+	if x == nil {
+		t.Fatal("nothing plays")
+	}
+	for end := time.Now().Add(10 * time.Second); time.Since(x.src.look()) < alongPatience+200*time.Millisecond; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("bytes still come")
+		}
+	}
+	if closed(x.laid) {
+		t.Fatal("it was given up while the download still waited")
+	}
+	u.line.set(func() { delete(u.line.songs, "one.wav") })
+	start := time.Now()
+	u.line.CloseClientConnections()
+	select {
+	case <-x.laid:
+	case <-time.After(10 * time.Second):
+		t.Fatal("it does not end")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("it has waited for the line once more: %v", took)
+	}
+}
+
 // Two decks of the unit load the same song while it comes in: it comes in once, and both have the same file.
 func TestAlongTwoDecksTakeTheSong(t *testing.T) {
 	song := noiseWAV(12, 7)
@@ -801,7 +836,6 @@ func TestAlongBeforeEngineGivesUp(t *testing.T) {
 	}
 }
 
-// The DJ loads other songs one after the other while they come in. The ones that no deck has any more make room.
 // A DJ changes their mind twice: the song was let go of, and is loaded again while its download still runs. The deck does not wait for the
 // last byte, and nothing is downloaded a second time.
 func TestAlongASongThatIsWantedAgain(t *testing.T) {
@@ -833,6 +867,22 @@ func TestAlongASongThatIsWantedAgain(t *testing.T) {
 	}
 	u.kept("one.wav", song)
 }
+
+// A song that was let go of and one that comes in anew have the same name in Engine's folder: whoever asks for the file means the one that comes in.
+func TestAlongTheSongThatComesInIsTheOneMeant(t *testing.T) {
+	old, now := &alongSong{names: []string{"/d/a.mp3"}, lost: true}, &alongSong{names: []string{"/d/a.mp3"}}
+	for range 40 { // a map has no order
+		a := &alongSongs{songs: map[string]*alongSong{"old": old, "now": now}}
+		if a.playing("/d/a.mp3") != now {
+			t.Fatal("the one that is over")
+		}
+	}
+	if a := (&alongSongs{songs: map[string]*alongSong{"old": old}}); a.playing("/d/a.mp3") != old {
+		t.Fatal("it is known no more that its rest did not come")
+	}
+}
+
+// The DJ loads other songs one after the other while they come in. The ones that no deck has any more make room.
 func TestAlongSongsThatNoDeckHasMakeRoom(t *testing.T) {
 	u := newAlongUnit(t, newAlongLine(t, 1e6, nil))
 	ctx, stop := context.WithCancel(t.Context())

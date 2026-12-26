@@ -208,15 +208,19 @@ func (a *alongSongs) playing(path string) *alongSong {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	var over *alongSong // one that broke off or was let go of: the same song can come in anew under the same name meanwhile, and that is the one
 	for _, x := range a.songs {
 		x.mu.Lock()
-		it := !x.whole && slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) })
+		it, lost := !x.whole && slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
 		x.mu.Unlock()
-		if it {
+		if it && !lost {
 			return x
 		}
+		if it {
+			over = x
+		}
 	}
-	return nil
+	return over
 }
 
 // hold waits until the file that a deck plays is whole. Everybody of this service who opens such a file asks here first: the part of a
@@ -373,6 +377,7 @@ func (a *alongSongs) keep() {
 		}
 		for key, x := range a.songs {
 			x.unload(loaded, time.Now())
+			x.src.look()
 			if x.over(time.Now()) {
 				delete(a.songs, key)
 			}
@@ -480,11 +485,9 @@ func (x *alongSong) bring() {
 	j, ref := x.a.s.jobs, x.ref
 	ctx := withComing(forDeck(x.ctx), x.src.comes, x.hasDeck)
 	path, err := j.FetchAt(ctx, ref.session, ref.track, ref.guest, ref.gen)
-	for last, had := time.Now(), x.src.had(); err != nil && x.hasDeck() && x.ctx.Err() == nil; {
-		if now := x.src.had(); now > had {
-			last, had = time.Now(), now
-		}
-		if time.Since(last) > alongPatience || errors.Is(err, errServerGone) || errors.Is(err, errNASChanged) {
+	for err != nil && x.hasDeck() && x.ctx.Err() == nil {
+		// Since the last byte, and not since this error: the download itself has waited for the line already (providers.WithLinePatienceWhile).
+		if time.Since(x.src.look()) > alongPatience || errors.Is(err, errServerGone) || errors.Is(err, errNASChanged) {
 			break
 		}
 		if alongPause(x.ctx, nil, alongTry) == nil {

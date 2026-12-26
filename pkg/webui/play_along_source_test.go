@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -26,15 +27,26 @@ type readEnd struct {
 	err error
 }
 
-// readsAlong reads a source as the decoder does, some hundred bytes at a time, and gives all of it at its end.
-func readsAlong(ctx context.Context, a *alongSource) <-chan readEnd {
-	out := make(chan readEnd, 1)
+// counted is a buffer that says how much is in it while it is being written.
+type counted struct {
+	bytes.Buffer
+	n *atomic.Int64
+}
+
+func (c *counted) Write(b []byte) (int, error) {
+	defer c.n.Add(int64(len(b)))
+	return c.Buffer.Write(b)
+}
+
+// readsAlong reads a source as the decoder does, some hundred bytes at a time, and gives all of it at its end; had is how much it has so far.
+func readsAlong(ctx context.Context, a *alongSource) (end <-chan readEnd, had *atomic.Int64) {
+	out, had := make(chan readEnd, 1), new(atomic.Int64)
 	go func() {
-		var got bytes.Buffer
+		got := counted{n: had}
 		_, err := io.CopyBuffer(struct{ io.Writer }{&got}, a.reader(ctx), make([]byte, 700))
 		out <- readEnd{got.Bytes(), err}
 	}()
-	return out
+	return out, had
 }
 
 func writeAt(t *testing.T, f *os.File, b []byte, from, to int) {
@@ -105,10 +117,10 @@ func TestAlongReaderGetsTheSongOnce(t *testing.T) {
 			defer f.Close()
 			a := newAlongSource()
 			defer a.close()
-			got := readsAlong(t.Context(), a)
+			got, had := readsAlong(t.Context(), a)
 			a.comes(path, size)
 			download(t, a, path, f)
-			if g := <-got; g.err != nil || !bytes.Equal(g.b, song) || a.had() != size || a.failed() != nil {
+			if g := <-got; g.err != nil || !bytes.Equal(g.b, song) || had.Load() != size || a.failed() != nil {
 				t.Fatalf("%d of %d bytes, the same: %v, %v, %v", len(g.b), size, bytes.Equal(g.b, song[:min(len(song), len(g.b))]), g.err, a.failed())
 			}
 		})
@@ -146,10 +158,10 @@ func TestAlongReaderTellsWhatIsNotTheSong(t *testing.T) {
 			defer f.Close()
 			a := newAlongSource()
 			defer a.close()
-			got := readsAlong(t.Context(), a)
+			got, had := readsAlong(t.Context(), a)
 			a.comes(path, int64(len(song)))
 			writeAt(t, f, song, 0, 100_000)
-			for end := time.Now().Add(5 * time.Second); a.had() < 100_000 && time.Now().Before(end); {
+			for end := time.Now().Add(5 * time.Second); had.Load() < 100_000 && time.Now().Before(end); {
 				time.Sleep(time.Millisecond)
 			}
 			c.next(a, path, f)
@@ -160,7 +172,7 @@ func TestAlongReaderTellsWhatIsNotTheSong(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	a := newAlongSource()
-	got := readsAlong(ctx, a)
+	got, _ := readsAlong(ctx, a)
 	stop()
 	if g := <-got; !errors.Is(g.err, context.Canceled) {
 		t.Fatal("nobody wants it any more:", g.err)
