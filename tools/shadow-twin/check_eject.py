@@ -312,10 +312,12 @@ class Eject(Bench):
 
     def make_card(self) -> Path:
         """demo: the official library every unit has (13 analysed songs in M4A, with their Stems and covers), on a card of its own.
-        kinds: one song of each kind of file, not analysed yet. rekordbox: the same songs as an export of rekordbox."""
+        kinds: one song of each kind of file, not analysed yet. rekordbox: the same songs as an export of rekordbox.
+        A full one (--drive full) has not a byte left and no library: the mount hook mounts it read-only with its library on the unit."""
         kind = self.args.card
         image = twin.WORK / "drives" / f"{VOLUME}.img"
-        pristine = twin.WORK / "drives" / f"{kind}-{self.args.fs}.pristine"
+        full = "full" in self.args.drive
+        pristine = twin.WORK / "drives" / f"{kind}-{self.args.fs}{'-full' if full else ''}.pristine"
         image.parent.mkdir(exist_ok=True)
         if not pristine.is_file():
             content, mnt = twin.WORK / "content", twin.WORK / "fill"
@@ -324,7 +326,8 @@ class Eject(Bench):
                 rb_stick.write_stick(content, [rb_stick.Spec(n, codec, bpm=120 + i, seconds=self.args.seconds) for i, (n, codec) in enumerate(SONGS)], "device")
             made = pristine.with_suffix(".new")
             made.unlink(missing_ok=True)
-            subprocess.run(["truncate", "-s", "1G", str(made)], check=True)
+            size = sum(f.stat().st_size for f in content.rglob("*") if f.is_file()) if full else 0
+            subprocess.run(["truncate", "-s", f"{(size * 9 // 8 >> 20) + 80}M" if full else "1G", str(made)], check=True)
             subprocess.run([*{"vfat": ["mkfs.vfat", "-F", "32", "-n"], "exfat": ["mkfs.exfat", "-L"]}[self.args.fs], VOLUME, str(made)], check=True, stdout=subprocess.DEVNULL)
             mnt.mkdir(exist_ok=True)
             subprocess.run(["mount", "-o", "loop" + (",utf8=1" if self.args.fs == "vfat" else ""), str(made), str(mnt)], check=True)
@@ -339,6 +342,9 @@ class Eject(Bench):
                     shutil.rmtree(mnt / "PIONEER")
                     for f in (mnt / "Engine Library/Database2").glob(".rb-bridge*"):
                         f.unlink()
+                if full:
+                    room = os.statvfs(mnt)
+                    (mnt / "filler.bin").write_bytes(bytes(room.f_bavail * room.f_frsize))
             finally:
                 subprocess.run(["umount", str(mnt)], check=True)
             made.rename(pristine)
@@ -802,7 +808,8 @@ def main() -> int:
     ap.add_argument("--demo", default="", help="the folder DemoDevice of another model's software (that of the first players has two songs, without Stems)")
     ap.add_argument("--slow-analyzer", type=float, default=1.0, metavar="TIMES", help="Engine's analyzer so many times slower than on this host")
     ap.add_argument("--fresh", action="store_true", help="with --attach: a new copy of the card")
-    ap.add_argument("--drive", action="append", default=[], choices=("protected", "internal"), help="the card's write protection is on; the drive is built in (both: say it twice)")
+    ap.add_argument("--drive", action="append", default=[], choices=("protected", "internal", "full"),
+                    help="the card's write protection is on; the drive is built in; it is full (with --card rekordbox). Several: say it again")
     ap.add_argument("--same-name", action="store_true", help="the drive is /dev/sda1 at every insert (with --up or --restart)")
     ap.add_argument("--pair", action="store_true", help="with --up: a second player, linked (states linked, ...)")
     ap.add_argument("--stock", default="", choices=("program", "screens"), help="the official software (with --up or --restart)")
