@@ -38,6 +38,7 @@
 #define DVS_NEEDLE_LET_GO_MS 15.0       /* a record that a hand or a motor starts takes at least this long; one that turns under the needle is there at once */
 #define DVS_NEEDLE_FLICK_MS 3.5         /* the fastest hand: a held record that is thrown into a scratch. Under a needle that comes down on a turning one it takes 1.5 ms at most */
 #define DVS_NEEDLE_AIR_MS 200.0         /* nobody lifts a needle and puts it down again faster than this: it skipped */
+#define DVS_NEEDLE_STALE_MS 100u        /* the old place can still be read once when a needle comes down: so long the time in the air still counts */
 #define DVS_NEEDLE_SETTLE_MS 400.0      /* after it was put down */
 #define DVS_SPUN_FITS 8u                /* readings in a row that fit the measured movement: the spin is over */
 #define DVS_GROOVE_MS 1800.0            /* one turn of the record, at any speed */
@@ -164,6 +165,7 @@ struct dvs_decoder {
     double needle_ms;
     double needle_skip_ms;
     uint64_t needle_at;         /* dec->now then */
+    uint64_t air_until;         /* until then the needle has only just been in the air, whatever tempo.hums says */
 
     dvs_state_t state;
 };
@@ -863,11 +865,16 @@ static int carrier_hz(const struct dvs_decoder *dec)
 /* The record stands where it should. */
 static void place_is(struct dvs_decoder *dec, double pos_ms)
 {
+    if (dec->tempo.hums * 1000.0 >= DVS_NEEDLE_AIR_MS)
+        dec->air_until = dec->now + dec->sample_rate / 1000u * DVS_NEEDLE_STALE_MS;
     dec->expected_pos_ms = dec->last_pos_ms = pos_ms;
     dec->tempo.rest = dec->tempo.sure = dec->tempo.hums = 0.0;
     dec->needle_pending = false;
     dec->needle_cand_hits = 0;
 }
+
+/* Nothing was heard until a moment ago: the needle was in the air, or the record stood. */
+static bool was_silent(const struct dvs_decoder *dec) { return dec->tempo.hums * 1000.0 >= DVS_NEEDLE_AIR_MS || dec->now < dec->air_until; }
 
 /* The needle is `by` ms from where the record should be. Was it on the record all the time? */
 static bool skipped(const struct dvs_decoder *dec, double by)
@@ -875,7 +882,7 @@ static bool skipped(const struct dvs_decoder *dec, double by)
     /* It hops when it is put down: that is where it was put. */
     if (dec->needle_seq > 1u && dec->needle_skip_ms == 0.0 && dec->now - dec->needle_at < dec->sample_rate * (uint64_t)DVS_NEEDLE_SETTLE_MS / 1000u)
         return false;
-    if (dec->tempo.hums * 1000.0 < DVS_NEEDLE_AIR_MS)
+    if (!was_silent(dec))
         return true;
     /* A hand held the record still, and let it go or threw it into the next scratch: the needle jumped over whole grooves. Put down by a hand it is seldom right there. */
     const double grooves = by / DVS_GROOVE_MS;
@@ -1216,7 +1223,7 @@ void dvs_decoder_process(struct dvs_decoder *dec,
                 dec->spun_fits = fabs(went) < DVS_NEEDLE_CONFIRM_TOL_MS ? dec->spun_fits + 1u : 0u;
                 if (!dec->spun_fits)
                     dvs_tempo_gap(&dec->tempo);
-                if (dec->spun_fits >= DVS_SPUN_FITS || (dec->tempo.hums * 1000.0 >= DVS_NEEDLE_AIR_MS && dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS))
+                if (dec->spun_fits >= DVS_SPUN_FITS || (was_silent(dec) && dec->tempo.slow * 1000.0 < DVS_NEEDLE_LET_GO_MS))
                     dec->spun = false;
             }
             if (dec->spun) {
