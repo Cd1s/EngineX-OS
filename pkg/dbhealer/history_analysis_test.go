@@ -89,7 +89,7 @@ func TestASongThatWasAnalysedAfterItWasPlayedIsAnalysedInTheHistory(t *testing.T
 			t.Fatal(err)
 		}
 		defer db.Close()
-		n, err := healHistoryAnalysis(t.Context(), db, library)
+		n, err := healHistoryAnalysis(t.Context(), db, songsOf{library: library})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,6 +124,93 @@ func TestASongThatWasAnalysedAfterItWasPlayedIsAnalysedInTheHistory(t *testing.T
 	db.Close()
 	if r, err := HealMountDataOnly(mount, 1); err != nil || r.HistoryAnalysed != 1 || songOf(t, hm, 200).analysed != 1 {
 		t.Fatalf("the mount: %+v, %v", r, err)
+	}
+}
+
+// The history in the unit's own memory has no mount: the same step, before Engine starts. Engine keeps a streamed song that is played without a drive in
+// stm.db, and its row in the history names itself as its origin (rows of the real Engine 5.4.0). A damaged history is not written, and none is no fault.
+func TestTheInternalHistoryGetsItsAnalysisToo(t *testing.T) {
+	root, hm := stockHistoryMount(t)
+	dir := filepath.Dir(hm)
+	change := func(name string, statements ...string) {
+		t.Helper()
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(1)
+		for _, s := range statements {
+			mustExec(t, db, s)
+		}
+	}
+	song := func(id int, uri string, length int, analysis, origin string) string {
+		return fmt.Sprintf("INSERT INTO Track(id,uri,path,length,isAnalyzed,bpmAnalyzed,key,lastEditTime,originTrackId,originDatabaseUuid) VALUES(%d,'%s','%[2]s',%d,%s,5,%s)", id, uri, length, analysis, origin)
+	}
+	const address, bare = "streaming://TIDAL/Track/", "0,NULL,-1"
+	blobs := "UPDATE PerformanceData SET trackData=x'0102',beatData=x'0304' WHERE trackId>=100"
+	library, err := os.ReadFile(filepath.Join(dir, "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stm.db"), library, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	change("stm.db", song(106, address+"7", 60, "1,127.5,23", "106,'streamed-library'"), song(107, address+"8", 60, "1,99,1", "107,'streamed-library'"),
+		song(108, "of-the-unit.mp3", 60, "1,99,1", "108,'streamed-library'"), blobs)
+	change("m.db", song(110, "in-its-memory.mp3", 60, "1,101,4", "110,'test-library'"), blobs)
+	change("hm.db", song(200, address+"7", 60, bare, "200,'the-history'"), // streamed
+		song(201, address+"8", 61, bare, "201,'the-history'"),          // of another length: another song
+		song(202, "of-the-unit.mp3", 60, bare, "202,'the-history'"),    // no address of a streamed song
+		song(203, "in-its-memory.mp3", 60, bare, "110,'test-library'")) // a file in the unit's own memory
+	sound, err := os.ReadFile(hm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page, size int64
+	db, err := sql.Open("sqlite", hm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.QueryRow("SELECT rootpage,(SELECT page_size FROM pragma_page_size) FROM sqlite_schema WHERE name='Historylist'").Scan(&page, &size)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := bytes.Clone(sound)
+	copy(damaged[(page-1)*size:page*size], bytes.Repeat([]byte{0xee}, int(size)))
+	if err := os.WriteFile(hm, damaged, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := HealInternalHistory(t.Context(), root); n != 0 || err == nil {
+		t.Errorf("a damaged history: %d songs, %v", n, err)
+	}
+	if now, _ := os.ReadFile(hm); !bytes.Equal(now, damaged) {
+		t.Error("a damaged history was written")
+	}
+	if err := os.WriteFile(hm, sound, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{2, 0} {
+		if n, err := HealInternalHistory(t.Context(), root); n != want || err != nil {
+			t.Errorf("start %d: %d songs, %v", i, n, err)
+		}
+	}
+	for id, want := range map[int]float64{200: 127.5, 201: 0, 202: 0, 203: 101} {
+		if s := songOf(t, hm, id); s.bpm.Float64 != want || (s.analysed == 1) != (want > 0) || bytes.Equal(s.beats, []byte{3, 4}) != (want > 0) || s.edited != 5 {
+			t.Errorf("song %d: %+v, want BPM %v", id, s, want)
+		}
+	}
+	for _, name := range []string{"stm.db", "hm.db"} { // a unit that has never streamed, and one that has never played
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := HealInternalHistory(t.Context(), root); n != 0 || err != nil {
+			t.Errorf("without %s: %d, %v", name, n, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s was made", name)
+		}
 	}
 }
 
