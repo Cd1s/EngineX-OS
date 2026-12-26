@@ -25553,6 +25553,33 @@ def edits(dev: bool):
             '                            "/Engine/Deck%1/Color".arg(scColorDeck)\n'
             '                        )\n',
         ),
+        # Stock asks a mixer once how many channels it has, and only that answer makes it ask for the assignments. Asked while one of
+        # the two is still starting it never comes, and the page stays empty until Engine restarts (#583, the same as id-1130 round 3
+        # between two units). Ask again until it is there: Unregister, then Register, each cleared first (a repeated value is no change).
+        (
+            '    pShow: Planck.getProperty("/GUI/Scripted/ShowEngineConnect")\n',
+            '    pShow: Planck.getProperty("/GUI/Scripted/ShowEngineConnect")\n'
+            '    readonly property QObjProperty pScMixer: Planck.getProperty("/Client/EngineConnect/MixerUuid")\n'
+            '    readonly property string scMixer: pScMixer && pScMixer.translator ? pScMixer.translator.string : ""\n'
+            '    readonly property bool scUnanswered: scMixer !== "" && Planck.engineConnect.numberOfMixerChannels === 0\n'
+            '    property int scAsked: 0\n'
+            '    onScMixerChanged: scAsked = 0\n'
+            '    function scAskMixer() {\n'
+            '        for (const name of ["Unregister", "Register"]) {\n'
+            '            const p = Planck.getProperty("/RemoteState/%1/%2".arg(scMixer).arg(name))\n'
+            '            if (!p || !p.translator) return\n'
+            '            p.translator.string = ""\n'
+            '            p.translator.string = "/Mixer/NumberOfChannels"\n'
+            '        }\n'
+            '    }\n'
+            '    property Timer scAsk: Timer {\n'
+            '        interval: Math.min(30000, 1000 << Math.min(scAsked, 5))\n'
+            '        running: scUnanswered\n'
+            '        repeat: true\n'
+            '        onTriggered: { scAsked = scAsked + 1; scAskMixer() }\n'
+            '        onRunningChanged: if (!running) scAsked = 0\n'
+            '    }\n',
+        ),
     ]
     # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no
     # channel button to assign the layer with. Engine Connect mixers have four. A button is there only
