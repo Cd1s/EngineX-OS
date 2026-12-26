@@ -1758,10 +1758,32 @@ static int sc_rbb_open_discard(int flags) {
     return -1;
 }
 
+// The picture as a copy in memory, for the read-write open Engine's library thread serves a cover over Link from. A player that
+// plays the song over Link also writes the cover back through it (its history entry is kept on this stick), ftruncate to 0
+// first: on rekordbox's file, handed out read-only, that failed (EINVAL), the player's job threw and the entry was lost. Every read is the picture, a write
+// lands in the copy and is gone at the close; the stick's file is never open for writing. A copy that cannot be made leaves
+// the read-only file, as before.
+static int sc_rbb_open_cover_copy(char full[PATH_MAX], struct sc_rbb_art_ref *ref, int flags) {
+    int fd = sc_rbb_open_cover_at(full, ref, flags);
+    if (fd < 0) return fd;
+    int copy = sc_rbb_open_discard(flags);
+    if (copy < 0) return fd;
+    char buf[16384];
+    ssize_t n;
+    off_t at = 0;
+    while ((n = pread(fd, buf, sizeof buf, at)) > 0 && write(copy, buf, (size_t)n) == n) at += n;
+    if (n != 0 || lseek(copy, 0, SEEK_SET) != 0) {
+        close(copy);
+        return fd;
+    }
+    close(fd);
+    return copy;
+}
+
 // An open of a cover name (SC_RBB_K_ART). A read-only one goes to Engine's file first and gets the picture only when
 // there is none. A write intent: Engine's own file passes through; for a mapped cover the stick does not have,
 // nothing is ever created or truncated (review Finding 1): the read-write open Engine's library thread serves Link
-// from (O_RDWR|O_CREAT, twin 2026-11-29) gets the picture read-only. A whole new file (O_WRONLY|O_CREAT|O_TRUNC) is what
+// from (O_RDWR|O_CREAT, twin 2026-11-29) gets a copy of the picture in memory (sc_rbb_open_cover_copy). A whole new file (O_WRONLY|O_CREAT|O_TRUNC) is what
 // Engine saves when it copies a song's row with its cover, into History for one; refused, that job fails and the entry is
 // lost. It is taken into memory and thrown away: rekordbox's picture is what every later read gets. Any other write, and
 // a read-write one that cannot be served, fails closed.
@@ -1781,7 +1803,7 @@ static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path,
     // lookup without intent and scans the whole Artwork folder again (643 us a call at 2,400 files, bench 2026-11-29).
     if (faccessat(AT_FDCWD, path, F_OK, 0) == 0 || errno != ENOENT) return real(dirfd, path, flags, mode);
     if (found == 1 && acc == O_RDWR && !(flags & (O_TRUNC | O_APPEND | O_EXCL | O_DIRECTORY)))
-        return sc_rbb_open_cover_at(full, &ref, flags);
+        return sc_rbb_open_cover_copy(full, &ref, flags);
     if (acc == O_WRONLY && (flags & (O_CREAT | O_TRUNC)) == (O_CREAT | O_TRUNC) && !(flags & (O_APPEND | O_EXCL | O_DIRECTORY)))
         return sc_rbb_open_discard(flags);
     errno = found == 2 ? ENOENT : EROFS; // refused: there is no picture; any other write: the stick is not ours to write
