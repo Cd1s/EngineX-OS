@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,26 +137,68 @@ func lineGone(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && !(errors.As(err, &late) && late.Timeout())
 }
 
+// lineQuiet is how long a load that is waited for (WithLinePatienceWhile) stays with a connection that brings nothing. A unit that has changed
+// its access point meanwhile never hears of that connection again; a new one goes on at once. A variable for tests.
+var lineQuiet = 10 * time.Second
+
+func longWaited(ctx context.Context) bool {
+	p, _ := ctx.Value(lineKey{}).(*linePatience)
+	return p != nil && p.long != nil && p.long()
+}
+
 // resumeBody goes on with a file where the line cut it.
 type resumeBody struct {
 	io.ReadCloser
 	ctx      context.Context
 	at, size int64
-	from     func(at int64) (io.ReadCloser, error)
+	from     func(at int64) (io.ReadCloser, context.CancelFunc, error)
+	drop     context.CancelFunc // ends the connection that is open
 }
 
-func (b *resumeBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
+// unlessQuiet runs f, and has drop end what f waits for when that takes longer than lineQuiet and somebody waits for this load. It says whether
+// that has happened.
+func unlessQuiet(ctx context.Context, drop context.CancelFunc, f func()) bool {
+	p, _ := ctx.Value(lineKey{}).(*linePatience)
+	if p == nil || p.long == nil || drop == nil {
+		f()
+		return false
+	}
+	var dropped atomic.Bool
+	over := make(chan struct{})
+	t := time.NewTicker(lineQuiet)
+	defer t.Stop()
+	defer close(over)
+	go func() {
+		for {
+			select {
+			case <-over:
+				return
+			case <-t.C:
+				if p.long() {
+					dropped.Store(true)
+					drop()
+					return
+				}
+			}
+		}
+	}()
+	f()
+	return dropped.Load()
+}
+
+func (b *resumeBody) Read(p []byte) (n int, err error) {
+	quiet := unlessQuiet(b.ctx, b.drop, func() { n, err = b.ReadCloser.Read(p) })
 	b.at += int64(n)
-	if err == nil || b.at >= b.size || !lineGone(b.ctx, err) {
+	if err == nil || b.at >= b.size || !quiet && !lineGone(b.ctx, err) {
 		return n, err
 	}
 	for attempt := 0; LinePause(b.ctx, attempt); attempt++ {
-		rest, e := b.from(b.at)
+		rest, drop, e := b.from(b.at)
 		if e == nil {
 			LineBack(b.ctx)
 			b.ReadCloser.Close()
-			b.ReadCloser = rest
+			b.drop()
+			b.ReadCloser, b.drop = rest, drop
 			return n, nil
 		}
 		if !lineGone(b.ctx, e) || errors.Is(e, errNotTheRest) {
@@ -168,8 +211,8 @@ func (b *resumeBody) Read(p []byte) (int, error) {
 var errNotTheRest = errors.New("the server did not send the rest of the file")
 
 // resumable makes the body of a whole file (200, of a known length) one that goes on after
-// a cut. The rest is taken only if the server says it is of the same file and length.
-func resumable(c *http.Client, req *http.Request, resp *http.Response) {
+// a cut. The rest is taken only if the server says it is of the same file and length. drop ends the connection of resp.
+func resumable(c *http.Client, req *http.Request, resp *http.Response, drop context.CancelFunc) {
 	if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 || strings.EqualFold(resp.Header.Get("Accept-Ranges"), "none") {
 		return
 	}
@@ -180,23 +223,26 @@ func resumable(c *http.Client, req *http.Request, resp *http.Response) {
 	if same == "" { // nothing says it is still the same file
 		return
 	}
-	resp.Body = &resumeBody{ReadCloser: resp.Body, ctx: req.Context(), size: size, from: func(at int64) (io.ReadCloser, error) {
-		r := req.Clone(req.Context())
+	resp.Body = &resumeBody{ReadCloser: resp.Body, ctx: req.Context(), size: size, drop: drop, from: func(at int64) (io.ReadCloser, context.CancelFunc, error) {
+		line, drop := context.WithCancel(req.Context())
+		r := req.Clone(line)
 		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", at))
-		if same != "" {
-			r.Header.Set("If-Range", same)
-		}
-		rest, err := c.Do(r)
+		r.Header.Set("If-Range", same)
+		var rest *http.Response
+		var err error
+		unlessQuiet(req.Context(), drop, func() { rest, err = c.Do(r) })
 		if err != nil {
 			if rest != nil && rest.Body != nil {
 				rest.Body.Close()
 			}
-			return nil, err
+			drop()
+			return nil, nil, err
 		}
 		if want := fmt.Sprintf("bytes %d-%d/%d", at, size-1, size); rest.StatusCode != http.StatusPartialContent || !strings.EqualFold(strings.TrimSpace(rest.Header.Get("Content-Range")), want) {
 			rest.Body.Close()
-			return nil, errNotTheRest
+			drop()
+			return nil, nil, errNotTheRest
 		}
-		return rest.Body, nil
+		return rest.Body, drop, nil
 	}}
 }

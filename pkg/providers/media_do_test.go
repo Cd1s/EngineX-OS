@@ -1,7 +1,9 @@
 package providers
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,5 +71,57 @@ func TestNASDownloadStillEndsWhenTheServerGoesSilent(t *testing.T) {
 				t.Fatalf("partial files left: %v", left)
 			}
 		})
+	}
+}
+
+// The connection of a song that a deck plays already brings nothing any more, without being cut: the unit has changed its access point. The
+// song goes on over a new one, from the byte it was at. A load that nobody plays yet ends as before.
+func TestASongThatIsPlayedLeavesASilentConnection(t *testing.T) {
+	quiet := lineQuiet
+	lineQuiet = 100 * time.Millisecond
+	defer func() { lineQuiet = quiet }()
+	song := bytes.Repeat([]byte("abcdefgh"), 100_000)
+	for _, played := range []bool{true, false} {
+		var asked []string
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.Header.Get("Range"))
+			w.Header().Set("ETag", `"one"`)
+			from := 0
+			if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from); err == nil {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(song)-1, len(song)))
+				w.Header().Set("Content-Length", fmt.Sprint(len(song)-from))
+				w.WriteHeader(http.StatusPartialContent)
+			} else {
+				w.Header().Set("Content-Length", fmt.Sprint(len(song)))
+			}
+			to := min(len(song), from+300_000)
+			_, _ = w.Write(song[from:to])
+			w.(http.Flusher).Flush()
+			if to < len(song) {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}
+		}))
+		p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: srv.URL}, &http.Client{Timeout: 400 * time.Millisecond})
+		start := time.Now()
+		path, err := p.DownloadTrack(WithLinePatienceWhile(t.Context(), func() bool { return played }), "/one.flac", t.TempDir())
+		took := time.Since(start)
+		close(release)
+		srv.Close()
+		if !played {
+			if err == nil || len(asked) != 1 {
+				t.Fatalf("nobody plays it: %v, asked %v", err, asked)
+			}
+			continue
+		}
+		if err != nil || len(asked) != 3 || asked[1] != "bytes=300000-" || asked[2] != "bytes=600000-" || took > 5*time.Second {
+			t.Fatalf("after %v: %v, asked %v", took, err, asked)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, song) {
+			t.Fatalf("%d of %d bytes, %v", len(got), len(song), err)
+		}
 	}
 }
