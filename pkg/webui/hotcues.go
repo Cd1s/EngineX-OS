@@ -176,8 +176,8 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 			color = fmt.Sprintf("#%02X%02X%02X", r, g, b)
 		}
 		posMS := 0.0
-		if pos >= 0 {
-			posMS = pos * 1000 / rate
+		if ms := pos * 1000 / rate; pos >= 0 && !math.IsInf(ms, 0) { // a damaged row: an infinite place cannot be written as JSON
+			posMS = ms
 		}
 		slots[i] = HotCueSlot{
 			Index:      i,
