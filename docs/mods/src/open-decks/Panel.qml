@@ -179,7 +179,7 @@ Item {
                         color: "#ffffff"
                         font.pixelSize: 40
                         font.bold: true
-                        text: !store ? "" : store.hasCurrent ? store.currentName : store.finished ? "Lineup finished" : store.hasLineup ? store.djs[0].name : "Add DJs →"
+                        text: !store ? "" : store.hasCurrent ? store.currentName : store.finished ? "Lineup finished" : store.hasLineup ? store.djs[0].name : panel.upright ? "Add DJs ↓" : "Add DJs →"
                     }
                 }
             }
@@ -218,7 +218,7 @@ Item {
                 color: "#b9c9df"
                 font.pixelSize: 18
                 text: {
-                    if (!store || !store.hasLineup) return "Add the lineup on the right, then press Start."
+                    if (!store || !store.hasLineup) return panel.upright ? "Add the lineup below, then press Start." : "Add the lineup on the right, then press Start."
                     var n = store.nextIndex
                     if (store.finished) return "Everyone has played."
                     if (n >= store.djs.length) return "Last DJ of the night."

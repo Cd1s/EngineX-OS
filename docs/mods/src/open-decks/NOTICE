@@ -5,7 +5,7 @@ The MIT licence in LICENSE covers this Mod's own code. It does not cover:
 - ControlCenterBlend.qml and TimeIndicator.qml. Both are modified copies of screens from inMusic's Engine OS, which a Mod
   has to replace to add to them. The parts from Engine OS belong to inMusic; only the Open Decks additions are MIT.
 
-- The Go standard library and runtime, compiled into bin/open-decks-helper-armv7, under this licence:
+- The Go standard library and runtime, compiled into bin/open-decks-helper-armv7 and -arm64, under this licence:
 
 Copyright 2009 The Go Authors.
 

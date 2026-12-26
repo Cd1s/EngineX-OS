@@ -38,7 +38,10 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: !tile.store ? "Restart Engine to finish" : tile.store.hasLineup ? tile.store.statusText : "Lineup and set timer"
+            // The time first: a long name is cut at its end.
+            text: !tile.store ? "Restart Engine to finish"
+                : tile.store.active ? tile.store.countdownText + "  " + tile.store.currentName + (tile.store.paused ? "  (paused)" : "")
+                : tile.store.hasLineup ? tile.store.statusText : "Lineup and set timer"
             font.family: Style.fontH3.family
             font.pixelSize: 15
             font.bold: true

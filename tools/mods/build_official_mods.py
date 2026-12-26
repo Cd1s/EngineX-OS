@@ -159,12 +159,12 @@ MODS = [
     dict(id="open-decks", version="1.1.0", category="ui", issueNumber=587, community=True,
          standalone_go="open-decks-helper", helper_source="src/helper", license="MIT", compatibility="EngineX OS 5.4.0.5 r2 and later",
          author="AEON", tags=["Open Decks", "Lineup", "Set Timer", "Control Center"],
-         name=tri("开放打碟管理", "開放打碟管理", "Open Decks Manager"),
-         summary=tri("记录开放打碟夜的 DJ 阵容与每位 DJ 的演出时间。", "記錄開放打碟夜的 DJ 陣容與每位 DJ 的演出時間。", "Keep the DJ lineup and each set's running time for an open-decks night."),
-         description=tri("社区 Mod：在控制中心、时钟或状态栏入口打开 DJ 阵容管理器，支持添加、排序、调整时长、开始/暂停、跳到下一位，以及琥珀色和红色时间提醒。状态保存在本 Mod 自己的文件中，不触碰播放、歌单或曲库。适用于全部 16 款机型，含 armhf 与 arm64；启用或停用后需重启 Engine。与同样改动时钟的 CPU 与内存负载、Automix DJ 同时启用时请关闭其中一个。",
-                     "社群 Mod：從控制中心、時鐘或狀態列入口開啟 DJ 陣容管理器，支援新增、排序、調整時長、開始/暫停、跳到下一位，以及琥珀色和紅色時間提醒。狀態保存在本 Mod 自己的檔案中，不觸碰播放、歌單或曲庫。適用全部 16 款機型，含 armhf 與 arm64；啟用或停用後需重新啟動 Engine。與同樣改動時鐘的 CPU 與記憶體負載、Automix DJ 同時啟用時請關閉其中一個。",
-                     "Community Mod by AEON (issue #587): open the lineup manager from Control Center, the clock, or its status-bar line to add and reorder DJs, change set lengths, start or pause a set, move to the next DJ, and see amber and red time warnings. It stores state in its own file and never touches playback, playlists, or the library. It is for all 16 models, with both armhf and arm64 helpers. Restart Engine after enabling or disabling. CPU & RAM Load and Automix DJ also change the clock; use only one of those overlays at a time."),
-         initialComments=[comment("nevaluoto", "Can the 587 mod be made compatible with all device models? Once it's done, put it in the mod list.", 587, "", "2026-12-26")]),
+         name=tri("Open Decks 阵容与计时", "Open Decks 陣容與計時", "Open Decks Manager"),
+         summary=tri("开放打碟夜的 DJ 阵容与演出计时：状态栏显示谁在台上、还剩多久。", "開放打碟夜的 DJ 陣容與演出計時：狀態列顯示誰在台上、還剩多久。", "Lineup and set timer for open decks nights: the status bar shows who is on and how long is left."),
+         description=tri("社区 Mod（#587，作者 AEON，MIT 协议）：开放打碟夜的 DJ 阵容与演出计时。状态栏显示当前 DJ 和剩余时间；时间快到时，屏幕边缘先泛琥珀色，最后一分钟变红，超时后闪烁。点控制中心里的 Open Decks 磁贴或状态栏的时钟即可打开管理界面：添加 DJ、调整顺序和时长，开始、暂停、加时或换下一位。它只是备忘，不碰播放、歌单和曲库；阵容和正在进行的计时在重启后仍在。适用于全部 16 款机型。启用或停用后需重启 Engine。「CPU 与内存负载显示」和 Automix DJ 也会改动时钟，请只启用其中一个。",
+                         "社群 Mod（#587，作者 AEON，MIT 授權）：開放打碟夜的 DJ 陣容與演出計時。狀態列顯示目前的 DJ 和剩餘時間；時間快到時，螢幕邊緣先泛琥珀色，最後一分鐘變紅，超時後閃爍。點控制中心裡的 Open Decks 磁貼或狀態列的時鐘即可開啟管理介面：新增 DJ、調整順序和時長，開始、暫停、加時或換下一位。它只是備忘，不碰播放、歌單和曲庫；陣容和正在進行的計時在重新啟動後仍在。適用於全部 16 款機型。啟用或停用後需重新啟動 Engine。「CPU 與記憶體負載顯示」和 Automix DJ 也會改動時鐘，請只啟用其中一個。",
+                         "Community Mod by AEON (#587, MIT licence): the lineup and a set timer for open decks nights. The status bar shows who is on and how long is left; the edges of the screen glow amber when time runs short, red in the last minute, and blink once a set is over time. Tap the Open Decks tile in Control Center or the clock to open the manager: add DJs, change their order and set length, start, pause, extend or go to the next. A memo only: it never touches playback, playlists or your library, and the lineup and a running set survive a restart. For all 16 models. Restart Engine after switching it on or off. CPU & RAM Load and Automix DJ change the clock, too: use only one of them."),
+         initialComments=[comment("nevaluoto", "The status bar shows who is on and how long is left, and the screen edges glow amber, then red, as a set runs out.", 587, "", "2026-12-26")]),
     # The Maestro build of DMX Studio (PR #357): its own id, helper, port and settings, packaged by
     # build_maestro_mod.py from the shared sources in docs/mods/src/dmx-studio.
     dict(id="maestro-dmx-studio", version="2.6.0", category="lighting", issueNumber=361, community=True, maestro=True,
@@ -298,7 +298,7 @@ def build_helpers(out):
 def build_standalone_go(out, mod):
     mid = mod["id"]
     binary_name = mod["standalone_go"]
-    source_dir = mod.get("helper_source", f".")
+    source_dir = mod.get("helper_source", ".")
     build_cwd = ROOT / "docs/mods/src" / mid / source_dir if source_dir != "." else ROOT
     package_dir = "." if source_dir != "." else f"./docs/mods/src/{mid}"
     for arch, env in HELPERS.items():

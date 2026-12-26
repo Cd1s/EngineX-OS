@@ -1,11 +1,15 @@
 # Open Decks Manager
 
-A lineup and set timer for open decks nights, on the deck itself. **Author: AEON.** A Mod for [EngineX OS](https://github.com/Cd1s/EngineX-OS) on all supported EngineX OS models.
+A lineup and set timer for open decks nights, on the deck itself. **Author: AEON.** A Mod for [EngineX OS](https://github.com/Cd1s/EngineX-OS), for all 16 models.
 
-Write down who is playing and for how long. Version 1.1.0 keeps the author's look and behavior while adding the second helper program for PRIME 4 G2 and SYSTEM ONE, an upright layout for SYSTEM ONE, and a status-bar line that keeps the time visible when a DJ name is long. While a set runs, the status bar shows the DJ and the time left, and the screen edges glow when it is time to wrap up. It is a memo: it never touches playback, playlists or your library, and nothing moves on by itself.
+Write down who is playing and for how long. While a set runs, the status bar shows the DJ and the time left, and the screen edges glow when it is time to wrap up. It is a memo: it never touches playback, playlists or your library, and nothing moves on by itself.
+
+## Versions
+- **1.1.0** (EngineX OS): all models. A second helper program for PRIME 4 G2 and SYSTEM ONE, an upright manager for SYSTEM ONE, and a status-bar line that shortens a long name before the time.
+- **1.0.0** (AEON): SC LIVE 4.
 
 ## Requirements
-- All 16 EngineX OS models, including 32-bit armhf and 64-bit arm64 decks.
+- Any of the 16 EngineX OS models.
 - Engine 5.4.0 with EngineX OS. The Control Center tile needs EngineX OS 5.4.0.5 r2 or later; on older versions, open the manager from the status bar.
 
 ## Install
@@ -16,8 +20,8 @@ Write down who is playing and for how long. Version 1.1.0 keeps the author's loo
 ## Use
 Open the manager from the **Open Decks** tile in Control Center, or tap the clock or the indicator next to it.
 
-- **Lineup** (right): type a name and press **Add**. Change set lengths with − and +, move DJs with the arrows, hold **Del** to remove one. Hold a name to make that DJ the current one.
-- **Current set** (left): **Start**, **Pause**, **Next DJ**, −1 / +1 / +5 minutes, and **Reset** (hold).
+- **Lineup** (right; below on SYSTEM ONE): type a name and press **Add**. Change set lengths with − and +, move DJs with the arrows, hold **Del** to remove one. Hold a name to make that DJ the current one.
+- **Current set** (left; on top on SYSTEM ONE): **Start**, **Pause**, **Next DJ**, −1 / +1 / +5 minutes, and **Reset** (hold).
 - **Warnings**: green, then amber at the time set in **Warn at** (5 minutes by default), red in the last minute, and blinking red once the set runs over. **Screen flash** turns the glow at the screen edges on or off; **Test** previews it.
 - **Clear** (hold) empties the lineup.
 
@@ -34,15 +38,10 @@ Disable or uninstall it under **Mods**, then restart Engine. The lineup file sta
 ## How it works
 - `ControlCenterBlend.qml` creates `Store.qml` (lineup, timer, saving) once, in Engine's Overlay layer. Engine rebuilds the status bar whenever the view changes, so nothing that has to last may be created there.
 - `TimeIndicator.qml` and `Tile.qml` look the store up. `Panel.qml` is the manager and `Border.qml` the glow.
-- `helper/` is a small Go program that stores the lineup. It listens on `127.0.0.1:17872` only.
+- `src/helper/` is a small Go program that stores the lineup. It listens on `127.0.0.1:17872` only.
 
 ## Build and test
-```sh
-./build.sh                                             # needs Go; writes dist/open-decks-<version>.tar.gz
-QT_ENV=<file that sets up Qt 6> ./test/run-e2e.sh      # needs busybox, setarch, Qt 6 with QtTest
-node test/validate-hub.cjs <EngineX-OS checkout> dist/open-decks-<version>.tar.gz
-```
-`test/loader_test.go.txt` runs the package through EngineX's own Mod loader: copy it to `pkg/mods/zz_od_test.go` in an EngineX-OS checkout and run `OPEN_DECKS_PKG=<package> go test -run TestOpenDecksPackage ./pkg/mods/`. `test/sandbox/` drives the Mod with touch events inside the real Engine software.
+`./build.sh` compiles the two helper programs (needs Go). In the EngineX OS repository, `python3 tools/mods/build_official_mods.py --only open-decks` builds the whole package and its entry in the Mod list, and `tools/shadow-twin/check_open_decks.py` uses the Mod with touches inside the real Engine software, on each of the screen layouts.
 
 ## Licence
 MIT for this Mod's own code. See `NOTICE` for the parts that come from Engine OS and Go. Unofficial, not made or endorsed by inMusic, Denon DJ or Engine DJ.

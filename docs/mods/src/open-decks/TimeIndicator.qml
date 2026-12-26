@@ -115,13 +115,16 @@ Row {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
                 readonly property real room: root.room - odLight.width - odRow.spacing
-                visible: odText.visible || odTime.visible
+                // Decided here and not by the texts' own `visible`, which is false for as long as this row is not shown.
+                readonly property bool showTime: root.store !== null && root.store.active && odTime.implicitWidth <= room
+                readonly property real textRoom: room - (showTime ? odTime.implicitWidth + spacing : 0)
+                readonly property bool showText: odText.text !== "" && textRoom >= Math.min(odText.implicitWidth, 56)
+                visible: showText || showTime
                 Text {
                     id: odText
                     objectName: "OpenDecks_Text"
-                    readonly property real room: parent.room - (odTime.visible ? odTime.width + parent.spacing : 0)
-                    width: Math.min(implicitWidth, Math.max(0, room))
-                    visible: room >= Math.min(implicitWidth, 56)
+                    width: Math.min(implicitWidth, Math.max(0, parent.textRoom))
+                    visible: parent.showText
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     color: odTime.color
@@ -131,7 +134,7 @@ Row {
                 Text {
                     id: odTime
                     objectName: "OpenDecks_Time"
-                    visible: root.store !== null && root.store.active && implicitWidth <= parent.room
+                    visible: parent.showTime
                     textFormat: Text.PlainText
                     color: root.store && root.store.level === "over" ? "#ef4444" : Style.font02Color
                     font: Style.fontH4
