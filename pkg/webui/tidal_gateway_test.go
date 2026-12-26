@@ -7,7 +7,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1209,6 +1211,91 @@ func TestWheelCoverOfAPNG_584(t *testing.T) {
 	g.artCache["https://nas.example/second"] = testPNG
 	if g.stageAlbumArt(ctx, 3, providers.Track{CoverURL: "https://nas.example/second"}) {
 		t.Fatal("a cancelled request staged a cover")
+	}
+}
+
+// #584, second reader: several covers at once are decoded one after the other, and one that cannot be used is decoded once.
+func TestWheelCoversAreDecodedInTurnAndOnce_584(t *testing.T) {
+	oldDir, oldRoot, oldCPU := rbxAnalysisDir, shadowDataRoot, coverCPU
+	rbxAnalysisDir, shadowDataRoot = t.TempDir(), t.TempDir()
+	defer func() { rbxAnalysisDir, shadowDataRoot, coverCPU = oldDir, oldRoot, oldCPU }()
+	db := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(db, "stm.db"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var now, most, all atomic.Int32
+	coverCPU = func(f func()) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		all.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		f()
+	}
+	g := newTidalGateway(New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil))
+	const songs = 6
+	var good []byte
+	for i := range songs {
+		var b bytes.Buffer
+		if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 300+i, 300))); err != nil {
+			t.Fatal(err)
+		}
+		good = b.Bytes()
+		g.artCache[fmt.Sprintf("https://nas.example/%d", i)] = good
+	}
+	var wg sync.WaitGroup
+	var staged atomic.Int32
+	for i := range songs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if g.stageAlbumArt(context.Background(), int64(i+1), providers.Track{CoverURL: fmt.Sprintf("https://nas.example/%d", i)}) {
+				staged.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if staged.Load() != songs || all.Load() != songs || most.Load() != 1 {
+		t.Fatalf("%d of %d staged, %d decoded, %d at once", staged.Load(), songs, all.Load(), most.Load())
+	}
+
+	// One that waits for its turn goes when its time is over, and that says nothing about the picture.
+	other := append(bytes.Clone(good[:len(good)/2]), make([]byte, 64)...) // its header is whole, the picture is not
+	g.artCache["https://nas.example/broken"] = other
+	broken := providers.Track{CoverURL: "https://nas.example/broken"}
+	coverDecodes <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if g.stageAlbumArt(ctx, 50, broken) || all.Load() != songs {
+		t.Fatalf("staged, or decoded out of turn (%d)", all.Load())
+	}
+	coverDecodes.release()
+	for range 5 {
+		if g.stageAlbumArt(context.Background(), 50, broken) {
+			t.Fatal("a broken picture was staged")
+		}
+	}
+	if n := all.Load() - songs; n != 1 {
+		t.Fatalf("the broken picture was decoded %d times", n)
+	}
+}
+
+// Only NetEase's own picture hosts are asked in its way.
+func TestWheelCoverURLIsOnlyChangedForNetEase_584(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://p1.music.126.net/x==/1.jpg?param=500y500":                    "https://p1.music.126.net/x==/1.jpg?imageView&thumbnail=500y500&type=jpg",
+		"https://p4.music.126.net/x==/1.jpg":                                  "https://p4.music.126.net/x==/1.jpg",
+		"https://nas.example/cover?param=500y500":                             "https://nas.example/cover?param=500y500",
+		"https://music.126.net.example/1.jpg?param=500y500":                   "https://music.126.net.example/1.jpg?param=500y500",
+		"https://nas.example/?u=https://p1.music.126.net/1.jpg?param=500y500": "https://nas.example/?u=https://p1.music.126.net/1.jpg?param=500y500",
+	} {
+		if got := wheelCoverURL(address); got != want {
+			t.Errorf("%s: %s", address, got)
+		}
 	}
 }
 

@@ -283,6 +283,17 @@ int main(void) {
     run_cover(NULL);
     begun = sc_save_now() - begun;
     assert(begun >= SC_TEMPO_LIMIT_NS && begun < SC_TEMPO_LIMIT_NS + 100000000u);
+    // Three wait already, tempo jobs and cover jobs together: the next cover goes on at once, and a tempo that comes later still sees it.
+    sc_save_end(&tt_tempos, hung, lost);
+    assert(sc_save_begin(&tt_tempos, &lost) == hung);
+    tt_saves.waiting = SC_SAVE_WAITING;
+    uint64_t fourth, came = sc_save_now();
+    const int its = sc_cover_begin(&tt_saves, &tt_tempos, &fourth);
+    came = sc_save_now() - came;
+    assert(came < SC_TEMPO_LIMIT_NS / 2 && tt_saves.waiting == SC_SAVE_WAITING);
+    assert(its >= 0 && tt_saves.began[its] == fourth && sc_save_busy(&tt_saves));
+    sc_save_end(&tt_saves, its, fourth);
+    tt_saves.waiting = 0;
     sc_save_end(&tt_tempos, hung, lost);
     // An Engine whose cover job is not the one we know: only the save is waited for, as before.
     stock_tables();

@@ -96,11 +96,13 @@ static int sc_tempo_begin(struct sc_saves *saves, struct sc_saves *tempos, uint6
     }
 }
 
-// The cover job's turn: noted at once, then a tempo that is being written may end.
+// The cover job's turn: noted at once, then a tempo that is being written may end. Counted with the tempo jobs that wait.
 static int sc_cover_begin(struct sc_saves *saves, struct sc_saves *tempos, uint64_t *mine) {
     const int place = sc_save_begin(saves, mine);
-    for (const uint64_t from = sc_save_now(); sc_save_busy(tempos) && sc_save_now() - from < SC_TEMPO_LIMIT_NS;)
-        nanosleep(&(struct timespec){0, SC_SAVE_PAUSE_NS}, NULL);
+    if (__atomic_fetch_add(&saves->waiting, 1, __ATOMIC_ACQ_REL) < SC_SAVE_WAITING)
+        for (const uint64_t from = sc_save_now(); sc_save_busy(tempos) && sc_save_now() - from < SC_TEMPO_LIMIT_NS;)
+            nanosleep(&(struct timespec){0, SC_SAVE_PAUSE_NS}, NULL);
+    __atomic_fetch_sub(&saves->waiting, 1, __ATOMIC_ACQ_REL);
     return place;
 }
 
