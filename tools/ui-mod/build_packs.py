@@ -2006,7 +2006,7 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
-				anew: true, placeAt: 0, unplacedAt: 0, placeless: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
+				anew: true, placeAt: 0, soundsAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
 		}
@@ -2115,13 +2115,20 @@ SERVICES_MAIN = """
 	// A deck that waits for its record goes by the record's place, and that is no news for the service: then the page asks for all of it, four times a second,
 	// and often in the last second, or while nobody knows yet where its record is. left: ms until the next of them starts; -1: none waits.
 	property real scDvsAskedAt: 0
+	property real scDvsSentAt: 0 // when the question that is on its way was sent
 	function scDvsWaitLeft() {
 		let left = -1
-		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && st.unplacedAt) return 0; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
+		for (let d = 1; d <= 4; d++) { const st = scDvsAt[d]; if (st && (st.unplacedAt || st.asks)) return 0; if (st && st.engaged && st.wait && (left < 0 || st.wait - st.recMs < left)) left = Math.max(0, st.wait - st.recMs) }
 		return left
 	}
 	function scDvsPollStatus(left) {
-		if (scDvsReq || typeof XMLHttpRequest !== "function") return
+		if (typeof XMLHttpRequest !== "function") return
+		// Nobody answers, although no question is held for longer than two seconds: that is a service that is gone (scDvsLostAt). It is asked anew.
+		if (scDvsReq && Date.now() - scDvsSentAt > 5000) { const x = scDvsReq; scDvsReq = null; scDvsLast = ""; if (!root.scDvsLostAt) root.scDvsLostAt = Date.now(); x.abort() }
+		// The service holds a question that has the last answer in it for up to two seconds, and the place of the needle is no news for it. A deck that needs the place
+		// takes such a question back and asks for everything: a song that was loaded while the record ran stood silent for as long as the old question was held.
+		if (scDvsReq && left >= 0 && scDvsLast !== "") { const x = scDvsReq; scDvsReq = null; scDvsLast = ""; scDvsAskedAt = 0; x.abort() }
+		if (scDvsReq) return
 		if (left >= 0) {
 			if (Date.now() - scDvsAskedAt < (left > 1000 ? 250 : 40)) return
 			scDvsLast = ""
@@ -2130,7 +2137,7 @@ SERVICES_MAIN = """
 		const x = new XMLHttpRequest()
 		scDvsReq = x
 		x.onreadystatechange = function() {
-			if (x.readyState !== XMLHttpRequest.DONE) return
+			if (x.readyState !== XMLHttpRequest.DONE || root.scDvsReq !== x) return // or it was taken back
 			root.scDvsReq = null
 			root.scDvsLast = x.status === 200 ? String(x.getResponseHeader("X-DVS-Last") || "") : ""
 			const text = x.responseText // a copy each time it is read
@@ -2152,6 +2159,7 @@ SERVICES_MAIN = """
 			}
 		}
 		x.open("GET", root.scDvsStatusUrl + (root.scDvsLast ? "?last=" + root.scDvsLast : ""), true)
+		scDvsSentAt = Date.now()
 		x.send()
 	}
 	// The record holds the deck (jog touch held, ticks from the timecode) only while its timecode is heard. A DVS
@@ -2294,8 +2302,12 @@ SERVICES_MAIN = """
 	// moment of the first beat may be lost then. One reading alone is no knowledge: when a needle comes down its old place can be read once more. Two that belong
 	// together are, or a needle drop that the decoder is sure of.
 	readonly property int scDvsPlaceMs: 3000
+	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and its place was read well
+	// after the needle came down (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
+	function scDvsPlaced(st, ds) { return !!ds.rests || st.placeAt >= st.soundsAt && (!st.hadPlace || st.placeAt - st.soundsAt > 300) }
 	function scDvsPlaceless(st, ds, now, posMs, plays, fresh) {
 		if (st.placeless || st.wait || plays || !(posMs < 1000) || Math.abs(posMs - st.leftAt) < 20 || ds.locked && fresh) return false
+		if (!fresh && scDvsPlaced(st, ds)) return false
 		if (!ds.locked) st.placeOf = null
 		else if (!st.placeOf) {
 			st.placeOf = ds
@@ -2312,7 +2324,8 @@ SERVICES_MAIN = """
 	}
 	// DVS is off for this deck, or its service is gone: when it comes back its record is the first one of an evening, and it may be another one.
 	function scDvsForget(st) {
-		st.wait = st.unplacedAt = 0
+		st.wait = st.unplacedAt = st.placeAt = st.soundsAt = 0
+		st.asks = false
 		st.leftAt = NaN
 		st.placeless = false
 		st.placeOf = st.recOf = null
@@ -2335,17 +2348,24 @@ SERVICES_MAIN = """
 			scDvsOffFor(d)
 			return
 		}
-		const st = scDvsDeckProps(d)
+		const st = scDvsDeckProps(d), ds = scDvsSnap[d]
+		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
+		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
+		if (gone) scDvsForget(st)
+		// The record goes on while there is no song on the deck, and so does what is known of it: the next song starts at once.
+		if (!heard) st.soundsAt = 0
+		else if (!st.soundsAt) {
+			st.soundsAt = now
+			st.hadPlace = st.recMs >= 0
+		}
+		if (ds && ds.active && (heard || st.engaged)) scDvsRecordIs(st, ds, now)
+		st.asks = heard && ds.leadMs > 0 && !scDvsPlaced(st, ds) && now - st.soundsAt < root.scDvsPlaceMs // the service does not count it as news
 		if (!st.loaded || !st.loaded.state || !st.mv) {
 			scDvsReleaseDeck(d)
 			st.unplacedAt = 0
 			st.leftAt = NaN
 			return
 		}
-		const ds = scDvsSnap[d]
-		// A service that is gone for longer than it takes to start again: its last word is no record that turns, and the platter is the DJ's again.
-		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
-		if (gone) scDvsForget(st)
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) {
 			st.placeOf = null
@@ -2360,7 +2380,6 @@ SERVICES_MAIN = """
 		const srVal = st.sr ? st.sr.value : 0
 		const posMs = (srVal > 0 && st.pos) ? (st.pos.unnormalized / srVal * 1000) : -1
 		const held = st.engaged
-		scDvsRecordIs(st, ds, now)
 		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
 		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
 		if (!st.engaged && srVal > 0 && lead > 0) {
@@ -2508,9 +2527,9 @@ SERVICES_MAIN = """
 		interval: 16; repeat: true
 		running: root.scDvsAnyActive
 		onTriggered: {
-			root.scDvsPollStatus(root.scDvsWaitLeft())
 			const now = Date.now()
 			for (let d = 1; d <= 4; d++) { root.scDvsDriveDeck(d, now); root.scDvsShowSpeed(d) }
+			root.scDvsPollStatus(root.scDvsWaitLeft()) // after the decks: what one of them needs to know now is asked for now
 		}
 	}
 	// #55: retain the saved preference, but fail closed until a bounded native

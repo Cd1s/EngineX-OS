@@ -25,6 +25,10 @@
  * then. Every moment in a groove says how fast it is. A tone that is even for a while is the record again, whatever it does. Nothing for a whole
  * second: the needle was lifted.
  *
+ * A record that a hand holds and a needle in the air sound the same: like nothing. How the tone went tells them apart. Under a hand, or when the motor is off, it
+ * gets slower first and quieter for that; a needle that is lifted from a turning record takes it away in full flight. So where the tone had lost its speed by the time it
+ * faded, the record rests with the needle still in its groove: whoever wants to know where it is when it starts again knows it already.
+ *
  * The capture tap pushes one value per captured sample into a queue and Engine's scratch code takes one per sample it
  * renders. A deck that comes back to its record a moment after the record started plays what it missed five times as fast:
  * the platter stands where the record stands again. Audio-thread safe: no allocation, lock, wait, I/O or libc call.
@@ -66,12 +70,15 @@
 #define DVS_MOTION_MORE 0.75f        /* it was never faster in the middle of it than this much more, as a mean */
 #define DVS_MOTION_PAY 0.5f          /* what is made up for, as a part of the speed: in a spin nobody hears it */
 #define DVS_MOTION_PAID 0.1f         /* turns a sample: slower than this the rest is left alone */
+#define DVS_MOTION_RESTS 0.25f       /* slower than this when it faded, */
+#define DVS_MOTION_BRAKES 0.7f       /* or than this part of its speed a moment ago: it was stopped. The fastest hand leaves 0.6 of it, a needle that is lifted 0.83 and more */
+#define DVS_MOTION_FADES 0.0625f     /* a quarter as loud as just now */
 #define DVS_DEGREES_PER_SECOND 200.0f /* 33 1/3 rpm */
 
 struct dvs_motion_coef {
     unsigned rate, box;
     int carrier;
-    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out;
+    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out, rests, usual;
     unsigned blind, slows, evens, hop, look;
 };
 
@@ -94,6 +101,9 @@ struct dvs_motion {
     unsigned parts, good;            /* and one bit for each of the last looks: was it a record's, and as fast as at the look before? */
     float runs, ran, climbs;         /* out of hearing: as fast as this the deck goes on, so far it went, and how fast it rose before */
     unsigned even;                   /* samples in a row that sounded like a record */
+    int sure, rests;                 /* since it was last silent it did so for a while; and when it was silent last, it had been stopped with the needle in its groove */
+    int fades, stops;                /* it is fading; and it had lost its speed when that began */
+    float usual, went_by;            /* its power and its speed lately; that one goes on where a needle hops */
     /* Is this a turning record, at any speed, or something else with a level? A record turns one way for a while; music
      * goes to and fro, and a mono signal only jumps by half a turn. */
     float bit, net, all;             /* movement in 32 samples; in 256, with its sign and without */
@@ -131,6 +141,8 @@ static inline void dvs_motion_coef_set(struct dvs_motion_coef *k, unsigned rate,
     k->catches = DVS_MOTION_CATCH * (float)hz * dt * dt;
     k->creep = DVS_MOTION_CREEP * (float)hz * dt;
     k->turned = DVS_MOTION_TURNED * (float)hz * dt;
+    k->rests = DVS_MOTION_RESTS * (float)hz * dt;
+    k->usual = (float)k->look * dt / DVS_MOTION_SLOWS;
     k->evens = rate / 1000u * DVS_MOTION_EVEN_MS;
     k->hop = rate / 1000u * DVS_MOTION_HOP_MS;
     k->out = 1.0f - dt / DVS_MOTION_OUT;
@@ -151,10 +163,17 @@ static inline void dvs_motion_stand(struct dvs_motion *m) {
     for (unsigned i = 0u; i < DVS_MOTION_BOX; i++) *(volatile float *)&m->box[i] = 0.0f; /* volatile: never a memset call */
     m->sum = m->fresh = m->speed = m->lag = m->rough = m->held = m->slow = m->owed = m->part = m->last = m->older = 0.0f;
     m->at = m->blind = m->after = m->even = m->good = m->parts = 0u;
-    m->moving = 0;
+    m->moving = m->sure = m->fades = 0;
+    m->usual = m->went_by = 0.0f;
     m->bit = m->net = m->all = 0.0f;
     m->ticks = 0u;
     m->run = 0;
+}
+
+/* Another input is another record: how the last one fell silent says nothing about it. */
+static inline void dvs_motion_other(struct dvs_motion *m) {
+    m->sure = m->rests = m->fades = m->stops = 0;
+    m->usual = m->went_by = 0.0f;
 }
 
 static inline void dvs_motion_judge(struct dvs_motion *m, float d) {
@@ -173,6 +192,12 @@ static inline void dvs_motion_judge(struct dvs_motion *m, float d) {
     m->net = m->all = 0.0f;
     if (m->run > 65536) m->run = 65536;
     if (m->run >= 1024) __atomic_store_n(&m->turned, m->turned + 1u, __ATOMIC_RELAXED);
+}
+
+/* Has it lost its speed? */
+static inline int dvs_motion_stops(const struct dvs_motion_coef *k, const struct dvs_motion *m) {
+    const float held = m->held < 0.0f ? -m->held : m->held;
+    return held < k->rests || held < DVS_MOTION_BRAKES * m->went_by;
 }
 
 static inline int dvs_motion_spins(const struct dvs_motion_coef *k, float v) {
@@ -197,6 +222,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
     }
     const int heard = m->power > still, fast = m->held > DVS_MOTION_FAST ? 1 : m->held < -DVS_MOTION_FAST ? -1 : 0;
     if (!heard && !m->blind && !fast) {
+        if (m->sure) m->rests = m->fades ? m->stops : dvs_motion_stops(k, m); /* a click or a thump says nothing about it */
         dvs_motion_stand(m);
         return 0.0f;
     }
@@ -238,6 +264,14 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
             m->climbs = (m->held - m->slow) * k->slow;
             if (even) m->held = m->older; /* what has followed the needle for a moment is wrong already */
         }
+        if (!m->fades && m->power < DVS_MOTION_FADES * m->usual) {
+            m->fades = 1;
+            m->stops = dvs_motion_stops(k, m);
+        } else if (m->power > 4.0f * DVS_MOTION_FADES * m->usual) {
+            m->fades = 0;
+        }
+        m->usual += k->usual * (m->power - m->usual);
+        if (!m->fades) m->went_by += k->usual * ((m->held < 0.0f ? -m->held : m->held) - m->went_by);
         m->older = m->last;
         m->last = now;
         m->good = m->good << 1 | (unsigned)(leap <= k->leap && m->power > 2.0f * still && m->rough < 0.8f * DVS_MOTION_ROUGH);
@@ -247,6 +281,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         m->climbs = (m->held - m->slow) * k->slow;
     }
     m->even = steps || !(m->power > 2.0f * still) || m->rough > 0.8f * DVS_MOTION_ROUGH ? 0u : m->even + (m->even < 65536u);
+    if (m->even >= k->evens) m->sure = 1;
     if (lost || m->blind) {
         const int edge = m->held > DVS_MOTION_EDGE || m->held < -DVS_MOTION_EDGE, way = m->held < 0.0f ? -1 : 1;
         if (++m->blind == 1u) {
@@ -282,6 +317,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
             return now;
         }
         m->left += (uint32_t)edge;
+        m->rests = !edge;            /* a hand caught it while the needle hopped */
         dvs_motion_stand(m);
         return 0.0f;
     }

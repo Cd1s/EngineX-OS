@@ -203,6 +203,12 @@ static void worker_turn(int32_t carrier) {
     fake_ms += 6u;
 }
 
+static void stopped_by_a_hand(unsigned pair) {
+    for (int i = 0; i < 200; i++) { capture_block(pair, 1000.0, 1.0, 1); worker_turn(1000); }
+    for (int i = 1; i <= 12; i++) { capture_block(pair, 1000.0, 1.0 - i / 13.0, 1); worker_turn(1000); }
+    for (int i = 0; i < 60; i++) { capture_block(pair, 1000.0, 0.0, 1); worker_turn(1000); }
+}
+
 static void test_deck_finds_its_record(const char *dir) {
     bind_jc11(dir, 0);
     memset(&inputs, 0, sizeof inputs);
@@ -221,10 +227,46 @@ static void test_deck_finds_its_record(const char *dir) {
     for (int i = 0; i < 690; i++) { capture_block(2, 1000.0, i / 100 % 2 ? -0.04 : 0.04, 1); worker_turn(1000); assert(i < 20 || dvs_ring.carrier[0] == 1000); }
     for (int i = 0; i < 860; i++) { capture_block(1, 1000.0, 1.0, 1); worker_turn(1000); assert(dvs_rt_deck_pair(&dvs_ring, 0) == 2u); }
     assert(dvs_ring.carrier[0] == 0); /* nothing heard for 2 s: the jog has the deck again */
-    /* Deck 4 comes on: CH4 is its input, Deck 1 lets go. */
+    /* It had been dragged slower and slower, so the needle is still in its groove; then it is lifted from the turning record. Whoever loads a song meanwhile goes by that. */
+    static const uint8_t want[4] = {2, 0, 0, 0};
+    const uint16_t peaks[DVS_RT_MAX_CHANNELS] = {0};
+    struct dvs_ipc_hdr h;
+    dvs_fill_ipc_hdr(&h, 44100u, 1, want, peaks, peaks, &inputs, fake_ms);
+    assert(h.rests == 1u && !h.heard);
+    for (int i = 0; i < 200; i++) { capture_block(2, 1000.0, 1.0, 1); worker_turn(1000); }
+    dvs_fill_ipc_hdr(&h, 44100u, 1, want, peaks, peaks, &inputs, fake_ms);
+    assert(h.heard == 1u && h.rests == 1u);  /* it came from its rest, and it is known where it is */
+    for (int i = 0; i < 60; i++) { capture_block(2, 1000.0, 0.0, 1); worker_turn(1000); }
+    dvs_fill_ipc_hdr(&h, 44100u, 1, want, peaks, peaks, &inputs, fake_ms);
+    assert(!h.heard && !h.rests);
+    /* Deck 4 comes on: CH4 is its input, Deck 1 lets go. The record there rests, and that was said of it, not of what Deck 1 hears now. */
+    stopped_by_a_hand(2);
+    dvs_fill_ipc_hdr(&h, 44100u, 1, want, peaks, peaks, &inputs, fake_ms);
+    assert(h.rests == 1u);
     dvs_requested_modes[3] = 2;
     dvs_refresh_deck_bindings("JC11", 4u);
     assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && dvs_rt_deck_pair(&dvs_ring, 0) != 2u);
+    static const uint8_t both[4] = {2, 0, 0, 2}, one[4] = {0, 0, 0, 2};
+    capture_block(2, 1000.0, 0.0, 1); worker_turn(1000);
+    dvs_fill_ipc_hdr(&h, 44100u, 1, both, peaks, peaks, &inputs, fake_ms);
+    assert(!h.rests);
+    /* DVS off and on again on the same input: another needle, another record, nobody knows. Off alone, and with another deck that goes on. */
+    for (int alone = 0; alone < 2; alone++) {
+        dvs_requested_modes[0] = alone ? 0 : 2; dvs_requested_modes[3] = 2;
+        dvs_refresh_deck_bindings("JC11", 4u);
+        stopped_by_a_hand(2);
+        dvs_fill_ipc_hdr(&h, 44100u, 1, alone ? one : both, peaks, peaks, &inputs, fake_ms);
+        assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && h.rests == 8u);
+        dvs_requested_modes[3] = 0;
+        dvs_refresh_deck_bindings("JC11", 4u);
+        assert(dvs_ring.active_mask == (alone ? 0u : 1u));
+        capture_block(3, 1000.0, 0.0, 1); worker_turn(0);
+        dvs_requested_modes[3] = 2;
+        dvs_refresh_deck_bindings("JC11", 4u);
+        capture_block(2, 1000.0, 0.0, 1); worker_turn(1000);
+        dvs_fill_ipc_hdr(&h, 44100u, 1, alone ? one : both, peaks, peaks, &inputs, fake_ms);
+        assert(dvs_rt_deck_pair(&dvs_ring, 3) == 2u && !h.rests);
+    }
 }
 
 /* JogWheelScratchControl as hook_scratch_fill sees it. */
