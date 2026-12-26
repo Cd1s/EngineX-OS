@@ -249,6 +249,8 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | SYSTEM ONE: all buttons, lights and platters stop now and then, the screen goes on | reported 2026; it may be the hardware | #336 (S21) |
 | Drives in the Mac format (HFS+): no preview, and changes made on the unit do not last | reported 2021. EngineX has its own way for such drives (row 430) | #336 (S14) |
 | A linked unit's drive is missing in the sources when both units were switched on at the same moment | seen once on two SC5000, 5.3.0; not tried with the official software alone. Restart the unit that misses it | - |
+| Covers can disappear after songs were removed from a drive: the software deletes the picture files that one of the drive's databases no longer needs, though the library, the history and two more share the folder | read 5.3.0, the same statement is in 5.4.0; never seen happening | #584 |
+| A LOAD that is pressed in the very moment in which the song before it is put on the deck is ignored; press it again | seen 5.4.0 on a test bench, SC6000 | - |
 
 ## Repairs without a check of the official software
 
