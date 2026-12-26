@@ -231,9 +231,9 @@ window.ENGINEX_INTRO = {
       },
       "points": [
         {
-          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER，并看到对方的波形。",
-          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟、交接 MASTER，並看到對方的波形。",
-          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms."
+          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘，并看到对方的波形。",
+          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟，並看到對方的波形。",
+          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives and see the other side's waveforms."
         },
         {
           "s": "Pro DJ Link 默认关闭，在 `设置 → 服务 → Pro DJ Link` 开启。",
@@ -560,12 +560,12 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r8 与 r9 的新内容", "t": "{v} r8 與 r9 的新內容", "e": "New in {v} r8 and r9" },
+    "title": { "s": "{v} r8 至 r10 的新内容", "t": "{v} r8 至 r10 的新內容", "e": "New in {v} r8 to r10" },
     "items": [
       {
-        "s": "**CDJ-3000 与碟机联机**：CDJ 能打开碟机里的磁盘，看到碟机的碟轨和拍子；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
-        "t": "**CDJ-3000 與播放機連線**：CDJ 能開啟播放機裡的磁碟，看到播放機的碟軌和拍子；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
-        "e": "**A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card."
+        "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
+        "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
+        "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
       },
       {
         "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
@@ -573,9 +573,9 @@ window.ENGINEX_INTRO = {
         "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
       },
       {
-        "s": "**Mod 升级后照常可用**：更换界面的 Mod 不用再等作者为每个新版本重做。",
-        "t": "**Mod 升級後照常可用**：更換介面的 Mod 不用再等作者為每個新版本重做。",
-        "e": "**Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author."
+        "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
+        "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
+        "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
       },
       {
         "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
