@@ -2961,6 +2961,34 @@ SERVICES_MAIN = """
 	}
 	property int scShadowActiveDeck: 0 // this unit's deck on its active layer, as last posted
 	function scLayerPath(role) { return role === "24" || role === "2" || role === "4" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
+	// #583: Engine plays a preview on its first free deck, counted from deck 1: on Layer A also when the list belongs to Layer B, and in the 4-deck
+	// layout on the silent copy of a deck the other player has. Where it goes stands in a property, and what is written there right before the start
+	// is kept: the deck of the layer in use, else this player's other one (in the stock layout that is Engine's own choice, Layer B may be off).
+	// Engine itself refuses that deck when it plays or is open on the mixer, and ends the preview when it becomes so.
+	function scStartPreview(controller) {
+		const four = scFourDeckRole !== "", where = scTr("/Client/Librarian/Preview/Safety/Deck")
+		const layer = scTr(four ? scLayerPath(scFourDeckRole) : "/GUI/Decks/Deck/Layer")
+		if (!scIsPlayerBoard || controller.isPlaying || !where || !layer) return controller.togglePreview()
+		const own = (scFourDeckRole || "12").split("").map(Number), first = own.length > 1 && layer.index === 1 ? 1 : 0, mixer = scTr("/Client/EngineConnect/MixerUuid")
+		const free = n => !scTr("/Engine/Deck" + own[n] + "/PlayState").state && !(mixer && mixer.string !== "" && scFaders[n] >= 0.1) // Engine's own limit
+		if (four || free(first)) where.unnormalized = own[own.length > 1 && !free(first) && free(1 - first) ? 1 - first : first]
+		controller.togglePreview()
+	}
+	// A mixer names our outputs by the layer: Deck1 and Deck2 have the faders of this player's first and second deck, whatever their numbers are.
+	// Engine looks for them at the deck itself, so each is handed on. Deck2 is both on role 24: there it gets values no mixer sends (steps of 1/127).
+	property var scFaders: [0, 0]
+	readonly property real scFaderA: scIsPlayerBoard && scTr("/Engine/Deck1/ExternalMixerVolume") ? scTr("/Engine/Deck1/ExternalMixerVolume").value : 0
+	readonly property real scFaderB: scIsPlayerBoard && scTr("/Engine/Deck2/ExternalMixerVolume") ? scTr("/Engine/Deck2/ExternalMixerVolume").value : 0
+	onScFaderAChanged: Qt.callLater(scHandFaders)
+	onScFaderBChanged: Qt.callLater(scHandFaders)
+	function scHandFaders() {
+		const own = (scFourDeckRole || "12").split("").map(Number), ours = [0.00123, 0.99877]
+		scFaders = [scFaderA, own[0] === 2 && ours.some(v => Math.abs(scFaderB - v) < 0.0001) ? scFaders[1] : scFaderB]
+		own.forEach((deck, n) => {
+			const at = deck === n + 1 ? null : scTr("/Engine/Deck" + deck + "/ExternalMixerVolume")
+			if (at) at.value = deck === 2 ? ours[scFaders[0] >= 0.1 ? 1 : 0] : scFaders[n]
+		})
+	}
 	function scSingleRoleLayer(role) { return role === "1" || role === "2" ? 0 : role === "3" || role === "4" ? 1 : -1 }
 	function scPinSingleRoleLayer() {
 		const index = scSingleRoleLayer(scFourDeckRole)
@@ -19672,23 +19700,24 @@ def edits(dev: bool):
                 "        if (p.indexOf(\"file:///\") !== 0) return p.charAt(0) === \"/\" ? p : \"\"\n"
                 "        try { return decodeURIComponent(p.slice(7)) } catch (e) { return p.slice(7) }\n"
                 "    }\n"
+                "    function scStart() { root.scStartPreview ? root.scStartPreview(previewController) : previewController.togglePreview() }\n"
                 "    function scToggle() {\n"
                 "        if (scRead) { // on its way: a second tap is an impatient one, not a stop\n"
                 "            if (Date.now() - scAsked < 15000) return\n"
                 "            scForget() // no answer: Engine reads the track itself, as in stock\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        const file = scFile(), now = Date.now()\n"
                 "        if (now < scDeafUntil) return // so is one that lands just as a long awaited sound begins\n"
                 "        if (previewController.currentPath) {\n"
                 "            // a track of a streaming service or another player: Engine names it at once and fetches it\n"
-                "            if (previewController.isPlaying || now - scAsked > 15000) previewController.togglePreview()\n"
+                "            if (previewController.isPlaying || now - scAsked > 15000) scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        scAsked = now\n"
                 "        if (!file) {\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "            return\n"
                 "        }\n"
                 "        const x = new XMLHttpRequest()\n"
@@ -19698,7 +19727,7 @@ def edits(dev: bool):
                 "            scRead = null\n"
                 "            if (!scWanted || scFile() !== file || previewController.currentPath) return\n"
                 "            if (String(x.responseText).indexOf('\"ejecting\":true') >= 0) return // the DJ ejects the stick: Engine must not open the file now\n"
-                "            previewController.togglePreview()\n"
+                "            scStart()\n"
                 "        }\n"
                 "        x.open(\"POST\", \"http://127.0.0.1:8080/v1/enginex/preview/read\")\n"
                 "        x.setRequestHeader(\"Content-Type\", \"application/json\")\n"
