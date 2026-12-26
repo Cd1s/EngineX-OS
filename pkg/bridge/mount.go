@@ -488,7 +488,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 					log.Printf("rb-bridge: silent ANLZ verification not started: %v", e)
 				}
 			}
-			res.Bypassed = res.Applied == 0
+			res.Bypassed = res.Applied == 0 && res.Updated == 0
 			return res, nil
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 // starsExport writes the fixture's export with these stars for its five songs, as an export of `after` from now.
@@ -85,7 +86,9 @@ func TestStarsOfAnEarlierVersion(t *testing.T) {
 
 			rate(t, mount, [5]int{3, 5, 0, 40, 0}) // two songs as the earlier version left them; of the next two the DJ took the star away and gave two
 			out := captureLog(t)
-			mountNow(t, mount, o)
+			if res := mountNow(t, mount, o); res.Bypassed || onDemand && res.Updated != 2 {
+				t.Errorf("two songs were written, and the insert says %+v", res)
+			}
 			want := []string{"60", "100", "0", "40", "0"}
 			if got := ratings(t, mount); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the first insert with this version: %v, want %v\n%s", got, want, out)
@@ -163,5 +166,53 @@ func TestStarsWaitForAnInsertWithTime(t *testing.T) {
 	}
 	if partly == 0 {
 		t.Error("no insert ended in the middle of the songs: this test tries nothing")
+	}
+}
+
+// Power that goes away at any step of it: the next insert ends with the same rows as an undisturbed one. A row without a time of an edit gets none.
+func TestStarsThroughAPowerCut(t *testing.T) {
+	defer func(n int) { applyBatch = n }(applyBatch)
+	applyBatch = 2 // three portions
+	mount := stick(t)
+	starsExport(t, mount, [5]byte{3, 5, 1, 4, 2}, 0)
+	o := MountOptions{OnDemand: true}
+	mountNow(t, mount, o)
+	rate(t, mount, [5]int{3, 5, 1, 4, 2})
+	db := openStickDB(t, mount)
+	if _, err := db.Exec(`UPDATE Track SET lastEditTime=NULL WHERE pdbImportKey=5`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	base, stageDir := filepath.Dir(mount), os.Getenv(rbstate.StageEnv)
+	var cuts []string
+	cut = func(step string) {
+		at := filepath.Join(base, fmt.Sprintf("cut-%d", len(cuts)))
+		copyTree(t, mount, filepath.Join(at, "stick"))
+		if _, err := os.Stat(stageDir); err == nil {
+			copyTree(t, stageDir, filepath.Join(at, "stage"))
+		}
+		cuts = append(cuts, step)
+	}
+	defer func() { cut = func(string) {} }()
+	mountNow(t, mount, o)
+	cut = func(string) {}
+	rows := func(mount string) [][]string {
+		return query(t, mount, `SELECT rating,IFNULL(lastEditTime,'none') FROM Track ORDER BY pdbImportKey`)
+	}
+	want := [][]string{{"60", "1700000001"}, {"100", "1700000002"}, {"20", "1700000003"}, {"80", "1700000004"}, {"40", "none"}}
+	if got := rows(mount); !reflect.DeepEqual(got, want) || len(cuts) < 9 {
+		t.Fatalf("undisturbed: %v, want %v; cut at %v", got, want, cuts)
+	}
+	for i, step := range cuts {
+		at := filepath.Join(base, fmt.Sprintf("cut-%d", i))
+		t.Setenv(rbstate.StageEnv, filepath.Join(at, "stage"))
+		again := filepath.Join(at, "stick")
+		mountNow(t, again, o)
+		if got := rows(again); !reflect.DeepEqual(got, want) {
+			t.Errorf("cut %d (%s): %v, want %v", i, step, got, want)
+		}
+		if _, err := os.Stat(filepath.Join(dbDir(again), rbstate.SnapshotName+".next")); err == nil {
+			t.Errorf("cut %d (%s): a next snapshot is left", i, step)
+		}
 	}
 }
