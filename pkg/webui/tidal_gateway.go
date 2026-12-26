@@ -2027,8 +2027,24 @@ func (g *tidalGateway) stageAlbumArtSync(ctx context.Context, id int64, t provid
 	if g.stageAlbumArt(tctx, id, t) {
 		return true
 	}
-	g.stageAlbumArtLater(id, t)
+	if ctx.Err() == nil {
+		g.stageAlbumArtLater(id, t)
+	}
 	return false
+}
+
+// stageAlbumArtAhead begins stageAlbumArtSync while the song itself is still being fetched, so that the two do not take their time one after
+// the other. The answer waits with the function it gives back.
+func (g *tidalGateway) stageAlbumArtAhead(ctx context.Context, id int64, ref trackRef) (wait func()) {
+	if !g.shouldStageAlbumArtSync(ref) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.stageAlbumArtSync(ctx, id, ref.track, stageAlbumArtBudget)
+	}()
+	return func() { <-done }
 }
 
 // httpsCover upgrades http:// cover links (NetEase serves them on both): the
@@ -3787,6 +3803,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.rbxRefreshLoad(r.Context(), id)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s scope=%s step=request api=manifest", id, ref.track.Provider, g.s.scope())
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
 	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
@@ -3805,9 +3822,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			log.Printf("stream-sync: stream-overview track=%d provider=%s step=manifest result=skip reason=no-local-file", id, ref.track.Provider)
 		}
 	}
-	if g.shouldStageAlbumArtSync(ref) {
-		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-	}
+	cover()
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
 	sum := sha256.Sum256(manifest)
 	payload := map[string]any{
@@ -3834,7 +3849,12 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	respond(w, payload)
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
+	id, ref, ok := g.playable(w, r, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
+	if g.knownCodecAt(w, r, id, ref) {
 		address, codec, _ := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
@@ -3843,9 +3863,7 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 				log.Printf("stream-sync: stream-overview track=%d provider=%s step=streamurl result=skip reason=no-local-file", id, ref.track.Provider)
 			}
 		}
-		if g.shouldStageAlbumArtSync(ref) {
-			g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-		}
+		cover()
 		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest api=streamurl codec=%s", id, ref.track.Provider, g.s.scope(), codec)
 		respond(w, map[string]any{"url": address, "codec": codec, "soundQuality": "LOSSLESS", "trackId": id})
 	}
