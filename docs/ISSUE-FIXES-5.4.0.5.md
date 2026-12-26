@@ -231,6 +231,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r9: #583, the channels of an X1800 / X1850** | `tools/ui-mod/build_packs.py` (`scAskMixer`), `pkg/webui/tracklist.go`, `pkg/stagelinq/stagelinq.go` | 1324, 1325, 1326, 1327 | `a3d3e821f`, `4ff50d0f4`, `d660ca897`, `4d348333a` | players on first, the mixer last: channels can be chosen on both |
 | **r9: #506, a needle put down near its old place** | `tools/dvs/dvs_decoder.c` | 1328 | `8776b3489` | ten needle drops two seconds beside the old place |
 | **r9: #333, quick changes of record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1329 | `649498bae` | a Traktor MK2 and a Serato record in quick turn on Deck 2 |
+| **r9: #583, the sampler on two linked players** | `tools/ui-mod/build_packs.py` (`scSamplerOutput`) | 1330 | `a96912479` | `Show Linked Player` on: a sample from each player with Layer A and with Layer B |
 
 ## 1b. Deferred to the next update
 
