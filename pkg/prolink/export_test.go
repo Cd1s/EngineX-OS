@@ -415,8 +415,8 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	tx := uint32(0)
 	query := func(kind uint16, args ...uint32) []dbMessage { t.Helper(); return dbMenu(t, c, &tx, kind, args...) }
 	items := query(0x1000, 0, 0x00ffffff)
-	if len(items) != 5 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 || items[2].args[6].n != 0x81 || items[3].args[6].n != 0x82 || items[4].args[6].n != 0x91 {
-		t.Fatal("root menu must offer playlists, tracks, artists, albums and the search")
+	if got := words(items); got != "PLAYLIST TRACK ARTIST KEY BPM SEARCH" {
+		t.Fatalf("root menu: %s", got)
 	}
 	items = query(0x1105, 0, 0, 1)
 	if len(items) != 2 || items[0].args[1].n != 10 || items[1].args[1].n != 13 {

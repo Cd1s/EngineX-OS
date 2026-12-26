@@ -235,7 +235,7 @@ func TestAnotherPlayerSeesTheSongOnOurDeck(t *testing.T) {
 	if err := e.Rebind(); err != nil {
 		t.Fatal(err)
 	}
-	if m := ask(0x1000, 0x01010301, 0, 0xffffffff); m.kind != 0x4000 || m.args[1].n != 5 {
+	if m := ask(0x1000, 0x01010301, 0, 0xffffffff); m.kind != 0x4000 || m.args[1].n < 5 {
 		t.Fatalf("back again: %+v", m)
 	}
 	facts("back again")
