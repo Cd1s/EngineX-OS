@@ -1819,7 +1819,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			}
 			st.begin(HealStepArtwork)
 			resized, reconciled := r.Artwork, r.ArtworkReconciled
-			if artErr := reconcileArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
+			if artErr := reconcileLibraryArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
 				_ = db.Close()
 				r.Healthy = false
 				attachRestoreMeta(&r)
@@ -2119,7 +2119,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		if ctx.Err() == nil {
 			st.begin(HealStepArtwork)
 			resized, reconciled := r.Artwork, r.ArtworkReconciled
-			if artErr := reconcileArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
+			if artErr := reconcileLibraryArtwork(ctx, db, mount, resizedIDs, extractEmbedded, artCache, &r); artErr != nil {
 				_ = db.Close()
 				if dataOnly && budgetExpired(ctx, artErr) {
 					st.stop(HealDeferred, stepBudgetEnded)

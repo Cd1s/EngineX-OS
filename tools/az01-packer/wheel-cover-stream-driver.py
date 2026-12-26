@@ -4,6 +4,7 @@ draws), at the first LOAD and at later ones, in the real Engine.
 
   TIDAL_COVERS=1 TIDAL_WORLD=$PWD/tools/az01-packer/wheel-cover-world.sh TIDAL_DRIVER=$PWD/tools/az01-packer/wheel-cover-stream-driver.py SBX_NO_DRAW=1 \\
       [TIDAL_REPO=<checkout>] bash tools/az01-packer/tidal-stems-sandbox.sh <work-dir> JC11
+COVER_TURNS=1 loads each song once: the first LOAD.
 """
 import os
 import sys
@@ -17,14 +18,14 @@ js("dismiss()")
 open_service("deezer")
 check(open_list("Mock Chart", SONGS[0]), "the list opens")
 got, waited = {}, {}
-for turn in (1, 2, 3):
+for turn in range(int(os.environ.get("COVER_TURNS", "3"))):
     for name in SONGS:
         js("(Planck.getProperty('/GUI/ShowBrowseView').translator.state = true, list().pCurrentIndex.translator.unnormalized = row(%s).index, 1)" % quote(name))
         time.sleep(0.4)
         js("(Planck.getProperty('/Client/Librarian/LoadToDeck1').translator.state = true, 1)")
         until(lambda: js("deck(1)"), lambda v: v["loaded"] and v["song"] == name, 30)
         start = time.time()
-        size = until(lambda: js("(prop('/Engine/Deck1/AlbumArt') || {}).size"), lambda n: n, 15)
+        size = until(lambda: js("(prop('/Engine/Deck1/AlbumArt') || {}).size"), lambda n: n, 8)
         # Which picture it is: the size of the JPEG alone tells these three apart.
         got.setdefault(name, []).append(size)
         waited.setdefault(name, []).append(round(time.time() - start, 1))
