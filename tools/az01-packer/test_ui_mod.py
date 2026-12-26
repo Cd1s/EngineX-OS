@@ -31594,6 +31594,31 @@ tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, carr
 const t = taken(7000); assert.ok(Math.abs(t - 6000) < 120, 'before the place where the track begins it waits: ' + t + ' ms');
 """)
 
+    def test_a_deck_that_the_hook_has_taken_back_is_the_pages_at_once(self):
+        """#506, discussion 565: a hand holds the record at the first beat for as long as it likes. After two seconds the deck is the DJ's; when the record starts the hook takes
+        it back in the same block and says `took`. The page comes after it, without waiting for the place of the needle, also when another song was loaded meanwhile; and it keeps
+        the last word: a needle that was put down before the place where the track begins still makes the track wait, and the deck is let go of for that."""
+        self.run_node(r"""
+const pos1 = props['/Engine/Deck1/Track/TrackPosition'], loaded1 = props['/Engine/Deck1/Track/SongLoaded'], hold1 = props['/GUI/Scripted/EngineXRecordHolds1'];
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000, needleSeq: 1, needleMs: 12000, positionMs: 12000}, s);
+const rests = {drive: true, carrierHz: 1000, leadMs: 10000, needleSeq: 1, needleMs: 12000, positionMs: -1}; // a hand is on it
+const start = s => status(1, on(Object.assign({locked: false, positionMs: -1, pitch: 0.4}, s))); // its place is not known yet
+function hold(song) {
+    status(1, on({})); run(1000); assert.equal(touch1.state, true);
+    status(1, rests); run(2500); assert.equal(touch1.state, false, 'the platter is the DJ\'s'); assert.equal(hold1.state, false);
+    if (song) { loaded1.state = false; run(300); pos1.unnormalized = 0; loaded1.state = true; run(500); }
+}
+hold(true); start({took: true}); run(16); assert.equal(touch1.state, true, 'another song: at once, its place on the record does not matter'); assert.equal(hold1.state, true, 'and the platter is told');
+hold(true); start({}); run(48); assert.equal(touch1.state, false, 'without the hook: until the place is known, as ever'); status(1, on({positionMs: 12100})); run(64); status(1, on({positionMs: 12164})); run(32); assert.equal(touch1.state, true);
+hold(false); start({took: true}); run(16); assert.equal(touch1.state, true, 'the same song');
+// Between the songs the needle was put down on the standing record, 3 s in: "Track start" is 10 s, so the track waits. Only a touch can be let go of: the hook's hand is taken off that way.
+hold(true); const from = clock; status(1, on({took: true, needleSeq: 2, needleMs: 3000, positionMs: 3050, pitch: 0.5})); run(16);
+assert.deepEqual(touch1.writes.filter(w => w[0] >= from).map(w => w[1]), [true, false], 'touched, and let go'); assert.equal(scDvsAt[1].wait > 6000, true, 'it waits');
+run(3000); assert.equal(touch1.state, false, 'and goes on waiting');
+// A twitch: the hook had the deck for a moment, the record was not heard. The DJ's platter stays the DJ's.
+hold(false); const then = clock; status(1, Object.assign({}, rests, {took: true})); run(200); assert.deepEqual(touch1.writes.filter(w => w[0] >= then), []); assert.equal(hold1.state, false);
+""")
+
     def test_the_place_of_the_needle_is_asked_for_at_once(self):
         """#506: the service holds a question back until there is news, for two seconds at the most. A deck that had to know where its record is waited for the answer to a question that
         was already on its way. Such a question is taken back; and the decks are looked at before the service is asked."""

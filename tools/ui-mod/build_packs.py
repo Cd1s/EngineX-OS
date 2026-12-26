@@ -2226,7 +2226,6 @@ SERVICES_MAIN = """
 		t.was = posMs
 		t.seen = now
 	}
-	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
 	// "Track start" (#506): the needle is in front of the place on the record where the track begins (st.wait, ms). Until the record gets there the track stands at
 	// its beginning, let go and paused, so nothing is heard; then the record has it from its very first moment. A needle that slides along the first grooves
 	// only waits longer or shorter. PLAY, or a cue that takes the track somewhere else, is the DJ who wants it now.
@@ -2350,6 +2349,9 @@ SERVICES_MAIN = """
 		scDvsReleaseDeck(d)
 		if (scDvsAt[d]) scDvsForget(scDvsAt[d])
 	}
+	// The timecode is gone, or a hand holds the record: the deck stays where the record left it, paused, and the jog, PLAY, CUE and the pads have it again. When a
+	// record that ran down to a stop starts, the hook takes the paused deck back itself, in the same moment (dvs_held_look, #506), and says so: `took`. This
+	// page comes after it, and has the last word as ever: a needle that was put down somewhere else in the meantime, or DVS that goes off.
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
 		if (!st || !st.engaged) return
@@ -2391,14 +2393,15 @@ SERVICES_MAIN = """
 		const held = st.engaged
 		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
 		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
-		if (!st.engaged && srVal > 0 && lead > 0) {
+		const took = !!ds.took && !st.engaged // it moves already: there is nothing to wait for, also not with another song
+		if (!st.engaged && srVal > 0 && lead > 0 && !took) {
 			const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
 			if (scDvsPlaceless(st, ds, now, posMs, plays, fresh)) return
 			if (plays && st.unplacedAt) st.goAt = now // pressed while the record was already heard; a deck that has been playing all along stops for the needle
 		}
 		st.unplacedAt = 0
 		st.placeOf = null
-		if (!st.engaged && !fresh) {
+		if (!st.engaged && !fresh && !took) {
 			// The record stood while the track was waiting, or another one was loaded meanwhile: it goes on waiting. And the first record of an evening, or after DVS
 			// was off or its service gone, is no needle that comes down elsewhere: a track at its beginning (or at a cue in its first second, where Engine may load it) waits for it just the same.
 			const from = st.wait || (st.anew && ds.locked ? lead : 0)
@@ -2408,7 +2411,7 @@ SERVICES_MAIN = """
 		if (!st.engaged) {
 			st.prevEnable = st.en ? !!st.en.state : false
 			if (st.en && !st.en.state) st.en.state = true
-			if (st.tc && !st.tc.state && !st.wait && !(fresh && ds.locked && ds.needleMs < lead - 50)) st.tc.state = true
+			if (st.tc && !st.tc.state && (took || !st.wait && !(fresh && ds.locked && ds.needleMs < lead - 50))) st.tc.state = true // took: only a touch can be let go of
 			st.engaged = true
 			root.scDvsTellHold(d, true)
 			st.frameAt = now
