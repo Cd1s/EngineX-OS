@@ -97,15 +97,16 @@ func TestOurListsAreThoseOfARealCDJ3000(t *testing.T) {
 	var file struct {
 		Lists, Histories []rekordbox.Playlist
 		Sticks           []struct {
-			Songs   []rekordbox.Track
-			Answers []struct {
+			Unplayed bool
+			Songs    []rekordbox.Track
+			Answers  []struct {
 				Name, Kind string
 				Args       []any
 				Rows       []row
 			}
 		}
 	}
-	if err := json.Unmarshal(raw, &file); err != nil || len(file.Sticks) != 2 {
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Sticks) != 3 {
 		t.Fatal(len(file.Sticks), err)
 	}
 	asked := 0
@@ -114,6 +115,9 @@ func TestOurListsAreThoseOfARealCDJ3000(t *testing.T) {
 			Colors: map[uint32]string{1: "Pink", 2: "Red", 3: "Orange", 4: "Yellow", 5: "Green", 6: "Aqua", 7: "Blue", 8: "Purple"},
 			// The stick's own table, everything switched on; 26, 17, 27, 9, 11 and 23 are categories that EngineX does not have.
 			Categories: []uint16{catArtist, catAlbum, catTrack, catKey, catPlaylist, catHistory, catSearch, 26, 17, 27, catGenre, catBPM, catRating, catYear, 9, catLabel, 11, catColor, catTime, catBitrate, catFileName, 23}}
+		if stick.Unplayed {
+			lib.Histories = nil
+		}
 		for _, s := range lib.Tracks {
 			if s.Key != "" {
 				lib.Keys[uint32(len(lib.Keys)+1)] = s.Key
@@ -177,12 +181,12 @@ func TestOurListsAreThoseOfARealCDJ3000(t *testing.T) {
 			}
 		}
 	}
-	if asked != 90 {
+	if asked != 107 {
 		t.Fatalf("%d questions", asked)
 	}
 }
 
-// The order and the choice of the main list: the stick's own, else ours, and nothing that is empty.
+// The order and the choice of the main list: the stick's own as it is, else ours, without what is empty.
 func TestTheMainListHasWhatThereIs(t *testing.T) {
 	const can = 0x05cfffff // what a CDJ-3000 can open
 	song := rekordbox.Track{ID: 1, Title: "One", Path: "/Contents/one.mp3"}
@@ -195,7 +199,7 @@ func TestTheMainListHasWhatThereIs(t *testing.T) {
 		"an Engine drive":     {&rekordbox.Library{Tracks: []rekordbox.Track{song, full}}, "PLAYLIST TRACK ARTIST ALBUM GENRE KEY BPM RATING SEARCH"},
 		"songs without facts": {&rekordbox.Library{Tracks: []rekordbox.Track{song}}, "PLAYLIST TRACK SEARCH"},
 		"a rekordbox stick":   {&rekordbox.Library{Tracks: []rekordbox.Track{song, full}, Histories: played, Categories: []uint16{12, 2, 26, 22, 18}}, "KEY ARTIST HISTORY SEARCH"},
-		"never played from":   {&rekordbox.Library{Tracks: []rekordbox.Track{song, full}, Categories: []uint16{12, 2, 26, 22, 18}}, "KEY ARTIST SEARCH"},
+		"never played from":   {&rekordbox.Library{Tracks: []rekordbox.Track{song, full}, Categories: []uint16{12, 2, 26, 22, 18}}, "KEY ARTIST HISTORY SEARCH"},
 	} {
 		if got := words(askLibrary(t, c.lib).list(0x1000, dbNumber(0), dbNumber(can))); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)

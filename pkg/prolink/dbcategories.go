@@ -79,18 +79,19 @@ func byLabel(items []dbItem) {
 	slices.SortStableFunc(items, func(a, b dbItem) int { return cmp.Compare(place[a.label], place[b.label]) })
 }
 
-// categories is the main list: in the order that the stick's rekordbox export gives, and only what has something in it.
+// categories is the main list. On a stick with the DJ's choice it is that choice and nothing else: a CDJ-3000 shows a heading with nothing
+// behind it too, and "EMPTY" when it is opened. Our own list, for a medium where nobody has chosen, has only what there is.
 func (m *dbMedium) categories(can uint32) []dbItem {
-	order := m.lib.Categories
+	order, empty := m.lib.Categories, map[uint16]bool{}
 	if len(order) == 0 {
 		order = ourCategories
+		var artist, album, genre, tempo, key, rating bool
+		for _, t := range m.tracks {
+			artist, album, genre = artist || t.Artist != "", album || t.Album != "", genre || t.Genre != ""
+			tempo, key, rating = tempo || t.BPM > 0, key || keyIndex(t.Key) != 0, rating || stars(t) > 0
+		}
+		empty = map[uint16]bool{catArtist: !artist, catAlbum: !album, catGenre: !genre, catBPM: !tempo, catKey: !key, catRating: !rating, catHistory: len(m.lib.Histories) == 0}
 	}
-	var artist, album, genre, tempo, key, label, rating bool
-	for _, t := range m.tracks {
-		artist, album, genre = artist || t.Artist != "", album || t.Album != "", genre || t.Genre != ""
-		tempo, key, label, rating = tempo || t.BPM > 0, key || keyIndex(t.Key) != 0, label || t.Label != "", rating || stars(t) > 0
-	}
-	empty := map[uint16]bool{catArtist: !artist, catAlbum: !album, catGenre: !genre, catBPM: !tempo, catKey: !key, catLabel: !label, catRating: !rating, catHistory: len(m.lib.Histories) == 0}
 	items := []dbItem{}
 	for _, n := range order {
 		if c, ours := dbCategories[n]; ours && can&(1<<c.bit) != 0 && !empty[n] {
@@ -242,7 +243,7 @@ func (m *dbMedium) byCategory(q dbMessage, wide bool) (items []dbItem, ok bool) 
 	case 0x1110:
 		return songs(func(t rekordbox.Track) bool { return minutes(t) == q.num(2) })
 	case 0x1011:
-		return m.numbers(0x10, false, false, bitrate), true
+		return m.numbers(0x10, false, true, bitrate), true
 	case 0x1111:
 		return songs(func(t rekordbox.Track) bool { return bitrate(t) == q.num(2) })
 	case 0x1012: // what was played, the last evening first
