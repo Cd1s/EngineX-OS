@@ -631,6 +631,16 @@ def case_why(names, ends):
     def shown():
         return js("find(o=>o.objectName==='EngineX_AutoMixWhyBanner'&&o.visible).length")
 
+    def story():
+        """What happened, one line for every change: seconds, phase, why, what is said, the decks."""
+        out, was, t0 = [], None, w.looks[0]["now"] if w.looks else 0
+        for q in w.looks:
+            k = (q["phase"], q["why"], q["said"], q["into"], tuple((d["song"][:8], d["plays"]) for d in q["decks"]))
+            if k != was:
+                out.append("%.1f %s" % ((q["now"] - t0) / 1000, [q["phase"], q["why"], q["said"][:22], q["into"], ["%s%s@%.0f" % (d["song"][3:8], "+" if d["plays"] else "", d["pos"]) for d in q["decks"]]]))
+                was = k
+        return out
+
     def play_to(name, left):
         begin(name, 1)
         time.sleep(1)
@@ -665,7 +675,8 @@ def case_why(names, ends):
         v = w.wait(lambda v: v["said"], 25)
         left = v and v["plan"] and (v["plan"]["fromMs"] / 1000 - v["decks"][0]["pos"])
         if check(v and v["said"] == words and left and left > 20, "%s: the DJ is told in time" % what, v and [v["said"], left and "%.0f s before the transition" % left, v["why"]] or sorted({(q["phase"], q["why"]) for q in w.looks})):
-            check(shown() > 0, "%s: the line stands on the screen" % what)
+            seen_now = until(shown, bool, 3, 0.2)
+            check(seen_now, "%s: the line stands on the screen" % what, js("[root.scAmWhyShown, root.scAutoMixOn, String(root.scAmWhy), root.messageBoxOpen, find(o=>o.objectName==='EngineX_AutoMixWhyBanner').length].join()"))
             js("shot('why-%s'); 1" % what)
             time.sleep(1.5)
             if what == "fader":
@@ -674,7 +685,10 @@ def case_why(names, ends):
                 tr("/Engine/Mixer/CrossfaderPosition", 0.5, "value")
             check(w.wait(lambda v: not v["said"], 2), "%s: the line goes when it is done" % what)
             v = w.wait(lambda v: v["phase"] == "mix", 45)
-            check(v and v["into"] == 2, "%s: the next song is mixed in on deck 2" % what, v and [d["song"] for d in v["decks"]] or sorted({(q["phase"], q["why"]) for q in w.looks}))
+            check(v and v["into"] == 2, "%s: the next song is mixed in on deck 2" % what, v and [d["song"] for d in v["decks"]] or "")
+            if not v:
+                for line in story():
+                    say("INFO", what, line)
         w.stop = True
         for d, k, on in sends:
             tr("/Engine/Mixer/Channel%d/Crossfader/%s" % (d, k), on)
