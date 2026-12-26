@@ -463,6 +463,16 @@ class GoEventsTest(unittest.TestCase):
                         {"Action": "fail", "Package": self.P})
         self.assertEqual(r["failed"], [["pkg/x TestA", "x_test.go:1: no\n"]])
 
+    def test_the_words_of_a_test_come_before_a_long_log(self):
+        loud = {"Package": self.P, "Test": "TestLoud"}
+        noise = [dict(loud, Action="output", Output=f"2026/12/26 19:32:37 line {i} of the program's log\n") for i in range(200)]
+        r = self.events(dict(loud, Action="run"), {"Action": "output", "Package": self.P, "Test": "TestLoud/one", "Output": "    loud_test.go:12: three are missing\n"},
+                        *noise, dict(loud, Action="fail", Elapsed=1), {"Action": "fail", "Package": self.P})
+        [[name, text]] = r["failed"]
+        self.assertTrue(text.startswith("    loud_test.go:12: three are missing\n[...]\n"), text[:200])
+        self.assertIn("line 199 of", text)
+        self.assertLessEqual(len(text), 2600)
+
     def test_a_skip_gives_its_reason(self):
         r = self.events({"Action": "output", "Package": self.P, "Test": "TestA", "Output": "    x_test.go:9: needs root\n"},
                         {"Action": "skip", "Package": self.P, "Test": "TestA", "Elapsed": 0},

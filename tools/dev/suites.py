@@ -592,7 +592,10 @@ class Runner:
             elif test and action in ("fail", "run"):   # "run" with no end: the program stopped inside this test
                 failed_pkgs.add(pkg)
                 text = "".join(output[pkg, test])
-                result["failed"].append([f"{pkg} {test}", text[-2500:]])
+                if len(text) > 2500:   # the test's own words may stand far above what the program logged after them
+                    own = "".join(o for o in output[pkg, test] if re.match(r"\s*\w+_test\.go:\d+: ", o))
+                    text = own[:1200] + "[...]\n" + text[-1300:]
+                result["failed"].append([f"{pkg} {test}", text])
         for (pkg, test), action in state.items():
             if not test and action == "fail" and pkg not in failed_pkgs:
                 result["failed"].append([f"{pkg} (package)", ("".join(output[pkg, ""]) or "\n".join(broken))[-2500:]])
