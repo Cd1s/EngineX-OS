@@ -224,6 +224,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r8: #506, #333, the DVS service keeps off the core of Engine's sound output** | `tools/dvs/dvsd.c`, `tools/dvs/dvs_cores.h`, `tools/az01-packer/build-data-bundle.py` | 1316 | `cd8b379b9`, `a4f174877` | two records for an hour, no drop-outs; the line `runs on core ...` in the log |
 | **r8: #576, #548, Stems of an iTunes `.m4a` made on a computer lie on the song** | `tools/stems/drive_stems.py` | 1317 | `3296a4784` | a song bought in iTunes: one part alone and back, no jump |
 | **r8: discussion 554, the console asked for the code after every QR code, and for ever after HTTPS** | `pkg/webui/server.go`, `pkg/webui/index.html`, `pkg/webui/console_pin.go` | 1318, 1319 | `e5ddc77ab`, `d0549b546` | an iPhone that scans the code three times; HTTPS and then the usual address |
+| **r8: #333, a dusty record and another maker's record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1320 | `90ed23bc8` | a well-used Traktor MK2 record on Deck 2, then one of another maker |
 
 ## 1b. Deferred to the next update
 
