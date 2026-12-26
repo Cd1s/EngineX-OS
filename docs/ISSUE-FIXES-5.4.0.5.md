@@ -232,6 +232,13 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r9: #506, a needle put down near its old place** | `tools/dvs/dvs_decoder.c` | 1328 | `8776b3489` | ten needle drops two seconds beside the old place |
 | **r9: #333, quick changes of record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1329 | `649498bae` | a Traktor MK2 and a Serato record in quick turn on Deck 2 |
 | **r9: #583, the sampler on two linked players** | `tools/ui-mod/build_packs.py` (`scSamplerOutput`) | 1330 | `a96912479` | `Show Linked Player` on: a sample from each player with Layer A and with Layer B |
+| **r10: #584, the cover of a new song is lost after the first load** | `tools/ui-mod/track_turns.h` | 1331 | `ec087a8c8`, `418dfc9a4` | twenty new songs with 3000 x 3000 covers, loaded twice |
+| **r10: #584, covers that are a PNG** | `pkg/webui/tidal_gateway.go` | 1332 | `b191ea6cc`, `418dfc9a4` | ten NetEase songs, cover on the jog wheel |
+| **r10: #584, covers that were lost before come back** | `pkg/dbhealer/lost_covers.go`, `pkg/webui/lost_covers.go` | 1333 | `b211c03ba`, `50e1f3b56` | the stick with lost covers, plugged in twice |
+| **r10: #583, a player answers all of an X1800's / X1850's questions with `Show Linked Player` on** | `tools/ui-mod/engine_ui_hook.c` (`layer_colours`) | 1334 | `14f797524` | two players and an X1850, tried by its owner with `test-583-2` and `test-583-3` |
+| **r10: #583, the unit's log says how far the player and the mixer have come** | `tools/ui-mod/build_packs.py`, `pkg/webui/logs_export.go` | 1335 | `6bc4b52a5` | - |
+| **r10: #583, the mixer hears tempo, play, loop and beat of the player's own two layers** | `tools/ui-mod/engine_ui_hook.c` (`mixer_question`, `mixer_beat`) | 1336 | `99ca32f32`, `c955ae37e`, `afd4d70b0` | an effect of the mixer that follows the tempo, on each of the four channels |
+| **r10: #578, Glide at 10 and 15 BPM per bar, 4 / 8 / 16 bars for the way back after an Auto Mix** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `pkg/webui/ui_settings.go` | 1337 | `7dd6ebeac`, `8371ee56c`, `8e736f1d6` | two songs 20 BPM apart, 4 bars |
 
 ## 1b. Deferred to the next update
 
