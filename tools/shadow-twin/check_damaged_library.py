@@ -171,10 +171,20 @@ FIND = """(() => { const cc = Planck.librarianController.currentCollectionContro
  return JSON.stringify(null) })()"""
 
 
+TITLE = """(() => { const cm = Planck.librarianController.currentCollectionController.collectionModel;
+ return JSON.stringify(String(cm.data(cm.index(%d, 0), 257))) })()"""
+
+
+DECK = """JSON.stringify([!!root.rtTr('/Engine/Deck1/Track/SongAnalyzed').state,
+ Math.round(100 * (root.rtTr('/Engine/Deck1/CurrentBPM') || {}).value) / 100, (root.rtTr('/Engine/Deck1/BeatNumber') || {}).value])"""
+
+
 class Damaged(check_eject.Eject):
     names: list = []
     case = ""  # the one damaged song of the card that is made next ("": none)
     together = False  # --together: every damaged song of the run on one card, as a library that is damaged in many places
+    spare = 2  # the deck that plays beside the one under test
+    where: dict = {}
 
     def begin(self) -> None:
         (twin.WORK / SIDE / "tmp/engine_runguard.lock").unlink(missing_ok=True)  # a crashed Engine leaves it: "already running"
@@ -224,7 +234,7 @@ class Damaged(check_eject.Eject):
             mnt.mkdir(exist_ok=True)
             subprocess.run(["mount", "-o", "loop", str(image), str(mnt)], check=True)
             try:
-                for name in self.names if self.together else [self.case]:
+                for name in sorted(self.names, key=list(CASES).index) if self.together else [self.case]:  # Engine refuses an id below one it has had
                     self.add_case(mnt, name)
                 self.filled_library = twin.WORK / "out" / "card-went-in.db"
                 shutil.copyfile(mnt / "Engine Library/Database2/m.db", self.filled_library)
@@ -319,9 +329,30 @@ class Damaged(check_eject.Eject):
         with closing(sqlite3.connect(f"file:{self.demo()}/Engine Library/Database2/m.db?mode=ro&immutable=1", uri=True)) as db:
             return db.execute("SELECT count(*) FROM Track").fetchone()[0] + (len(self.names) if self.together else bool(self.case))
 
+    def walk(self, name: str) -> None:
+        for again in range(4):  # an analysis that ends fills the list anew, and a walk across that misses a row
+            self.where = {}
+            self.walk_once()
+            if name in self.where:
+                return
+            time.sleep(1.5)
+        # A song that was analysed anew takes its title from its file again: it is not looked for after its own turn.
+        raise AssertionError(f"not in the list: {name} of {sorted(self.where)}")
+
+    def walk_once(self) -> None:
+        for at in range(self.rows()):
+            twin.ev(SIDE, f"root.rtTr('/GUI/ShowBrowseView').state = true; root.rtTr('/Client/Librarian/Collection/CurrentIndex').unnormalized = {at}; 'walk'")
+            title = wait_for(lambda: twin.evj(SIDE, TITLE % at) not in ("", "undefined") and twin.evj(SIDE, TITLE % at), timeout=20, interval=0.2, label=f"the title of row {at}")
+            self.where[title] = at
+
     def row_of(self, name: str) -> list:
         """Where the song stands in the list. Engine upgrades a card's library when it goes in and fills the list anew; then the drive is
         picked again, as a DJ does."""
+        if self.together and name in CASES:
+            # The list only holds the rows near the current one: it is walked once, and every title's row noted.
+            if name not in self.where or twin.evj(SIDE, TITLE % self.where[name]) != name:
+                self.walk(name)
+            return [self.where[name], "Collection"]
         for tap in range(3):
             try:
                 return wait_for(lambda: twin.evj(SIDE, FIND % name), timeout=8, interval=0.3, label=f"the row {name}")
@@ -367,10 +398,11 @@ class Damaged(check_eject.Eject):
             self.swap()
             seen = len(self.guard())
             step = "list"  # the list shows the rows of the card, and Engine reads them
-            if not (self.together and self.on_deck(2, "good-2") and self.state()["decks"][1][1]):
+            twin.ev(SIDE, f"root.rtTr('/Engine/Deck{self.spare}/Play').state = false; 'stop'")
+            if not (self.together and self.where):
                 self.select(VOLUME, self.rows())
-                self.load_row("good-2", 2)
-                twin.ev(SIDE, "root.rtTr('/Engine/Deck2/Play').state = true; 'play'")
+            self.load_row("good-2", self.spare)
+            twin.ev(SIDE, f"root.rtTr('/Engine/Deck{self.spare}/Play').state = true; 'play'")
             self.highlight(name)
             time.sleep(2.5)
             seen = self.look(got, "list", seen)
@@ -379,9 +411,10 @@ class Damaged(check_eject.Eject):
                 if "crash" in got:
                     break
                 step = "load"
-                before = self.state()["decks"][1]
-                self.highlight(name)
-                time.sleep(0.2)
+                before = self.state()["decks"][self.spare - 1]
+                if i == 0 or not loads[-1][0]:  # LOAD again with the cursor where it is, as a DJ does
+                    self.highlight(name)
+                    time.sleep(0.2)
                 self.press("/Client/Librarian/LoadToDeck1")
                 try:
                     wait_for(lambda: not self.alive() or self.on_deck(1, name), timeout=15, interval=0.3, label="on the deck")
@@ -392,7 +425,7 @@ class Damaged(check_eject.Eject):
                 seen = self.look(got, "after", seen)
                 if "crash" in got:
                     break
-                d, other = self.state()["decks"][0], self.state()["decks"][1]
+                d, other = self.state()["decks"][0], self.state()["decks"][self.spare - 1]
                 loads.append([self.on_deck(1, name), bool(d[2])])
                 if i == 0:  # and it plays: after how many seconds its place moves; PLAY is pressed again as a DJ would
                     at, start, got["plays_after_s"], pressed = self.state()["decks"][0][3], time.time(), None, 0.0
@@ -405,6 +438,8 @@ class Damaged(check_eject.Eject):
                             got["plays_after_s"] = round(time.time() - start, 1)
                     if got["plays_after_s"] is None:
                         got["deck_state"] = self.state()["decks"][0]
+                    time.sleep(3.0)
+                    got["tempo"] = twin.evj(SIDE, DECK)
                     twin.ev(SIDE, "root.rtTr('/Engine/Deck1/Play').state = false; 'stop'")
                 if not (other[1] and other[3] != before[3]):
                     got["other"] = f"stands after load {i + 1}: {other}"
@@ -425,24 +460,35 @@ class Damaged(check_eject.Eject):
         with closing(sqlite3.connect(f"file:{self.filled_library}?mode=ro", uri=True)) as was:
             was.row_factory = sqlite3.Row
             before = {r["trackId"]: dict(r) for r in was.execute("SELECT * FROM PerformanceData")}
+            rows = {r["id"]: dict(r) for r in was.execute("SELECT * FROM Track")}
         self.unload()
         self.tell("pull")
         wait_for(lambda: not self.mounted(), timeout=30, label="the card is out")
-        mnt = twin.WORK / "fill"
-        subprocess.run(["mount", "-o", "loop,ro", str(twin.WORK / "drives" / f"{VOLUME}.img"), str(mnt)], check=True)
+        mnt, copy = twin.WORK / "fill", twin.WORK / "out" / "card-came-out.img"
+        subprocess.run(["cp", "--sparse=always", str(twin.WORK / "drives" / f"{VOLUME}.img"), str(copy)], check=True)  # the unit may still hold the card itself
+        subprocess.run(["mount", "-o", "loop,ro", str(copy), str(mnt)], check=True)
         try:
             with closing(sqlite3.connect(f"file:{mnt}/Engine Library/Database2/m.db?mode=ro&immutable=1", uri=True)) as db:
                 db.row_factory = sqlite3.Row
                 after = {r["trackId"]: dict(r) for r in db.execute("SELECT * FROM PerformanceData")}
-                titles = dict(db.execute("SELECT id, title FROM Track").fetchall())
+                now = {r["id"]: dict(r) for r in db.execute("SELECT * FROM Track")}
         finally:
             subprocess.run(["umount", str(mnt)], check=True)
-        return {titles.get(i, str(i)): [k for k, v in row.items() if after.get(i, {}).get(k) != v] for i, row in before.items() if after.get(i) != row}
+            copy.unlink(missing_ok=True)
+        out = {}
+        for i, row in rows.items():
+            columns = [k for k, v in before.get(i, {}).items() if after.get(i, {}).get(k) != v]
+            fields = [k for k, v in row.items() if now.get(i, {}).get(k) != v]
+            if columns or fields:
+                out[row["title"]] = {"PerformanceData": columns, "Track": fields, **({"title now": now[i]["title"]} if "title" in fields else {})}
+        return out
 
     def run(self) -> int:
         self.build = twin.prepare_build_source(local=True)
         self.sizes = {}
-        self.decks, self.other = (1, 2), 1
+        # A player with our screens shows the linked one on its second deck: its own are 1 and 3.
+        self.spare = 3 if twin.BOARD in ("JP07", "JP13") and self.who == "ours" else 2
+        self.decks, self.other = (1, self.spare), 1
         self.songs = []
         self.dirty = False
         self.names = self.names or list(CASES)
