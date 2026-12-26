@@ -21979,7 +21979,7 @@ assert.equal(jp11WithStems.state().view, 'CUES');
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-STEMS_FX = ("scStemsFxMask", "scStemsFxTap", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
+STEMS_FX = ("scStemsFxMask", "scStemsFxTap", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent", "scStemsFxArrow")  # GlobalAssignmentConfig.qml, #511, #582
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the generated handlers")
@@ -23049,6 +23049,84 @@ console.log('ok');
                                   "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged"),
                                   "gone": self.binding(watch, "onScThereChanged")})))
         self.assertIn("ok", out)
+
+    ARROWS = r"""
+const A = @ARROW@, S = '/Engine/Deck1/Stems/';
+const loops = [];
+const arrow = (direction, src = A.own) => { // one Parameter button: Engine's ValueNoteAssignment gives setValue the note, and 0 when it comes up
+    const model = { direction, action: direction === 'Left' ? 'Halve' : 'Double', loopModeTarget: { direction } }, look = [{}, { model,
+        parameterAssignment: { loopModeAction: { setValue(...v) { loops.push([direction, v[1]]) } }, shiftLoopAction: {} },
+        pSlicerAction: Planck.getProperty('slicer ' + direction), pLoopAction: Planck.getProperty('loop ' + direction),
+        pLoopShift: Planck.getProperty('shift loop ' + direction), pCycleLightingPadMode: Planck.getProperty('lighting ' + direction),
+        get pStemOverride() { return Planck.getProperty(deckConfig.activeDeckPath + 'Stems/' + (direction === 'Left' ? 'Acapella' : 'Instrumental')) } }, ctx];
+    const set = fn(look, src);
+    return { down: () => set(0, 1.0, true), up: () => set(0, 0.0, true), off: () => set(0, 1.0, false) };
+};
+globalConfig.scParameterPress = () => {}; globalConfig.scParameterRelease = () => true; globalConfig.scHotCueParameterStemsEnabled = () => false;
+const tap = (direction, src) => { writes = []; loops.length = 0; const a = arrow(direction, src); a.down(); a.up(); return [writes.slice(), loops.slice()] };
+const NAMES = ['Vocal', 'Melody', 'Bass', 'Drums'], part = (k, deck = 1) => translator('/Engine/Deck' + deck + '/Stems/' + NAMES[k - 1] + 'BackgroundActive');
+const engine = deck => { // Engine's Acapella and Instrumental: their own parts alone, or all four back when it is that already
+    for (const [name, mine] of [['Acapella', k => k === 1], ['Instrumental', k => k !== 1]])
+        Object.defineProperty(translator('/Engine/Deck' + deck + '/Stems/' + name), 'state', { get: () => false, set(v) {
+            writes.push('/Engine/Deck' + deck + '/Stems/' + name + ' state=' + v);
+            const all = [1, 2, 3, 4], already = all.every(k => part(k, deck)._s === mine(k));
+            all.forEach(k => { part(k, deck)._s = already || mine(k) }) } });
+    for (let k = 1; k <= 4; k++) part(k, deck)._s = true;
+};
+engine(1); engine(3);
+const out = (deck = 1) => [1, 2, 3, 4].map(k => globalConfig.scStemsFxIsOut('/Engine/Deck' + deck + '/', k) ? 1 : 0);
+const plays = (deck = 1) => [1, 2, 3, 4].map(k => part(k, deck)._s ? 1 : 0);
+"""
+
+    def run_arrows(self, body):
+        name = "ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"
+        own, stock = ((root / name).read_text(encoding="utf-8") for root in (Path(self._tmp) / "packs/en", self.QRC))
+        return self.run_pads(self.ARROWS.replace("@ARROW@", json.dumps({"own": self.function(own, "setValue"), "stock": self.function(stock, "setValue")})) + body)
+
+    def test_shift_and_an_arrow_leave_an_echo_582(self):
+        """PRIME 4 G2 and SYSTEM ONE have it on their own two buttons: Shift + Acapella, Shift + Instrumental. Here they are the Parameter buttons."""
+        self.assertIn("ok", self.run_arrows(r"""
+globalConfig.scStemsFx = true; stems(true); device.shift = true;
+const echo = all => [[S + 'AcapellaEcho state=true', S + all + ' state=true']];
+const only = w => [w[0].filter(x => !/EngineXStemsFxOut/.test(x))];
+assert.deepEqual(only(tap('Left')), echo('Acapella'), 'the hook is told first, and the press is Engine\'s own'); assert.deepEqual(loops, [['Left', 0]], 'the release goes where it always went');
+assert.deepEqual([plays(), out()], [[1, 0, 0, 0], [0, 1, 1, 1]], 'the vocal alone; the other three went out with their echo');
+assert.deepEqual(only(tap('Left')), echo('Acapella')); assert.deepEqual([plays(), part(2)._s], [[1, 1, 1, 1], true], 'pressed once more: back');
+for (let k = 1; k <= 4; k++) translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; // scStemsFxBack in main.qml: they play again
+assert.deepEqual(only(tap('Right')), echo('Instrumental')); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [1, 0, 0, 0]]);
+device.shift = false; assert.deepEqual(only(tap('Right')), [[S + 'Instrumental state=true']], 'back without Shift'); assert.deepEqual(plays(), [1, 1, 1, 1]);
+// A part that is out already keeps what its pad shows.
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 8 / 16; part(4)._s = false; device.shift = true; tap('Left');
+assert.deepEqual([plays(), out()], [[1, 0, 0, 0], [0, 1, 1, 1]]); translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; part(4)._s = false; [1, 2, 3].forEach(k => { part(k)._s = true });
+tap('Left'); assert.deepEqual(out(), [0, 1, 1, 0], 'and one that a plain pad took out is not lit as an FX pad\'s');
+// Shift let go before the arrow comes up.
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; engine(1);
+// Two arrows quickly after each other: the screen, which clears the light of a part that plays again, may never see that it was out.
+tap('Left'); assert.deepEqual(out(), [0, 1, 1, 1]); tap('Right'); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [1, 0, 0, 0]], 'the other arrow at once');
+tap('Right'); assert.deepEqual([plays(), out()], [[1, 1, 1, 1], [0, 0, 0, 0]]); tap('Left'); device.shift = false; tap('Left'); assert.deepEqual([plays(), out()], [[1, 1, 1, 1], [0, 0, 0, 0]], 'and a plain one');
+device.shift = true; tap('Left'); device.shift = false; tap('Right'); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [0, 0, 0, 0]], 'a plain arrow takes the vocal out without an echo'); engine(1); device.shift = true;
+writes = []; const a = arrow('Left'); a.down(); device.shift = false; a.up(); assert.deepEqual(only([writes]), echo('Acapella')); assert.deepEqual(plays(), [1, 0, 0, 0]);
+device.shift = true; deckConfig.activeDeckPath = '/Engine/Deck3/';
+assert.deepEqual(only(tap('Right')), [['/Engine/Deck3/Stems/AcapellaEcho state=true', '/Engine/Deck3/Stems/Instrumental state=true']], 'the deck of the active layer'); assert.deepEqual(out(3), [1, 0, 0, 0]);
+console.log('ok');
+"""))
+
+    def test_an_arrow_is_engines_wherever_it_leaves_no_echo_582(self):
+        self.assertIn("ok", self.run_arrows(r"""
+const MODES = ['padsModeIsStems', 'padsModeIsAutoLoop', 'padsModeIsLoop', 'padsModeIsSlicer', 'padsModeIsLighting', ''];
+let compared = 0;
+for (const mode of MODES) for (const shift of [false, true]) for (const on of [false, true]) for (const direction of ['Left', 'Right']) {
+    if (mode === 'padsModeIsStems' && shift && on) continue;
+    MODES.forEach(m => { if (m) deckConfig[m] = m === mode }); deckConfig.padsMode = mode === 'padsModeIsStems' ? 'STEMS' : mode ? 'LOOPS' : 'CUES';
+    device.shift = shift; globalConfig.scStemsFx = on; compared++;
+    assert.deepEqual(tap(direction), tap(direction, A.stock), [mode, shift, on, direction].join());
+    assert.ok(!tap(direction)[0].some(w => /Echo/.test(w)));
+}
+assert.equal(compared, 46);
+MODES.forEach(m => { if (m) deckConfig[m] = false }); stems(true); device.shift = true; globalConfig.scStemsFx = true;
+writes = []; arrow('Left').off(); assert.deepEqual(writes, [], 'a deck that is not played from this panel');
+console.log('ok');
+"""))
 
     def test_the_press_is_told_to_the_screen_before_it_happens(self):
         self.assertIn("ok", self.run_pads(r"""
