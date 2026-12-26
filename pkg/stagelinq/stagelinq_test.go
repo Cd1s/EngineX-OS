@@ -258,3 +258,68 @@ func TestMonitorSharesDiscoveryPortWithEngine(t *testing.T) {
 		}
 	}
 }
+
+// partner is a mixer's directory that takes everybody and says nothing: what counts is who comes and who leaves.
+func partner(t *testing.T) (howdy DiscoveryPacket, came, left chan struct{}) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	came, left = make(chan struct{}, 16), make(chan struct{}, 16)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			came <- struct{}{}
+			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close(); left <- struct{}{} }()
+		}
+	}()
+	return DiscoveryPacket{Token: [16]byte{5, 8, 3}, Source: "X1850 PRIME", Action: ActionHowdy, SoftwareName: "X1850",
+		Port: uint16(ln.Addr().(*net.TCPAddr).Port)}, came, left
+}
+
+func within(t *testing.T, c <-chan struct{}, d time.Duration, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(d):
+		t.Fatal(what)
+	}
+}
+
+// #583: one set ends and another begins at once. The listener of the first comes to its end while the second already talks to the mixer.
+func TestAnEndingListenerLeavesTheNextSessionAlone(t *testing.T) {
+	howdy, came, left := partner(t)
+	m := NewMonitor()
+	first, endFirst := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- m.ListenAndServe(first, "127.0.0.1:0") }()
+	time.Sleep(50 * time.Millisecond) // it listens
+	m.ObserveDiscovery(t.Context(), "127.0.0.1", howdy)
+	within(t, came, 5*time.Second, "the second set's session never came")
+	endFirst()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-left:
+		t.Fatal("the first listener ended the second one's session")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A greeting that is read as the set stops begins nothing, and is not in the way of the next one.
+func TestAGreetingReadWhileStoppingBlocksNothing(t *testing.T) {
+	howdy, came, _ := partner(t)
+	m := NewMonitor()
+	over, end := context.WithCancel(t.Context())
+	end()
+	m.ObserveDiscovery(over, "127.0.0.1", howdy)
+	time.Sleep(50 * time.Millisecond)
+	m.ObserveDiscovery(t.Context(), "127.0.0.1", howdy)
+	within(t, came, 5*time.Second, "the next set never reached the mixer")
+}
