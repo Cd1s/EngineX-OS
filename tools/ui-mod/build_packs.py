@@ -4048,9 +4048,61 @@ SERVICES_MAIN = """
 		const c = scBeatPairs[d]
 		return !c || !c.sure || c.net !== net || Math.abs(c.bpm - bpm) > 0.005 || now - c.now >= 400
 	}
+	// SYNC beside a CDJ that is MASTER on Pro DJ Link (#579): Engine knows nothing of a CDJ, and its master deck goes on at its own tempo. stream-sync
+	// hears the CDJ's beat and answers each report of our decks with the pitch that deck has to play at, and with a place when its beat lies far
+	// from the CDJ's (pkg/webui/link_follow.go). Engine's other decks with SYNC on follow this one by themselves.
+	property int scLinkFollowJump: 0
+	property int scLinkFollowDeck: 0 // the deck that follows, and who leads: its header says "CDJ 1" where LEAD would stand (JP07SyncIndicator)
+	property string scLinkLeads: ""
+	property real scLinkFollowSpeed: -1 // what we set last
+	Timer { id: scLinkFollowTimer; interval: 2000; onTriggered: root.scLinkFollowDeck = 0 }
+	readonly property var scSyncPref: Planck.getProperty("/Client/Preferences/Profile/Application/SyncMode")
+	// 0: off, 1: the tempo alone (the setting, or a hand on the platter), 2: the beat, 3: the bar.
+	function scSyncTo(sync) {
+		const mode = sync && sync.string ? String(sync.string) : ""
+		if (mode === "" || mode === "Off" || root.scAutoMixOn === true) return 0 // Auto Mix has the tempo to itself: it turns SYNC on for each transition
+		const pref = scSyncPref && scSyncPref.translator ? String(scSyncPref.translator.string || "") : ""
+		return /tempo/i.test(mode) || /tempo/i.test(pref) ? 1 : /bar/i.test(pref) ? 3 : 2
+	}
+	function scLinkFollow(f) {
+		const d = f.deck
+		if (!(d >= 1 && d <= 4) || !isFinite(f.pitch)) return
+		const g = p => root.scTr("/Engine/Deck" + d + p) || scShadowEmptyObject
+		const range = g("/SpeedRange"), speed = g("/Speed"), last = !f.leads
+		// The last word: the CDJ's tempo stays, without what was there to bring the beat back, unless the DJ (or the restored tempo of the song) moved it since.
+		if (last) { scLinkFollowDeck = 0; if (Math.abs(speed.value - scLinkFollowSpeed) > 1e-5) return }
+		if (!last && !scSyncTo(g("/SyncMode")) || !g("/DeckIsMaster").state || !g("/PlayState").state || g("/Track/SongLoading").state || scGlideOn[d] || scDvsOn[d]) return
+		if (scSyncGuardPct > 0 && Math.abs(f.pitch) > scSyncGuardPct) return // Sync Guard, as for a deck of ours that leads
+		if (!last) { scLinkLeads = f.leads; scLinkFollowDeck = d; scLinkFollowTimer.restart() }
+		if (f.jump && f.jump !== scLinkFollowJump) {
+			scLinkFollowJump = f.jump
+			const ms = g("/Track/TrackLength").unnormalized / g("/Track/SampleRate").value * 1000, set = g("/Track/SetSongPosition")
+			const to = f.positionMs + (Date.now() - f.at) * (1 + f.pitch / 100)
+			if (ms > 0 && to > 0 && to < ms) {
+				set.value = to / ms
+				// Moved like that Engine gives the lead to another deck that plays with SYNC, and this one keeps the tempo alone. Asked for it again it
+				// leads as before, and Engine puts the other one on its beat.
+				for (let o = 1; o <= 4; o++) if (o !== d && scSyncTo(root.scTr("/Engine/Deck" + o + "/SyncMode")) > 1 && (root.scTr("/Engine/Deck" + o + "/PlayState") || scShadowEmptyObject).state) {
+					scPress("/Engine/Deck" + d + "/RequestMaster")
+					break
+				}
+			}
+		}
+		let most = parseFloat(range.string) || 0
+		if (Math.abs(f.pitch) > most && range.entries) {
+			const i = range.entries.findIndex(v => parseFloat(v) >= Math.abs(f.pitch))
+			if (i < 0) return
+			range.index = i
+			most = parseFloat(range.string) || most
+		}
+		const to = 0.5 + f.pitch / (2 * most)
+		if (most > 0 && Math.abs(speed.value - to) * 2 * most > 0.002) speed.value = Math.max(0, Math.min(1, to))
+		scLinkFollowSpeed = speed.value
+	}
 	function scApplyLiveStemsReply(text) {
 		try {
 			const v = JSON.parse(text)
+			if (v && v.follow && typeof scLinkFollow === "function") scLinkFollow(v.follow)
 			if (v && v.liveStemsMask !== undefined) {
 				const next = v.liveStemsMask & 15
 				if (next !== scLiveStemsMask) {
@@ -4127,6 +4179,7 @@ SERVICES_MAIN = """
 			current: root.scTr(prefix + "/CurrentBPM") || scShadowEmptyObject,
 			beat: root.scTr(prefix + "/BeatNumber") || scShadowEmptyObject,
 			request: root.scTr(prefix + "/RequestMaster") || scShadowEmptyObject,
+			sync: root.scTr(prefix + "/SyncMode") || scShadowEmptyObject,
 			position: root.scTr(prefix + "/Track/TrackPosition") || scShadowEmptyObject,
 			rate: root.scTr(prefix + "/Track/SampleRate") || scShadowEmptyObject,
 			touch: root.scTr(prefix + "/ExternalScratchWheelTouch") || scShadowEmptyObject,
@@ -4231,6 +4284,7 @@ SERVICES_MAIN = """
 				}
 			}
 			o.masterPress = typeof scMasterPresses === "function" ? scMasterPresses(d, g.request) : 0 // a CDJ on the link is asked for MASTER only when it was pressed here
+			o.syncTo = typeof scSyncTo === "function" ? scSyncTo(g.sync) : 0
 			o.net = typeof scDeckClockTrackNet === "function" ? scDeckClockTrackNet(d, loaded, trackLen) : ""
 			const path = !loaded || typeof scDeckClockNetCache === "undefined" ? null : scDeckClockNetCache[d]
 			o.streamUri = path ? path.uri || "" : ""
@@ -5270,6 +5324,7 @@ SERVICES_MAIN = """
 			const fresh = o.net !== s.net || !(now - (scShadowTextAt[d] || 0) < 2000) || o.keyOffset !== shift
 			o.deck = d; o.net = s.net; o.cues = cueNet ? cc.cues : null; o.cuePos = cueNet ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
+			o.syncTo = typeof scSyncTo === "function" ? scSyncTo(g.sync) : 0
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.analysed = !!s.analysed; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
 			o.sampleRate = g.rate.value || 0; o.totalFrames = s.net ? (g.length.unnormalized || 0) : 0; o.frame = s.net ? Math.round(g.position.unnormalized || 0) : 0
 			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
@@ -24449,7 +24504,11 @@ def edits(dev: bool):
         ("    readonly property bool displayPhaseMeter: controller.enabled\n",
          "    readonly property bool displayPhaseMeter: " + head("deckIndex", "phaseMeter", "!!controller && controller.enabled") + "\n"),
         ("    property bool isMaster: pDeckIsMaster.translator && pDeckIsMaster.translator.state\n",
-         "    property bool isMaster: " + head("deckIndex", "master", "pDeckIsMaster.translator && pDeckIsMaster.translator.state") + "\n")]
+         "    property bool isMaster: " + head("deckIndex", "master", "pDeckIsMaster.translator && pDeckIsMaster.translator.state") + "\n"),
+        # #579: with SYNC on beside a CDJ that is MASTER the deck leads this unit's decks only: its header names who leads.
+        ("    property font leadTextFont: Style.fontH3\n", "    property font leadTextFont: Style.fontH3\n"
+         '    readonly property string scLeads: typeof root !== "undefined" && root && root.scLinkFollowDeck === deckIndex ? root.scLinkLeads : ""\n'),
+        ('            text: "LEAD"\n', '            text: syncIndicator.scLeads || "LEAD"\n')]
     # A shadow deck's phase meter shows the source's: its copy is out of Sync, so Engine never aligns it here.
     scaled[ROOT + "Views/MainView/PhaseMeter.qml"] = [
         ("    readonly property bool isAligned: controller.isAligned\n",

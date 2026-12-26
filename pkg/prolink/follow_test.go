@@ -1,0 +1,238 @@
+package prolink
+
+import (
+	"math"
+	"math/rand"
+	"net"
+	"testing"
+	"time"
+)
+
+// A deck of ours and a CDJ, both on a clock of the test. The deck does what the follower says, a quarter of a second late, as on a unit: the
+// screen's report, our answer, Engine.
+type besideBench struct {
+	t           *testing.T
+	now         time.Time
+	rnd         *rand.Rand
+	lead        leadLine
+	leadAt      float64 // beats since the beginning
+	leadBPM     float64 // as it is heard
+	leadTrack   float64
+	deckAt      float64
+	track       float64
+	pitch       float64
+	f           Follower
+	beat, bar   bool
+	jumps       int
+	orders      []besideOrder
+	unknownTill time.Time
+	every       int64   // ms from one report to the next, 100 without it
+	wrong       float64 // ms the report puts our deck beside where it is
+}
+
+type besideOrder struct {
+	at          time.Time
+	pitch, jump float64
+}
+
+func (b *besideBench) heardBPM() float64 { return b.track * (1 + b.pitch/100) }
+
+// run lets both play for so long.
+func (b *besideBench) run(d time.Duration) {
+	const tick = 5 * time.Millisecond
+	for end := b.now.Add(d); b.now.Before(end); {
+		was := math.Floor(b.leadAt)
+		b.now = b.now.Add(tick)
+		b.leadAt += tick.Seconds() * 1.00005 * b.leadBPM / 60 // its clock is not ours
+		b.deckAt += tick.Seconds() * b.heardBPM() / 60
+		if whole := math.Floor(b.leadAt); whole != was {
+			// The packet says the beat a little late: the network, and the player's own clock.
+			late := time.Duration(b.rnd.ExpFloat64() * float64(2*time.Millisecond))
+			since := time.Duration((b.leadAt - whole) * 60 / b.leadBPM * float64(time.Second))
+			b.lead.heard(b.now.Add(late-since), int(math.Mod(whole, 4)), b.leadTrack, (b.leadBPM/b.leadTrack-1)*100)
+		}
+		for len(b.orders) > 0 && !b.now.Before(b.orders[0].at) {
+			o := b.orders[0]
+			b.orders = b.orders[1:]
+			b.pitch = o.pitch
+			if o.jump != 0 {
+				b.deckAt += o.jump/60000*b.track - 0.03 + b.rnd.NormFloat64()*0.01 // Engine lands a little late
+				b.jumps++
+				b.unknownTill = b.now.Add(500 * time.Millisecond)
+			}
+		}
+		if b.now.UnixMilli()%max(100, b.every) < tick.Milliseconds() {
+			// The screen reads Engine's place now and then: measured with the real one, it is a few ms wrong, and so for some reports in a row.
+			b.wrong = b.wrong*0.72 + b.rnd.NormFloat64()*2.6
+			s := Stand{Player: 1, BPM: b.lead.bpm, Track: b.track, Place: math.Mod(b.deckAt+b.wrong*b.track/60000+4, 4), PlaceKnown: b.now.After(b.unknownTill)}
+			s.Beat, s.BeatKnown = b.lead.beatIn(b.now)
+			if s.BPM == 0 {
+				continue
+			}
+			pitch, jump := b.f.Step(b.now, s, b.beat, b.bar)
+			b.orders = append(b.orders, besideOrder{b.now.Add(250 * time.Millisecond), pitch, jump})
+		}
+	}
+}
+
+// off is how many ms our deck is ahead of the CDJ's beat, in a ring of n beats.
+func (b *besideBench) off(n float64) float64 {
+	return around(b.deckAt-b.leadAt, n) * 60000 / b.leadBPM
+}
+
+func newBeside(t *testing.T, track, leadTrack, leadPitch, ahead float64) *besideBench {
+	return &besideBench{t: t, now: time.UnixMilli(1_700_000_000_000), rnd: rand.New(rand.NewSource(7)), track: track, leadTrack: leadTrack, leadBPM: leadTrack * (1 + leadPitch/100), deckAt: ahead, beat: true}
+}
+
+func TestADeckOfOursFollowsTheBeatOfACDJ(t *testing.T) {
+	for ahead := -0.5; ahead <= 0.5; ahead += 0.05 {
+		b := newBeside(t, 124, 128, 0, ahead)
+		b.run(8 * time.Second)
+		if d := math.Abs(b.heardBPM() - 128); d > 0.6 {
+			t.Errorf("%.2f beats ahead: %.2f BPM beside 128", ahead, b.heardBPM())
+		}
+		if b.jumps > 1 {
+			t.Errorf("%.2f beats ahead: jumped %d times", ahead, b.jumps)
+		}
+		worst, still := 0.0, 0
+		for range 600 { // a minute
+			b.run(100 * time.Millisecond)
+			worst = max(worst, math.Abs(b.off(1)))
+			if math.Abs(b.heardBPM()-128) < 0.005 {
+				still++
+			}
+		}
+		t.Logf("%.2f beats ahead: up to %.1f ms in the minute after, %d jumps, the tempo stood still for %d of 600", ahead, worst, b.jumps, still)
+		if still < 560 {
+			t.Errorf("%.2f beats ahead: the tempo on the screen stood still for %d tenths of a second in a minute", ahead, still)
+		}
+		if worst > 8 || b.jumps > 1 {
+			t.Errorf("%.2f beats ahead: up to %.1f ms beside the beat in the minute after, %d jumps", ahead, worst, b.jumps)
+		}
+	}
+}
+
+func TestADeckOfOursThatIsLookedAtTwiceASecondFollowsToo(t *testing.T) {
+	for _, ahead := range []float64{-0.4, -0.1, 0.06, 0.45} {
+		b := newBeside(t, 124, 128, 0, ahead)
+		b.every = 500
+		b.run(12 * time.Second)
+		worst := 0.0
+		for range 600 {
+			b.run(100 * time.Millisecond)
+			worst = max(worst, math.Abs(b.off(1)))
+		}
+		if worst > 9 || b.jumps > 1 {
+			t.Errorf("%.2f beats ahead: up to %.1f ms beside the beat, %d jumps", ahead, worst, b.jumps)
+		}
+	}
+}
+
+func TestADeckOfOursFollowsThePitchOfACDJ(t *testing.T) {
+	b := newBeside(t, 128, 128, 0, 0.1)
+	b.run(8 * time.Second)
+	jumps := b.jumps
+	for i := range 40 { // the fader goes to +4 % in four seconds
+		b.leadBPM = 128 * (1 + float64(i+1)*0.1/100)
+		b.lead.pitched(b.now, float64(i+1)*0.1)
+		b.run(100 * time.Millisecond)
+		if d := math.Abs(b.off(1)); d > 25 {
+			t.Fatalf("while the CDJ goes to %.2f BPM our deck is %.1f ms beside its beat", b.leadBPM, d)
+		}
+	}
+	b.run(6 * time.Second)
+	if d := math.Abs(b.off(1)); d > 8 || b.jumps != jumps || math.Abs(b.heardBPM()-133.12) > 0.3 {
+		t.Errorf("%.1f ms beside the beat, %.2f BPM beside 133.12, %d jumps more", d, b.heardBPM(), b.jumps-jumps)
+	}
+}
+
+func TestABarAHalfAndTwiceTheTempo(t *testing.T) {
+	b := newBeside(t, 126, 128, 0, 1.7)
+	b.bar = true
+	b.run(12 * time.Second)
+	if d := math.Abs(b.off(4)); d > 8 {
+		t.Errorf("SYNC by the bar: %.1f ms beside the CDJ's bar", d)
+	}
+	b = newBeside(t, 126, 128, 0, 1.7)
+	b.run(12 * time.Second)
+	if d := math.Abs(b.off(1)); d > 8 {
+		t.Errorf("SYNC by the beat: %.1f ms beside the CDJ's beat", d)
+	}
+	if d := math.Abs(b.off(4)); d < 200 {
+		t.Error("SYNC by the beat moved the deck by whole beats")
+	}
+	for _, c := range []struct{ track, want float64 }{{66, 64}, {250, 256}} {
+		b = newBeside(t, c.track, 128, 0, 0.3)
+		b.run(12 * time.Second)
+		if math.Abs(b.heardBPM()-c.want) > 0.6 {
+			t.Errorf("a song of %.0f BPM beside 128 plays at %.2f, not at %.0f", c.track, b.heardBPM(), c.want)
+		}
+		ring := 1.0 // beats of ours
+		if c.track < 128 {
+			ring = 0.5
+		}
+		if d := math.Abs(around(b.deckAt-b.leadAt*c.want/128, ring) * 60000 / c.want); d > 8 {
+			t.Errorf("a song of %.0f BPM is %.1f ms beside the beat", c.track, d)
+		}
+	}
+	// SYNC for the tempo alone: the beat stays where the DJ put it.
+	b = newBeside(t, 126, 128, 0, 0.3)
+	b.beat = false
+	b.run(12 * time.Second)
+	if b.jumps != 0 || math.Abs(b.heardBPM()-128) > 0.01 {
+		t.Errorf("SYNC of the tempo alone: %d jumps, %.2f BPM", b.jumps, b.heardBPM())
+	}
+}
+
+func TestTheDeckGoesOnWhenTheCDJIsNotHeard(t *testing.T) {
+	b := newBeside(t, 124, 128, 0, 0.2)
+	b.run(8 * time.Second)
+	if _, ok := b.lead.beatIn(b.now.Add(3 * time.Second)); ok {
+		t.Fatal("a CDJ that has said no beat for three seconds still has one")
+	}
+	// The CDJ jumps to a hot cue that lies beside the beat: our deck goes there once.
+	jumps := b.jumps
+	b.leadAt += 0.4
+	b.run(8 * time.Second)
+	if d := math.Abs(b.off(1)); d > 8 || b.jumps != jumps+1 {
+		t.Errorf("after the CDJ's jump: %.1f ms beside the beat, %d jumps", d, b.jumps-jumps)
+	}
+}
+
+// What a CDJ says to everybody makes its line, what a unit of ours says does not: Engine keeps those together by itself.
+func TestBesideSaysWhoIsMaster(t *testing.T) {
+	r := &exportRun{network: &net.IPNet{IP: net.IPv4(169, 254, 0, 0), Mask: net.CIDRMask(16, 32)}, player: 3, players: []byte{3}, yielded: true}
+	e := &Exporter{run: r}
+	now := time.Now()
+	r.deck = ExportDeck{Playing: true, Master: true, BPM: 124, Beat: 1.5, At: now}
+	say := func(name string, number byte) {
+		for i := range 5 {
+			r.leadHeard(Device{Name: name, Number: number, PacketType: 0x28, BeatInBar: byte(i%4) + 1, BPM: 128, LastSeen: now.Add(time.Duration(i-4) * 60 * time.Second / 128)})
+		}
+		r.masters = map[byte]time.Time{number: now}
+	}
+	if _, ok := e.Beside(now); ok {
+		t.Fatal("nobody is MASTER")
+	}
+	say("EngineX SC6000", 2)
+	if _, ok := e.Beside(now); ok {
+		t.Fatal("a unit of ours is no CDJ")
+	}
+	say("CDJ-3000", 1)
+	s, ok := e.Beside(now)
+	if !ok || s.Player != 1 || s.Name != "CDJ-3000" || !s.BeatKnown || !s.PlaceKnown || math.Abs(s.BPM-128) > 1e-9 || math.Abs(s.Beat) > 1e-6 || math.Abs(s.Place-1.5) > 0.01 {
+		t.Fatalf("%v %+v", ok, s)
+	}
+	r.leadHeard(Device{Name: "CDJ-3000", Number: 1, PacketType: 0x0b, Pitch: 2, LastSeen: now})
+	if s, _ = e.Beside(now); math.Abs(s.BPM-130.56) > 1e-6 {
+		t.Fatalf("the CDJ's fader moved, and its tempo is %.2f", s.BPM)
+	}
+	r.yielded = false
+	if _, ok = e.Beside(now); ok {
+		t.Fatal("MASTER was pressed on our deck, and it still follows the CDJ")
+	}
+	r.yielded = true
+	if _, ok = e.Beside(now.Add(2 * time.Second)); ok {
+		t.Fatal("it has not said for two seconds that it is MASTER")
+	}
+}

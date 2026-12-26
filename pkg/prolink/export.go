@@ -636,6 +636,7 @@ type exportRun struct {
 	yielded                  bool
 	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
+	leads                    map[byte]*leadLine // player number -> its beat, those of other makers alone
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
 	granted                  time.Time // when a player last handed it to us; it says that it is master until it has heard us
@@ -1700,8 +1701,9 @@ func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 			r.mu.Unlock()
 			continue
 		}
-		if r.observe != nil {
-			if d, err := ParsePacket(b[:n], 50001, addr.IP); err == nil && d.PacketType == 0x0b && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
+		if d, err := ParsePacket(b[:n], 50001, addr.IP); err == nil && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
+			r.leadHeard(d)
+			if r.observe != nil && d.PacketType == 0x0b {
 				r.observe(d)
 			}
 		}

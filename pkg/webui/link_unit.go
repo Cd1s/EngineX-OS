@@ -192,10 +192,10 @@ func linkRank(d deckState) int {
 // linkSong is what Engine calls the song on a deck: the address of a streamed one, else its path.
 func linkSong(d deckState) string { return cmp.Or(d.StreamURI, d.Net) }
 
-// feedLinkUnit tells the other players what this unit's decks do.
-func (s *Server) feedLinkUnit(decks []deckState) {
+// feedLinkUnit tells the other players what this unit's decks do, and returns the deck it speaks for, where it really is.
+func (s *Server) feedLinkUnit(decks []deckState) *deckState {
 	if s.prolinkExport == nil || !s.prolinkShareOn.Load() {
-		return
+		return nil
 	}
 	decks = slices.Clone(decks) // the clock that others read stays as it came
 	now := time.Now()
@@ -258,6 +258,7 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	}
 	sh.mu.Unlock()
 	s.prolinkExport.SetUnit(ex, pressed)
+	return lead
 }
 
 // linkFileLocked is the file behind what a deck has loaded, "" while it is not known. Looking for it can read a directory of a drive or
