@@ -1017,6 +1017,31 @@ fi
 
 rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service
 
+# A Gen-2 unit's stock Engine owns the panel while this boot activator asks it
+# to make room for the hooked Engine.  When the owner selected VIEW, keep a
+# listener in a separate service cgroup so the first press survives that
+# restart and can be consumed by engine-ui-guard pre.  Other choices do not
+# create a process, file or wait here.
+computer_mode_panel=0
+if [ "$#" = 0 ] && ! safe_mode && [ -s "$dest/start-computer-mode" ] &&
+    [ "$(sed -n '1p' "$dest/start-computer-mode" 2>/dev/null)" = button ] &&
+    [ -z "$(sed -n '2p' "$dest/start-computer-mode" 2>/dev/null)" ] &&
+    [ -x "$bin_dir/engine-ui-guard" ]; then
+    mkdir -p /run/systemd/system
+    cat <<EOF > /run/systemd/system/enginex-computer-mode-panel.service
+[Unit]
+Description=EngineX early Computer Mode panel listener (#571)
+Before=engine.service
+
+[Service]
+Type=simple
+ExecStart=$bin_dir/engine-ui-guard panel-listen
+Restart=no
+KillMode=control-group
+EOF
+    computer_mode_panel=1
+fi
+
 # host-install-userdata.py --ssh-key (#116). The root fs is read-only on these decks, so when the
 # copy fails the key is bind-mounted over the stock /root/.ssh/authorized_keys.
 ssh_key=
@@ -1093,6 +1118,9 @@ if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && sy
     systemctl start --no-block enginex-data-grow.service || :
     [ -z "$ssh_start" ] || systemctl start --no-block sshd.service || :
     [ ! -x "$bin_dir/enginex-sd-highspeed" ] || ENGINEX_UI_DIR="$dest/ui" ENGINEX_RUN_ROOT=/run/enginex "$bin_dir/enginex-sd-highspeed" boot || :
+    if [ "$computer_mode_panel" = 1 ]; then
+        systemctl start enginex-computer-mode-panel.service || :
+    fi
     # Blocking, so edisksd is up again before the hooked start converts what is in /media.
     [ "$edisksd_changed" = 0 ] || systemctl restart edisksd.service || :
     [ "$timesyncd_changed" = 0 ] || systemctl restart --no-block systemd-timesyncd.service || :
