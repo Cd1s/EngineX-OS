@@ -317,6 +317,22 @@ func (e *Exporter) SetUnit(d ExportDeck, pressed bool) {
 	}
 }
 
+// LeaveMaster leaves the tempo master with the player that has it: a deck of ours has become Engine's master by itself, nobody pressed
+// MASTER. It is ours when that player lets go of it.
+func (e *Exporter) LeaveMaster() {
+	e.mu.Lock()
+	r := e.run
+	e.mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now := time.Now(); r.peerMasterLocked(now) && now.Sub(r.granted) > masterWait {
+		r.yielded, r.askUntil = true, time.Time{}
+	}
+}
+
 // masterIPsLocked are the addresses of the players that say they are tempo master. Caller holds r.mu.
 func (r *exportRun) masterIPsLocked(now time.Time) map[string]bool {
 	out := map[string]bool{}
