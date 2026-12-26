@@ -1579,7 +1579,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 		if _, was := r.masters[number]; was {
 			delete(r.masters, number)
 			// A paused deck leaves it vacant, as a paused CDJ would (MASTER pressed takes it).
-			if r.yielded && !r.peerMasterLocked(now) && r.deckLocked(r.masterPlayerLocked()).Playing {
+			if r.yielded && !r.peerMasterLocked(now) && r.leadPlaysLocked() {
 				r.yielded = false
 			}
 		}
@@ -1609,7 +1609,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 				r.asked = now
 				r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 			}
-		case !r.deckLocked(r.masterPlayerLocked()).Playing && !now.Before(r.claimAt):
+		case !r.leadPlaysLocked() && !now.Before(r.claimAt):
 			// It holds master and our master deck is paused, and nobody pressed MASTER
 			// on ours: a CDJ would not take it, so neither do we (rekordbox's Link panel
 			// showed our paused deck as MASTER next to its own).
@@ -1627,6 +1627,27 @@ func (r *exportRun) peerMasterLocked(now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// leadPlaysLocked: the deck that is Engine's master plays. A CDJ can have the number of that deck, then another of our players speaks for it.
+// Caller holds r.mu.
+func (r *exportRun) leadPlaysLocked() bool { return r.spokenLocked(r.masterPlayerLocked()).Playing }
+
+// masterGone: a player that was MASTER and has said nothing for so long has left the link (its keepalives count as long). For the tests.
+var masterGone = 10 * time.Second
+
+// masterLeftLocked gives MASTER back to our deck when the player that had it was switched off or its cable was pulled: it did not let go of
+// it, and it can come back under another number. Caller holds r.mu.
+func (r *exportRun) masterLeftLocked(now time.Time) {
+	for n, at := range r.masters {
+		if now.Sub(at) > masterGone {
+			delete(r.masters, n)
+		}
+	}
+	if r.yielded && r.handoff == 0 && len(r.masters) == 0 && r.leadPlaysLocked() {
+		r.yielded = false
+		r.wakeStatus()
+	}
 }
 
 func digit(c byte) bool { return c >= '0' && c <= '9' }
@@ -1818,6 +1839,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			old := r.player
 			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
+			r.masterLeftLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
