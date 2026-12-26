@@ -12760,9 +12760,11 @@ USB_PREPARING_BANNER = """
 			visible: root.scAmWhyShown && root.scAutoMixOn && root.scAmWhy !== "" && !root.messageBoxOpen
 			z: 900
 			anchors.horizontalCenter: parent.horizontalCenter
-			y: root.scDvsMissingShown ? 126 : 70
+			// In the free middle of the bar at the top: the song ends in half a minute, and its time and tempo stand right below. The bar of an upright
+			// screen is too low for it.
+			y: parent.width > parent.height ? 18 : root.scDvsMissingShown ? 126 : 70
 			height: scAmWhyLabel.implicitHeight + 24
-			width: Math.min(parent.width - 32, 760)
+			width: Math.min(parent.width - 32, scAmWhyLabel.implicitWidth + 48)
 			radius: 8
 			color: Style.surface03Color
 			border.width: 1

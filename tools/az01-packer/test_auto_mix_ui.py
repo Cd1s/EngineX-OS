@@ -266,6 +266,8 @@ assert.equal(u.root.scAmWhy, "")
         self.assertIn('enabled: false', banner)
         self.assertIn('visible: root.scAmWhyShown && root.scAutoMixOn && root.scAmWhy !== "" && !root.messageBoxOpen', banner)
         self.assertIn('text: root.scAmWhy', banner)
+        # The song on the deck ends in half a minute: its time and its tempo, from y = 80 on, stay in sight on every wide screen.
+        self.assertIn('y: parent.width > parent.height ? 18 :', banner)
         rows = {line.split("\t")[0]: line.rstrip("\n").split("\t") for line in (HERE.parent / "ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
         for text in ("Auto Mix: raise the fader of Deck %1", "Auto Mix: move the crossfader toward Deck %1"):
             self.assertEqual(len(rows[text]), 4, text)
