@@ -42,7 +42,7 @@ Connect your own turntables, put on a timecode record, and the track in the unit
 - SC LIVE 4 and SYSTEM ONE: the first turntable goes to AUX through a phono preamp and plays Deck 1. The second one goes straight to MIC 1 (left, white) and MIC 2 (right, red), without a preamp, and plays Deck 2. Both microphones are silent meanwhile.
 - Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE).
 
-Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
+Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 10 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
 
 **Works on**: PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [Read the guide](https://enginexdj.com/?lang=e#dvs)
 
@@ -319,34 +319,61 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r8 to r10
+## New in 5.4.0.6
+
+- **Songs play while they come in**: songs of SoundCloud, NetEase and your own server play a second or two after LOAD, on a slow line, too.
+- **SYNC follows a CDJ-3000**: when the CDJ is MASTER, press SYNC on your unit, and your deck takes its tempo and beat.
+- **DVS says why**: when a deck doesn't follow its record, one sentence on the screen tells you what to look at.
+- **Auto Mix tells you about the fader**: when the fader for the next song is still down, the screen says so in time.
+
+### New in 5.4.0.5 with r2 to r10
 
 - **A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card.
 - **Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours.
 - **Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover.
 - **Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs.
-
-### New in 5.4.0.5 and r2 to r7
-
 - **SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record.
-- **Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card.
 - **The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone.
-- **PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads.
 - **Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable.
 - **Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time.
 - **A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone.
-- **Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first.
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r10, r9, r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.6 and in 5.4.0.5 with r2 to r10</b></summary>
+
+### 5.4.0.6
+
+Decks on 5.4.0.5 (any r) or older update in `Settings → About / Update → Update`; your music, library and settings are kept. Update linked players together. The changes of 5.4.0.6 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.6: written by one list for the guide and the READMEs -->
+- **Songs of SoundCloud, NetEase and your own server play while they come in**: a song you load is on the deck after a second or two, also on a slow line, and the rest arrives while it plays. Before, the deck waited for the whole song. Hot cues and jumps work from the start, and the beat grid follows when the whole song is here. If the connection breaks off, the deck plays what it has and goes on by itself when the line is back; if the network is slower than the song, the deck says so.
+- **SYNC on your unit follows a CDJ**: when a CDJ on `Pro DJ Link` is MASTER, press SYNC on your deck. It takes the CDJ's tempo and beat and stays with it, also when the CDJ's tempo slider moves. Where the deck shows LEAD otherwise, you read who leads, for example "CDJ 1". Turn SYNC off, or switch the CDJ off, and the deck keeps the tempo it has. The beat a CDJ gets from your unit is more exact, too: it was up to about 20 ms late, now it is within about 4 ms of the sound. Tried on the test bench with the CDJ-3000's own software (3.22).
+- **DVS: a deck that doesn't follow its record says why**: only the left or only the right side of the record arrives (look at the needle, the headshell and the plug), the control record is not recognised, or there is ordinary music on the input and no control record. The screen says it in one sentence, and again with the next song you load; **Profile → Playback** and the Web Console show the same words.
+- **DVS: Key Lock holds when there is dust on the record**: a grain of dust or a small scratch in the control record could take Key Lock away for up to a second, which sounded like a quick jump in pitch. It no longer does, not even while the record runs down with the motor off, and your hand on it is felt at once as before. On PRIME 4 and PRIME 4+ with DVS on Deck 1, 2 or 3 the level stays, instead of going down with every mix and every hard beat. For that, a song on its own is 4 dB quieter than before: turn MASTER up a little, once. With `Headphone Gain` above +4 the headphones are louder than before.
+- **Auto Mix says which fader it is waiting for**: if the fader of the deck for the next song is down, or the crossfader stands on the other side, the screen says so about half a minute before the transition. Move it, and the next song still comes in on the beat. Before, Auto Mix just went on without a transition and without a word.
+- **A song that has just started is never replaced**: when you send a song to a deck from the Web Console and press PLAY there in the second before it arrives, the song that plays goes on playing now. The same when a streamed song is exchanged for its version with Stems.
+- **Auto Mix in the middle of a set**: a deck whose song you have played is free for the next song, also when you played it before you switched Auto Mix on. On units with two decks there was no free deck then, and Auto Mix went on without a transition. When you light SYNC yourself, the song now goes back to its own tempo after the transition, too. Thanks to cinetheatre2-cpu for the report.
+- **Songs with a cover from a rekordbox stick are in History again**: since 5.3.0.5 r2, a song with cover art that you played from a rekordbox stick was missing from History. It's written now, with its cover. Songs you played before the update can't be added afterwards. This was EngineX's own mistake, sorry.
+- **A rekordbox stick that is full shows its songs, too**: with no room on it for the library Engine needs, it looked empty. That library is kept on the unit now: your playlists, songs and the cues you set are there, and the stick stays as it is. Once it has room, the library moves onto it by itself. The Source page says "Full: library on this unit".
+- **rekordbox 7 sticks: no memory cue that you didn't set**: when you loaded a song without a beat grid and ejected the stick, its memory cue had a second one right behind it afterwards, in rekordbox, too. That no longer happens. One that is there already can be deleted in rekordbox.
+- **Loudness values come back after a new export**: when Engine DJ had written a card or stick anew, `Track Gain on Load` took every song for a new one and measured it again, a day and more with a large library. The unit now knows a song by its file as well: after three measured songs all the others have their old values back, each checked once more when you first load it. The same for a FAT32 drive when the unit's time zone changes. Thanks to apiccione76 for the report.
+- **Linked players: the other player's waveform stays**: with `Show Linked Player` on, a song playing on the other unit could vanish from your screen and come back when that unit's screen was busy for more than two seconds. Its waveform stays now and runs on. Both players need this version.
+- **Two linked players, two decks: `Deck Role` 1 and 2 keep the Layer button**: with `Show Linked Player` on and `2 Decks`, choosing 1 or 2 took the Layer button away. Now 1 is the same as 1+3 and 2 the same as 2+4, with both layers. Thanks to Diamonddoge2142 for the report.
+- **A rekordbox stick in the other player: its list has the small waveforms, too**: with two linked players and one rekordbox stick, the player without the stick never had waveforms in the song list. It gets the same ones from the player with the stick now, in every `Waveform Style` but `RGB`. Both players need this version. Thanks to Kadokss for the report.
+- **A loaded song keeps its small waveform in the list**: on a rekordbox stick your unit had never seen before, a song on a deck could lose its small waveform in the list about half a minute into playing, although the deck showed it. It stays now.
+- **One damaged song no longer stops the unit**: when a song's beat grid or waveform in the library was damaged (written by other software, or by a bad card), the official software could crash at LOAD, or load no more songs at all afterwards. The unit now uses what can still be read: the song keeps its hot cues and loops, and the others play on.
+- **A stick you plug back in no longer goes missing from Source**: when a song was sent to a deck in the second or two while its stick was out or just being plugged in (from the Web Console, for example), the official software made up an empty library for it inside the unit, and the stick was missing from Source the next time. That no longer happens. The stick itself was never damaged.
+- **History gets the BPM and key it missed**: a song whose analysis was not ready when you played it (a new one on a slow line, for example) no longer stays in History without BPM, key and waveform; they are added the next time you plug in the drive, or at the unit's next start when you played without one.
+- **Stems on a Mac with one double-click**: the `stems` folder of the installer package has three new files. `STEMS-LAN` makes High quality Stems for the units in your network, `STEMS-SD` the Stems of the songs on an SD card or USB drive, and `STEMS-REMOTE` serves a unit that is somewhere else. The Mac stays awake meanwhile. Made and shared by Andrea Piccione, thank you!
+- **Second generation, straight into Computer Mode: VIEW is heard for longer**: with `Start in Computer Mode` on `With the VIEW button` the unit listens from the moment the EngineX picture appears, not only in the last three seconds before the DJ software starts.
 
 ### 5.4.0.5 r10
 
 Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r10 were tested with the real Engine software on our test bench, not on a real unit yet.
 
 <!-- NEW-IN-5.4.0.5-r10: written by one list for the guide and the READMEs -->
-- **A CDJ-3000 beside your unit**: with `Pro DJ Link` on, a CDJ-3000 shows the rekordbox stick in your unit with the same categories, in the same order, as in its own port. New are KEY with the matching keys, GENRE, BPM, RATING, COLOR, LABEL, YEAR and HISTORY, and SEARCH takes several words. An Engine drive shows its stars, years and dates there. Your screen has the right length for the song on the CDJ's deck, and a large library on the CDJ is read only once; before, it could be read again and again while title and waveform never came. Tried on the test bench with the CDJ-3000's own software (3.22). Still missing on the CDJ: FOLDER, DATE ADDED and MATCHING. MASTER goes over both ways when you press the button, and BEAT SYNC on the CDJ follows your deck; SYNC on your unit doesn't follow a CDJ yet.
+- **A CDJ-3000 beside your unit**: with `Pro DJ Link` on, a CDJ-3000 shows the rekordbox stick in your unit with the same categories, in the same order, as in its own port. New are KEY with the matching keys, GENRE, BPM, RATING, COLOR, LABEL, YEAR and HISTORY, and SEARCH takes several words. An Engine drive shows its stars, years and dates there. Your screen has the right length for the song on the CDJ's deck, and a large library on the CDJ is read only once; before, it could be read again and again while title and waveform never came. Tried on the test bench with the CDJ-3000's own software (3.22). Still missing on the CDJ: FOLDER, DATE ADDED and MATCHING. MASTER goes over both ways when you press the button, and BEAT SYNC on the CDJ follows your deck. Since 5.4.0.6, SYNC on your unit follows a CDJ too.
 - **DVS: hold the record, let it go, and the first beat is whole**: after a hold of more than two seconds the start of the song used to be hurried. Now it goes with the record from the very first moment, and with SLIP on the song goes on underneath, however long you hold it. Songs loaded in quick succession are all heard at once, too, and `Track start` no longer begins too early when the needle slides over the first grooves.
 - **Stems: Shift + arrow, one press, one echo**: with `Stems FX Pads` on, `Shift` + left arrow in the Stems pad mode leaves only the vocals, and the whole instrumental rings out in one echo on the beat; `Shift` + right arrow does the opposite. Press again to bring everything back. On the 32-bit models with arrow buttons beside the pads; PRIME 4 G2 and SYSTEM ONE have it from the official software. Thanks to apiccione76 for the idea.
 - **On Air Mode comes on earlier**: with the official `On Air Mode` on, the platter takes the deck's colour at about 2 out of 10 on the channel fader; the official software waits until about 4. On PRIME 4, PRIME 4+, PRIME 4 G2 and the SC5000 and SC6000 series. The players follow the X1800 or X1850 you have connected; where its fader changes the colour depends on its CONTOUR knob.
@@ -509,7 +536,7 @@ New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks o
 
 <!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
 - **DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX (two since r8). Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit.
-- **DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter.
+- **DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter (10 dB since 5.4.0.6).
 - **DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored. SC LIVE 4 and SYSTEM ONE offer it for Deck 1 only (since r8 for Deck 2, too).
 - **48 kHz straight out on SC5000 and SC6000**: `Profile → Playback → Output Resampler` has a third choice, `48 kHz Direct`. Engine works at 48 kHz inside, and with this choice nothing is converted on the way to the outputs. It is off by default and restarts Engine. On a real SC5000M a recorder locks to the digital output at 48 kHz without a glitch. If the sound is missing, slow or noisy, choose `5.4 Sinc` again.
 - **Echo on the EQ knobs**: with `Profile → Playback → Stems EQ Mode` and `Stems FX Pads` both on, an EQ knob turned down quickly takes its part out and leaves its echo on the beat, as the pads do: high for the vocals, mid for melody and bass, low for the drums. A slow turn is a plain fade. Turn it up and the part is back at once (32-bit models with a mixer).
@@ -568,7 +595,7 @@ Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`;
 
 - **Folders open much faster**: the first opening of a folder after a start took up to a minute, longer still in the official version; in our tests 632 tracks now need 5 seconds instead of 33.
 - **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still.
-- **DVS on PRIME 4 / PRIME 4+ takes two turntables, on CH3 and CH4**; until now only CH4 worked. While a deck other than Deck 4 has DVS on, the decks play 6 dB quieter.
+- **DVS on PRIME 4 / PRIME 4+ takes two turntables, on CH3 and CH4**; until now only CH4 worked. While a deck other than Deck 4 has DVS on, the decks play 6 dB quieter (10 dB since 5.4.0.6).
 - **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
 - **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
 - **PRIME 4 / PRIME 4+**: a channel's level meter no longer keeps its last lights when you switch the channel from LINE back to USB.

@@ -134,9 +134,9 @@ window.ENGINEX_INTRO = {
         "by": { "s": "一位 PRIME 4 用户，两台唱机", "t": "一位 PRIME 4 使用者，兩台唱盤", "e": "A PRIME 4 owner, two turntables" }
       },
       "note": {
-        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。SC LIVE 4 背面的 `MIC 2 / AUX` 开关请放在 MIC 2：一位用户在真机上测过，AUX 输入此时照常工作。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
-        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。SC LIVE 4 背面的 `MIC 2 / AUX` 開關請放在 MIC 2：一位使用者在實機上測過，AUX 輸入此時照常運作。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
-        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
+        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。SC LIVE 4 背面的 `MIC 2 / AUX` 开关请放在 MIC 2：一位用户在真机上测过，AUX 输入此时照常工作。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 10 dB；ZONE 开启时 DVS 只用 CH4。",
+        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。SC LIVE 4 背面的 `MIC 2 / AUX` 開關請放在 MIC 2：一位使用者在實機上測過，AUX 輸入此時照常運作。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 10 dB；ZONE 開啟時 DVS 只用 CH4。",
+        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 10 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
       },
       "on": { "s": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "t": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "e": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE" }
     },
@@ -560,51 +560,61 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "5.4.0.5 r8 至 r10 的新内容", "t": "5.4.0.5 r8 至 r10 的新內容", "e": "New in 5.4.0.5 r8 to r10" },
+    "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
     "items": [
       {
-        "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
-        "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
-        "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
+        "s": "**歌曲边下载边播放**：SoundCloud、网易云和你自己服务器上的歌曲，载入一两秒后就能播放，网络慢时也一样。",
+        "t": "**歌曲邊下載邊播放**：SoundCloud、網易雲和你自己伺服器上的歌曲，載入一兩秒後就能播放，網路慢時也一樣。",
+        "e": "**Songs play while they come in**: songs of SoundCloud, NetEase and your own server play a second or two after LOAD, on a slow line, too."
       },
       {
-        "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
-        "t": "**自動混音，所有機型**：在控制中心的 `連續播放` 旁邊選擇它，歌單的下一首就會對著拍子進歌。碰一下推桿或轉盤，就由你接管。",
-        "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
+        "s": "**SYNC 可以跟随 CDJ-3000**：CDJ 是 MASTER 时，在碟机上按 SYNC，碟轨就跟上它的速度和拍子。",
+        "t": "**SYNC 可以跟隨 CDJ-3000**：CDJ 是 MASTER 時，在播放機上按 SYNC，碟軌就跟上它的速度和拍子。",
+        "e": "**SYNC follows a CDJ-3000**: when the CDJ is MASTER, press SYNC on your unit, and your deck takes its tempo and beat."
       },
       {
-        "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
-        "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
-        "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
+        "s": "**DVS 会说明原因**：碟轨不跟随唱片时，屏幕用一句话告诉你要检查什么。",
+        "t": "**DVS 會說明原因**：碟軌不跟隨唱片時，螢幕用一句話告訴你要檢查什麼。",
+        "e": "**DVS says why**: when a deck doesn't follow its record, one sentence on the screen tells you what to look at."
       },
       {
-        "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
-        "t": "**SYSTEM ONE 與 SC LIVE 4：兩台唱盤**：第一台接 AUX，第二台接兩個麥克風輸入。",
-        "e": "**Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs."
+        "s": "**自动混音会提醒推子**：下一首歌要用的推子没有推起时，屏幕会及时说明。",
+        "t": "**自動混音會提醒推桿**：下一首歌要用的推桿沒有推起時，螢幕會及時說明。",
+        "e": "**Auto Mix tells you about the fader**: when the fader for the next song is still down, the screen says so in time."
       }
     ],
     "before": {
-      "title": { "s": "5.4.0.5、r2 至 r7 的新内容", "t": "5.4.0.5、r2 至 r7 的新內容", "e": "New in 5.4.0.5 and r2 to r7" },
+      "title": { "s": "5.4.0.5（含 r2 至 r10）的新内容", "t": "5.4.0.5（含 r2 至 r10）的新內容", "e": "New in 5.4.0.5 with r2 to r10" },
       "items": [
+        {
+          "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
+          "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
+          "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
+        },
+        {
+          "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
+          "t": "**自動混音，所有機型**：在控制中心的 `連續播放` 旁邊選擇它，歌單的下一首就會對著拍子進歌。碰一下推桿或轉盤，就由你接管。",
+          "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
+        },
+        {
+          "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
+          "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
+          "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
+        },
+        {
+          "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
+          "t": "**SYSTEM ONE 與 SC LIVE 4：兩台唱盤**：第一台接 AUX，第二台接兩個麥克風輸入。",
+          "e": "**Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs."
+        },
         {
           "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",
           "t": "**唱盤也能用 SLIP 和 Loop Roll**：放手後，歌曲就在它本來該到的位置，和沒有唱片的碟軌一樣。",
           "e": "**SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record."
         },
         {
-          "s": "**存储卡和 U 盘可以干净地拔出**：碟轨上有带 Stems 的歌曲时也能弹出；关机后 Windows 不再提示修复存储卡。",
-          "t": "**記憶卡和隨身碟可以乾淨地拔出**：碟軌上有帶 Stems 的歌曲時也能退出；關機後 Windows 不再提示修復記憶卡。",
-          "e": "**Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card."
-        },
-        {
           "s": "**网页控制台记得你的手机**：保持登录，可以用自己的 PIN 打开，还能把碟机的设置存成手机上的一个文件。",
           "t": "**網頁主控台記得你的手機**：保持登入，可以用自己的 PIN 開啟，還能把播放機的設定存成手機上的一個檔案。",
           "e": "**The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone."
-        },
-        {
-          "s": "**PRIME 4 G2 与 SYSTEM ONE：麦克风 Echo 跟拍**：按主导碟轨的 1/4、1/2、3/4 或 1 拍重复。",
-          "t": "**PRIME 4 G2 與 SYSTEM ONE：麥克風 Echo 跟拍**：按主導碟軌的 1/4、1/2、3/4 或 1 拍重複。",
-          "e": "**PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads."
         },
         {
           "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
@@ -620,11 +630,6 @@ window.ENGINEX_INTRO = {
           "s": "**自定义打击垫模式**：每个打击垫都有自己的功能，例如 Cue、循环、Roll、跳拍或某个分轨，在手机上设置。",
           "t": "**自訂打擊墊模式**：每個打擊墊都有自己的功能，例如 Cue、循環、Roll、跳拍或某個分軌，在手機上設定。",
           "e": "**A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone."
-        },
-        {
-          "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
-          "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
-          "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
         }
       ]
     },
