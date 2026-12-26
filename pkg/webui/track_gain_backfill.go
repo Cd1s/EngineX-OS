@@ -249,7 +249,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			if ok {
 				other++
 			}
-			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true}) {
+			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true, mdb: mdb}) {
 				q.mu.Lock()
 				q.bf.total++
 				q.mu.Unlock()

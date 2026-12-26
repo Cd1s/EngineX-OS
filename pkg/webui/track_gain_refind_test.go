@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"hash/crc32"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -333,6 +335,56 @@ func TestTrackGainReadingsStayWhenTheTimeZoneMovesTheFiles(t *testing.T) {
 		d.rest(t)
 		if n := d.measured(); n != 8 {
 			t.Fatalf("files moved by %s: %d songs measured again", off, n-8)
+		}
+	}
+}
+
+// A card pulled while "Analyze loudness" runs ends the run with one line in the log, not with one for each song (1,243 of them in the log of
+// discussion 554) and not with thousands of errors on the screen. Back in the unit, the next run goes on where this one was.
+func TestTrackGainBackfillEndsWhenTheCardIsPulled(t *testing.T) {
+	media := t.TempDir()
+	vol, away := filepath.Join(media, "CARD"), filepath.Join(t.TempDir(), "CARD")
+	names, songs := rfSongs(40)
+	rfCard(t, vol, rfUUID, 1, time.Date(2026, 11, 2, 14, 3, 20, 0, time.UTC), names, songs)
+	d := newRfDeck(t, media)
+	quick, pulled := d.q.measure, false
+	d.q.measure = func(p string, tk analyzer.Ticker) (analyzer.FileLoudness, error) {
+		fl, err := quick(p, tk)
+		if d.measured() == 5 && !pulled {
+			pulled = true
+			if err := os.Rename(vol, away); err != nil {
+				t.Error(err)
+			}
+		}
+		return fl, err
+	}
+	l := &tdLog{}
+	was := log.Writer()
+	log.SetOutput(l)
+	defer log.SetOutput(was)
+	d.s.startBackfill(d.q)
+	d.rest(t)
+	st := d.q.backfillStatus()
+	if st.State != "canceled" || st.Failed > 1 || st.Queued != 0 || d.measured() != 5 {
+		t.Errorf("after the pull: %+v, %d measured", st, d.measured())
+	}
+	if n := strings.Count(l.String(), "no such file"); n > 2 {
+		t.Errorf("%d lines about missing files", n)
+	}
+	if !strings.Contains(l.String(), "CARD was taken out: ") {
+		t.Errorf("the log says nothing about the card:\n%s", l.String())
+	}
+	if err := os.Rename(away, vol); err != nil {
+		t.Fatal(err)
+	}
+	d.s.startBackfill(d.q)
+	d.rest(t)
+	if st := d.q.backfillStatus(); st.State != "done" || st.Failed != 0 || d.measured() > 41 {
+		t.Errorf("with the card back: %+v, %d measured in all", st, d.measured())
+	}
+	for i, n := range names {
+		if !d.has(t, vol, rfUUID, int64(i+1), n) {
+			t.Errorf("%s has no reading", n)
 		}
 	}
 }
