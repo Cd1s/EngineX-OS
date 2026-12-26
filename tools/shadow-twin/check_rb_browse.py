@@ -201,8 +201,12 @@ class Browse(Bench):
         twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
         time.sleep(1.0)
         for _ in range(4):  # a list that is still being filled puts its cursor back to the top
-            rows = self.list_rows(0, tracks)
-            at = next(i for i, row in enumerate(rows["rows"]) if row.get(FILE) == file)
+            for first in range(0, tracks, 200):  # all 3,000 rows in one go took a busy build host longer than an answer may
+                rows = self.list_rows(first, 200)
+                at = next((first + i for i, row in enumerate(rows["rows"]) if row.get(FILE) == file), None)
+                if at is not None:
+                    break
+            assert at is not None, f"{file} is not in the list"
             twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{rows["who"]}/CurrentIndex").unnormalized = {at}; "row"')
             time.sleep(0.5)
             twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
