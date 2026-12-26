@@ -38,6 +38,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **Linked players: a lane stays while the other player's screen is busy (found in simulated DJ sets)** | `pkg/webui/shadow.go`, `engine_watch_linux.go`, `tools/shadow-twin/dj_set.py` | 1393 | 47fc4cbdb, 12943a06b, 2f5b180dd, 13c7127aa | none reported by an owner |
 | **#590, Auto Mix: a deck whose song was played before is free; SYNC lit by the DJ; one line in the log** | `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `tools/az01-packer/auto-mix-driver.py` | 1394–1396 | e32afa06b, 6ff9ba7f2 | its reporter's Mixstream Pro Go |
 | **A drive that is missing from Source, a song without its cues after a load while the drive was out (found while hunting)** | `tools/ui-mod/engine_ui_hook.c`, `tools/az01-packer/*-sandbox.sh` | 1397 | 52f34f0d2, f18d81db3 | none reported by an owner |
+| **Loudness values found again by the file: only for their own songs, and measured at the first LOAD (discussion 554; found by the last reading)** | `pkg/webui/track_gain_refind.go`, `track_gain_queue.go`, `pkg/analyzer/loudness_*.go` | 1398–1399 | 234be1a9c | none reported by an owner |
 
 ## 1b. Deferred to the next update
 
