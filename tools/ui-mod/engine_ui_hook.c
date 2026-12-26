@@ -5048,6 +5048,9 @@ struct engine_build {
     // How near its clock a synced deck has to be: the 0.0002 beats in the function that holds it there, once a block (64 bit: the instruction that loads
     // the number, and where in the same page of numbers 0.000002 stands).
     uint32_t sync_near_at, sync_nearer_at;
+    // On Air Mode: the channel's level from which on the platter takes the deck's colour (32 bit: the number behind the function's code; 64 bit: the two instructions
+    // that make it). 0: not verified, not installed.
+    uint32_t on_air_at;
     uint32_t double_fn; // what a deck does with the event of an Instant Double (InstantDoubleModifier): it jumps to the place the event names
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
@@ -10073,7 +10076,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
                                    0x0d, 0x04, 0x82, 0xd2, 0xfd, 0x03, 0x00, 0x91},
      .loop_mult_div_site = 0x1a25438, .sync_on_jump_site = 0x18d9aec,
-     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .sync_nearer_at = 0x1eda908,
+     .sync_step_slot = 0x2e2dd00, .sync_step_fn = 0xfa0e40, .sync_reset_fn = 0xf98ce8, .sync_ask_fn = 0xfc3644, .sync_ask_own_fn = 0xfccf0c, .sync_near_at = 0x18e251c, .double_fn = 0x18b1380, .on_air_at = 0xe44314, .sync_nearer_at = 0x1eda908,
      .keylock_vtable = 0x2e73b50, .keylock_core_vtable = {0x2f277e8, 0x2f27358, 0x2f279e8}, .keylock_curve_fn = {0x1dc3808, 0x1db7f18, 0x1dc4e00},
      .keylock_reader_vtable = 0x2e2fc38, .keylock_begin_fn = 0x18c9728, .keylock_tempo_fn = 0x18c9fa8, .keylock_read_fn = 0x18ca140, .keylock_resampler_vtable = 0x2e66be8, .keylock_anew_fn = 0x1930c40,
      .mic_echo_vtable = 0x2e31b28, .mic_echo_on_fn = 0x1881ba4, .mic_echo_off_fn = 0x1881c20, .mic_echo_inner_vtable = 0x2e31248, .mic_echo_list_vtable = 0x2e1f8f8,
@@ -10296,7 +10299,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
-     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904,
+     .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904, .on_air_at = 0xda0688,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_read_fn = 0x184fc3c, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
      .wf_start_slot = 0x2cec5f0, .wf_start_fn = 0xf2fdd4,
@@ -10372,7 +10375,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
-     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30,
+     .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30, .on_air_at = 0xdaa128,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_read_fn = 0x189b754, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
      .wf_start_slot = 0x2d6e468, .wf_start_fn = 0xf3e8c8,
@@ -10769,6 +10772,29 @@ static void install_sync_near(uintptr_t base, size_t page) {
     if (memcmp((const void *)at, &official, sizeof official)) return;
 #endif
     if (try_patch_bytes(HF_SYNC_PHASE, at, &code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: synced decks are held on the same sample\n");
+}
+
+/* On Air Mode (#585): a channel is on air from a tenth of full level on. That is behind the fader's curve, so the platter changes colour at 41 % of the fader's way and a song
+ * can be heard long before. At this level it changes at a fifth of the way: low enough to tell what is heard, high enough for a fader that is touched by accident. The
+ * function sets the platter's colour and nothing else. A closed fader, and a crossfader on the other side, are 0 and stay grey. */
+static const float on_air_official = 0.1f, on_air_level = 0.008f; // step 25 of the fader's 127
+
+static void install_on_air(uintptr_t base, size_t page) {
+    if (!build || !build->on_air_at || !hf_on(HF_ON_AIR)) return;
+    const uintptr_t at = base + build->on_air_at;
+    uint32_t stock, ours;
+    memcpy(&stock, &on_air_official, 4);
+    memcpy(&ours, &on_air_level, 4);
+#if defined(__aarch64__)
+    // mov w0, #low half; movk w0, #high half, lsl #16; fmov s1, w0; fcmpe s8, s1; b.mi
+    const uint32_t *p = (const uint32_t *)at, code[2] = {0x52800000u | (ours & 0xffffu) << 5, 0x72a00000u | (ours >> 16) << 5};
+    if (p[0] != (0x52800000u | (stock & 0xffffu) << 5) || p[1] != (0x72a00000u | (stock >> 16) << 5) || p[2] != 0x1e270001u || p[3] != 0x1e212110u || (p[4] & 0xff00001fu) != 0x54000004u) return;
+#else
+    // the number stands behind the function's code; vldr s15, [pc, #n] reads it, then vcmpe.f32 s16, s15; vmrs APSR_nzcv, fpscr; bpl
+    const uint32_t code = ours, *p = (const uint32_t *)(at - (build->on_air_at == 0xda0688 ? 480 : 484));
+    if (memcmp((const void *)at, &stock, 4) || p[0] != (0xeddf7a00u | (uint32_t)((at - (uintptr_t)p - 8) / 4)) || p[1] != 0xeeb48ae7u || p[2] != 0xeef1fa10u || (p[3] & 0xff000000u) != 0x5a000000u) return;
+#endif
+    if (try_patch_bytes(HF_ON_AIR, at, &code, sizeof code, page)) fprintf(stderr, "engine-ui-hook: On Air Mode: the platter has the deck's colour from a fifth of the fader's way on\n");
 }
 
 /* A double lands on the very sample (sp_double). Its handler only works out how far away the named place is and goes on to the jump that all modifiers of
@@ -11739,6 +11765,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
     install_recorder_buffer_guard(base, page);
     install_autoloop_sync_fix(base, page);
     install_sync_phase(base, page);
+    install_on_air(base, page);
     install_waveform_guards(base, page);
     install_battery_brightness_fix(base, page);
     // A group is applied only if every site of it is stock or already patched.

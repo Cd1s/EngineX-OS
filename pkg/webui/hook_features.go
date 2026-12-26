@@ -48,6 +48,7 @@ var hookFeatures = []hookFeature{
 	{Name: "four-deck", Group: "engine", About: "#49: 4-deck layout on players, MASTER rule for shadow decks (Gen-1 5.3.0)"},
 	{Name: "instant-double", Group: "engine", About: "#336 S17: treat missing or zero remote TrackLength as unknown on multi-unit Instant Double so local/Link tracks do not false-trigger Streaming quality mismatch"},
 	{Name: "limiter-menu", Group: "engine", About: "shows the hidden stock Master Limiter menu"},
+	{Name: "on-air", Group: "engine", About: "#585: On Air Mode (PRIME 4, 4+, 4 G2, SC5000/M, SC6000/M): the platter takes the deck's colour at a fifth of the channel fader's way, not at two fifths; a closed fader and a crossfader on the other side stay grey"},
 	{Name: "lc6000-usb-hub", Group: "engine", About: "#436, #356: enables Denon LC6000 Deck 3/4 on PRIME 4 G2 (JP24) and allows up to two LC6000 controllers through any USB port or powered hub on SC LIVE 4 / PRIME 4 / PRIME 4+ / PRIME 4 G2 (JP21, JP21X, JP22, JC11, JC11S, JP24)"},
 	{Name: "filesystems", Group: "drives", About: "unknown file systems and HFS+ allowed, config disableHfsPlus=0"},
 	{Name: "readonly-sticks", Group: "drives", About: "write-protected sticks are not ejected or reported read-only"},
