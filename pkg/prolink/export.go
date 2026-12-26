@@ -1629,6 +1629,23 @@ func (r *exportRun) peerMasterLocked(now time.Time) bool {
 	return false
 }
 
+// masterGone: a player that was MASTER and has said nothing for so long has left the link (its keepalives count as long). For the tests.
+var masterGone = 10 * time.Second
+
+// masterLeftLocked gives MASTER back to our deck when the player that had it was switched off or its cable was pulled: it did not let go of
+// it, and it can come back under another number. Caller holds r.mu.
+func (r *exportRun) masterLeftLocked(now time.Time) {
+	for n, at := range r.masters {
+		if now.Sub(at) > masterGone {
+			delete(r.masters, n)
+		}
+	}
+	if r.yielded && r.handoff == 0 && len(r.masters) == 0 && r.deckLocked(r.masterPlayerLocked()).Playing {
+		r.yielded = false
+		r.wakeStatus()
+	}
+}
+
 func digit(c byte) bool { return c >= '0' && c <= '9' }
 
 // receiveBeats passes CDJ-3000 absolute position packets straight to Observe:
@@ -1818,6 +1835,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			old := r.player
 			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
+			r.masterLeftLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()

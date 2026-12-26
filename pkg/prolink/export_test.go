@@ -1443,6 +1443,51 @@ func TestACDJGetsMasterBesideTheBridge(t *testing.T) {
 	}
 }
 
+// A CDJ that is MASTER is switched off while our deck plays beside it. It cannot let go of MASTER, and when it is back it can have another
+// number: our deck has MASTER by then, or a CDJ with BEAT SYNC finds nobody to follow (#579).
+func TestMasterComesBackFromACDJThatIsSwitchedOff(t *testing.T) {
+	old := masterGone
+	masterGone = 400 * time.Millisecond
+	defer func() { masterGone = old }()
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	cfg := testExportConfig(root)
+	cfg.IP = net.IPv4(127, 63, 92, 1)
+	for _, at := range []*string{&cfg.DBAddr, &cfg.PortmapAddr, &cfg.DiscoveryAddr, &cfg.StatusAddr} {
+		*at = "127.63.92.1:0"
+	}
+	e := NewExporter(cfg)
+	defer func() { e.Close() }() // before masterGone is set back
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 2*time.Second)
+	r := e.run
+	cdj := net.IPv4(127, 63, 92, 2)
+	says := func(number, flags byte) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.heardLocked(cdj, peerStatus(number, "CDJ-3000", flags, 0, 0xff, 1))
+	}
+	ours := func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.masterLocked(time.Now()) }
+	says(1, 0xe4)
+	e.LeaveMaster()
+	e.SetDeck(ExportDeck{Playing: true, Master: true, BPM: 128})
+	for until := time.Now().Add(1800 * time.Millisecond); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		if says(1, 0xe4); ours() { // longer than our own look at the link takes
+			t.Fatal("MASTER taken from a CDJ that is there")
+		}
+	}
+	for until := time.Now().Add(3 * time.Second); !ours(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the CDJ is off, and nobody is MASTER")
+		}
+	}
+	if says(2, 0xc4); !ours() {
+		t.Fatal("the CDJ is back as player 2, and nobody is MASTER")
+	}
+}
+
 // peerStatus is another player's status packet as far as the handoff reads it.
 // rekordbox's Link panel showed our paused deck (player 3) as MASTER, and MASTER on
 // rekordbox's own deck did nothing (left deck, 2026-11-17): the export answered a
