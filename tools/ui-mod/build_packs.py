@@ -25650,7 +25650,33 @@ def edits(dev: bool):
             '        repeat: true\n'
             '        onTriggered: { scAsked = scAsked + 1; scAskMixer() }\n'
             '        onRunningChanged: if (!running) scAsked = 0\n'
-            '    }\n',
+            '    }\n'
+            # One short line at every change for the log each unit can save (#583): how far this player has come with the mixer. No ids and no
+            # addresses: a channel is mine, another player's, nobody's (-) or not told (?).
+            '    readonly property QObjProperty pScMe: Planck.getProperty("/Network/NetworkId")\n'
+            '    readonly property string scMe: pScMe && pScMe.translator ? pScMe.translator.string : ""\n'
+            '    readonly property QObjProperty pScNumber: Planck.getProperty("/Client/Preferences/Player")\n'
+            '    readonly property QObjProperty pScChannel1: scChannel(1)\n'
+            '    readonly property QObjProperty pScChannel2: scChannel(2)\n'
+            '    readonly property QObjProperty pScChannel3: scChannel(3)\n'
+            '    readonly property QObjProperty pScChannel4: scChannel(4)\n'
+            '    function scChannel(n) { return scMixer !== "" ? Planck.getProperty("/RemoteState/%1/RemoteProperties/Mixer/ChannelAssignment%2".arg(scMixer).arg(n)) : null }\n'
+            '    function scOwner(p) {\n'
+            '        if (!p || !p.translator) return "?"\n'
+            '        let told = String(p.translator.string)\n'
+            '        if (told === "") return "?"\n'
+            '        try { told = String(JSON.parse(told).string) } catch (e) {} // another unit\'s value comes as {"string": ..., "type": 8}\n'
+            '        const who = told.split(",")\n'
+            '        return !who[0] ? "-" : (who[0] === scMe ? "mine:" : "other:") + (who[1] === "2" ? "B" : "A")\n'
+            '    }\n'
+            '    readonly property string scLine: "mixer=" + (scMixer !== "" ? "known" : "none") + " channels=" + Planck.engineConnect.numberOfMixerChannels\n'
+            '        + " assigned=" + [pScChannel1, pScChannel2, pScChannel3, pScChannel4].map(scOwner).join("/")\n'
+            '        + " asked=" + (scAsked < 6 ? scAsked : "6+") + " page=" + (startConnectTo.length > 0 ? "open" : "closed")\n'
+            '        + " player=" + (pScNumber && pScNumber.translator ? pScNumber.translator.string : "?")\n'
+            '        + " role=" + (typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : "stock")\n'
+            '        + (typeof root !== "undefined" && root && root.scRoleConflict ? " conflict=yes" : "")\n'
+            '    property Timer scTell: Timer { interval: 1000; onTriggered: console.warn("EngineX connect " + scLine) }\n'
+            '    onScLineChanged: scTell.restart()\n',
         ),
     ]
     # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no
