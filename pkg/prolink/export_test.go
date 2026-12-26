@@ -1402,6 +1402,47 @@ func TestExportBeatPortTakesBroadcasts(t *testing.T) {
 	}
 }
 
+// rb-bridge listens on the beat port as well, on every address, and in a unit it can have opened it after the export. A CDJ sends its request for
+// MASTER to our address alone, and gets its answer (#579: pressed on a CDJ-3000, it asked four times and gave up).
+func TestACDJGetsMasterBesideTheBridge(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	cfg := testExportConfig(root)
+	cfg.IP, cfg.BeatAddr, cfg.Observe = net.IPv4(127, 63, 91, 1), "0.0.0.0:0", func(Device) {}
+	e := NewExporter(cfg)
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 2*time.Second)
+	port := e.run.beat.LocalAddr().(*net.UDPAddr).Port
+	bridge, err := listenLinkUDP(net.JoinHostPort("0.0.0.0", strconv.Itoa(port)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 91, 2), Port: 50001})
+	if err != nil {
+		t.Skip("beat port:", err)
+	}
+	defer cdj.Close()
+	e.SetDeck(ExportDeck{Playing: true, Master: true, BPM: 128})
+	if _, err := cdj.WriteToUDP((&exportRun{player: 2}).handoffPacket(0x26, 0x28), &net.UDPAddr{IP: cfg.IP, Port: port}); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(2 * time.Second); ; {
+		_ = cdj.SetReadDeadline(until)
+		b := make([]byte, 128)
+		n, _, err := cdj.ReadFromUDP(b)
+		if err != nil {
+			t.Fatalf("no answer to the CDJ's request: %v", err)
+		}
+		if n == 0x2c && b[10] == 0x27 && b[0x21] == 4 && b[0x2b] == 1 {
+			break
+		}
+	}
+}
+
 // peerStatus is another player's status packet as far as the handoff reads it.
 // rekordbox's Link panel showed our paused deck (player 3) as MASTER, and MASTER on
 // rekordbox's own deck did nothing (left deck, 2026-11-17): the export answered a
