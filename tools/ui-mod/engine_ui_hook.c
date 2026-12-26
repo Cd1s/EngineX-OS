@@ -5851,6 +5851,7 @@ static void install_waveform_guards(uintptr_t base, size_t page) {
 static uint32_t stems_feature_jump[2];
 static uint32_t config_jump[2];
 static uint32_t shadow_sync_play_jump[2];
+static uint32_t layer_colours_jump[2];
 static uint32_t reverb_time_jump[2]; // #207 / #369, see reverb_time.h
 static uint32_t input_wait_jump[2]; // prepare_input_wait
 static uint32_t jog_wheel_jump[2];   // #391 JogWheelScratchControl mode==1, see jog_nudge.h
@@ -9721,6 +9722,48 @@ A32_ONLY static void prepare_shadow_sync_play(uintptr_t base, size_t page) {
     shadow_sync_play_jump[1] = (uint32_t)(uintptr_t)shadow_sync_play_code(site + 8, page);
 }
 
+// #583: an X1800 / X1850 asks every player for the colours of its two layers, /Client/Preferences/PlayerJogColorA and B, and as long as it does not have
+// them it does not tell the player its channels: Engine Connect showed None for every layer. Engine makes the two for isPlayer only, which our 4-deck layout
+// clears. They are links: the stock player's lead to the colours of Deck1 and Deck2. Here they are made at the same moment, by the same two functions, and
+// lead to the two decks this player has, so they follow every change of a colour by themselves.
+struct engine_string { const char *text; uint32_t size; char local[16]; }; // std::string, only read by both functions
+static void (*colour_link_make)(void **link, void *properties, const struct engine_string *path); // 0x16f4554
+static void (*colour_link_lead)(void *link, const struct engine_string *path); // 0x16f36f0
+
+static void layer_colours(char *preferences) {
+    static const char *const names[] = {"/Client/Preferences/PlayerJogColorA", "/Client/Preferences/PlayerJogColorB"};
+    static const char *const colours[] = {"/Engine/Deck1/Color", "/Engine/Deck2/Color", "/Engine/Deck3/Color", "/Engine/Deck4/Color"};
+    void **links = (void **)(preferences + 0xa4); // where the stock player keeps them, null for everybody else; released with the object
+    for (int i = 0; i < 2; i++) {
+        int deck = four_deck_route[i];
+        if (deck < 0) deck = (four_deck_route[0] + 2) & 3; // a player with one deck: its silent Layer B
+        const struct engine_string name = {names[i], (uint32_t)strlen(names[i]), ""}, colour = {colours[deck & 3], 19, ""};
+        if (links[i]) continue;
+        colour_link_make(&links[i], *(void **)(preferences + 0xc), &name);
+        if (links[i]) colour_link_lead(links[i], &colour);
+    }
+}
+
+AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+A32_ONLY static void prepare_layer_colours(uintptr_t base, size_t page) {
+    static const uint32_t branch[] = {0xe51b2108, 0xe5d2223e, 0xe3520000}, make[] = {0xe16d42f4, 0xe1cd60f8, 0xe1a06002}, lead[] = {0xe59f2540, 0xe59f3540, 0xe16d42f4};
+    if (!four_deck_pad_on || strcmp(build->name, "5.4.0")) return;
+    uintptr_t site = base + 0x1c9e8b0u; // the constructor of the preferences, for everybody who is not isPlayer; r5 is the object
+    if (memcmp((const void *)site, branch, sizeof branch) || memcmp((const void *)(base + 0x16f4554u), make, sizeof make) ||
+        memcmp((const void *)(base + 0x16f36f0u), lead, sizeof lead)) return;
+    colour_link_make = (void (*)(void **, void *, const struct engine_string *))(base + 0x16f4554u);
+    colour_link_lead = (void (*)(void *, const struct engine_string *))(base + 0x16f36f0u);
+    uint32_t code[] = {
+        0xe1a00005,             // mov r0, r5
+        0xe59fc014, 0xe12fff3c, // call layer_colours (the stack is aligned here: the constructor is between two calls)
+        0xe51b2108, 0xe5d2223e, // displaced: ldr r2, [fp, #-264]; ldrb r2, [r2, #0x23e]
+        0xe3a03000,             // mov r3, #0: it still held isPlayer
+        0xe51ff004, (uint32_t)(site + 8), (uint32_t)(uintptr_t)layer_colours,
+    };
+    layer_colours_jump[0] = 0xe51ff004;
+    layer_colours_jump[1] = (uint32_t)(uintptr_t)rx_code(code, sizeof code, page);
+}
+
 // #207 / #369: armhf uses the edit-table trampoline below. AZ04 uses its stock
 // 64-bit Effects::Reverb implementation. The A64 setter decompiles to:
 //   state->decay = param; state->inv_decay = 1 / param;
@@ -10162,6 +10205,8 @@ static const struct engine_edit edits_540[] = {
     {0xca3a40u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     // #49 SamplerOutput non-console fallback keeps Layer A / Layer B when isPlayer (+0x23d) is cleared
     {0x1a4ca28u, "\x4e\x01\x00\x1a", "\x4e\x01\x00\xea", 4, EDIT_ONE, HF_FOUR_DECK},
+    // #583 the colours an X1800 / X1850 asks a player for, in the 4-deck layout too
+    {0x1c9e8b0u, "\x08\x21\x1b\xe5\x3e\x22\xd2\xe5", (const char *)layer_colours_jump, 8, EDIT_ONE, HF_FOUR_DECK},
     // #207 Reverb (Classic) decay formula
     {0x1825ac8u, "\x67\x7a\x37\xee\x5f\x8a\x9f\xed", (const char *)reverb_time_jump, 8, EDIT_REVERB, HF_REVERB_TAIL},
     // #391 Outer-ring JogWheel PlayNudge (JP07/JP13) and MotorizedPlatter Motor-Off PlayNudge (JP08/JP14)
@@ -11764,6 +11809,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         // An unprepared trampoline is all zero: never write it.
         if (e->replacement == (const char *)stems_feature_jump && !stems_feature_jump[1]) continue;
         if (e->replacement == (const char *)shadow_sync_play_jump && !shadow_sync_play_jump[1]) continue;
+        if (e->replacement == (const char *)layer_colours_jump && !layer_colours_jump[1]) continue;
         if (e->replacement == (const char *)reverb_time_jump && !reverb_time_jump[1]) continue;
         if (e->replacement == (const char *)jog_wheel_jump && !jog_wheel_jump[1]) continue;
         if (e->replacement == (const char *)jog_motor_off_jump && !jog_motor_off_jump[1]) continue;
@@ -12028,6 +12074,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_config(base, page);
     AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't run player-only shadow sync either")
     prepare_shadow_sync_play(base, page);
+    AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
+    prepare_layer_colours(base, page);
     AZ04_EXEMPT("stock AZ04: native Effects::Reverb setter/process at 0x11985c0/0x1198320; live JP24 tail decays to the floor in 2.731 s with no runaway and no decay control exposed; #369 Off/5-8 s/8-12 s/Follow Knob are not offered on 64-bit (no safe control point found), and the Web Console hides them.")
     prepare_reverb_time(base, page);
     AZ04_EXEMPT("hardware N/A: AZ04 opens the card's input and output together, no start waits for the input")
