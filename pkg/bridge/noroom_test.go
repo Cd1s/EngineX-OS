@@ -1,0 +1,449 @@
+//go:build linux
+
+package bridge
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+)
+
+// stickTree is every file and folder under root with its content.
+func stickTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		if d.IsDir() {
+			out[rel] = "folder"
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		out[rel] = fmt.Sprintf("%x", sha256.Sum256(b))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func wantTree(t *testing.T, what string, was, now map[string]string) {
+	t.Helper()
+	for p := range was {
+		if now[p] != was[p] {
+			t.Errorf("%s: %s is changed or gone", what, p)
+		}
+	}
+	for p := range now {
+		if was[p] == "" {
+			t.Errorf("%s: %s is new", what, p)
+		}
+	}
+}
+
+func setFree(t *testing.T, bytes int64) {
+	t.Helper()
+	old := stickFree
+	t.Cleanup(func() { stickFree = old })
+	stickFree = func(string) (int64, bool) { return bytes, true }
+}
+
+func noRoomNotes(t *testing.T) {
+	t.Helper()
+	old := noRoomDir
+	t.Cleanup(func() { noRoomDir = old })
+	noRoomDir = filepath.Join(t.TempDir(), "run")
+}
+
+func askRoom(t *testing.T, mount, kept string) Room {
+	t.Helper()
+	a, err := AskRoom(context.Background(), mount, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func sqlFile(t *testing.T, file string, stmts ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, s := range stmts {
+		if _, err = db.Exec(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// Asked before anything is written, and answered with "from the unit" only for a stick that has no library and no room for one.
+func TestRoomIsNeverAskedOfAStickWithALibrary(t *testing.T) {
+	noRoomNotes(t)
+	mount := stick(t)
+	was := stickTree(t, mount)
+	for _, c := range []struct {
+		free int64
+		want Room
+	}{{0, RoomNone}, {200 << 10, RoomNone}, {1 << 20, RoomNone}, {3 << 20, RoomNone}, {8 << 20, RoomNone}, {20 << 20, RoomUsual}} {
+		setFree(t, c.free)
+		if a := askRoom(t, mount, ""); a != c.want {
+			t.Errorf("no library, %d KiB free: %d, want %d", c.free>>10, a, c.want)
+		}
+	}
+	wantTree(t, "the question alone", was, stickTree(t, mount))
+
+	// Its own library: never, whatever is free. The branch before asked here too, and hid the DJ's cues behind a new library.
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	testfixture.Write(t, dbDir(mount), "hm.db", []byte("Engine has opened it"))
+	was = stickTree(t, mount)
+	setFree(t, 0)
+	if a := askRoom(t, mount, ""); a != RoomUsual {
+		t.Errorf("full stick with its library: %d", a)
+	}
+	if a := askRoom(t, mount, t.TempDir()); a != RoomOwn {
+		t.Errorf("full stick with its library, the unit has one too: %d", a)
+	}
+	if res := mountNow(t, mount, MountOptions{OnDemand: true}); res.Added+res.Removed != 0 {
+		t.Errorf("full stick with its library: %+v", res)
+	}
+	wantTree(t, "a full stick with its library", was, stickTree(t, mount))
+}
+
+// An earlier version put the library on a stick with room for it and for nothing else: Engine could not open it and showed no song.
+func TestALibraryEngineCannotOpenIsShownFromTheUnit(t *testing.T) {
+	noRoomNotes(t)
+	mount := stick(t)
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	was, kept := stickTree(t, mount), t.TempDir()
+	for _, c := range []struct {
+		free int64
+		kept string
+		want Room
+	}{{0, "", RoomNone}, {60 << 10, "", RoomNone}, {0, kept, RoomNone}, {200 << 10, "", RoomUsual}, {200 << 10, kept, RoomOwn}} {
+		setFree(t, c.free)
+		if a := askRoom(t, mount, c.kept); a != c.want {
+			t.Errorf("%d KiB free, kept %q: %d, want %d", c.free>>10, c.kept, a, c.want)
+		}
+	}
+	wantTree(t, "a library Engine cannot open", was, stickTree(t, mount)) // it stays: a cue may be in it
+	// The library of a computer's Engine DJ is not the bridge's.
+	if err := os.Remove(filepath.Join(dbDir(mount), rbstate.SnapshotName)); err != nil {
+		t.Fatal(err)
+	}
+	setFree(t, 0)
+	if a := askRoom(t, mount, ""); a != RoomUsual {
+		t.Errorf("without the bridge's mark: %d", a)
+	}
+}
+
+func TestRoomOfAnEmptyLibraryAndOfOneTheUnitKeeps(t *testing.T) {
+	noRoomNotes(t)
+	mount, kept := stick(t), filepath.Join(t.TempDir(), "library-0000000000000000")
+	testfixture.Write(t, kept, "Database2/m.db", make([]byte, 5<<20))
+	sqlFile(t, filepath.Join(dbDir(mount), "m.db"), `CREATE TABLE Information(uuid TEXT)`, `INSERT INTO Information VALUES('e')`,
+		`CREATE TABLE Track(id INTEGER PRIMARY KEY AUTOINCREMENT)`, `CREATE TABLE Playlist(id INTEGER)`)
+	was := stickTree(t, mount)
+	setFree(t, 1<<20)
+	if a := askRoom(t, mount, ""); a != RoomNone {
+		t.Errorf("Engine's empty library, full: %d", a)
+	}
+	if a := askRoom(t, mount, kept); a != RoomNone {
+		t.Errorf("full, the unit has its library: %d", a)
+	}
+	setFree(t, 12<<20) // enough for a new one, not for the 5 MB on the unit: that one stays in use
+	if a := askRoom(t, mount, kept); a != RoomNone {
+		t.Errorf("room for a new library, but not for the unit's: %d", a)
+	}
+	setFree(t, 15<<20)
+	if a := askRoom(t, mount, kept); a != RoomMove {
+		t.Errorf("room for the unit's library: %d", a)
+	}
+	// Songs were played from the bare stick: the history Engine wrote there is not swept away with the empty library.
+	sqlFile(t, filepath.Join(dbDir(mount), "hm.db"), `CREATE TABLE HistorylistEntity(id INTEGER)`)
+	if a := askRoom(t, mount, kept); a != RoomMove {
+		t.Errorf("an empty history: %d", a)
+	}
+	sqlFile(t, filepath.Join(dbDir(mount), "hm.db"), `INSERT INTO HistorylistEntity VALUES(1)`)
+	if a := askRoom(t, mount, kept); a != RoomOwn {
+		t.Errorf("a history on the stick: %d", a)
+	}
+	if err := os.Remove(filepath.Join(dbDir(mount), "hm.db")); err != nil {
+		t.Fatal(err)
+	}
+	// What a job left half made on the stick counts as there; where the way goes over the unit after all, it goes.
+	testfixture.Write(t, mount, "Engine Library/Database2/"+nextDB, make([]byte, 300<<10))
+	setFree(t, 8<<20+100<<10+16*4096)
+	if a := askRoom(t, mount, ""); a != RoomUsual {
+		t.Errorf("a job goes on with what it has: %d", a)
+	}
+	setFree(t, 1<<20)
+	if a := askRoom(t, mount, ""); a != RoomNone {
+		t.Errorf("full with a job's leftovers: %d", a)
+	}
+	wantTree(t, "Engine's empty library", was, stickTree(t, mount))
+	sqlFile(t, filepath.Join(dbDir(mount), "m.db"), `INSERT INTO Track DEFAULT VALUES`)
+	if a := askRoom(t, mount, ""); a != RoomUsual {
+		t.Errorf("Engine DJ's library with one song: %d", a)
+	}
+}
+
+// smallStick is a real file system of that size with a rekordbox export and some of the DJ's own files.
+func smallStick(t *testing.T, kb, songs int) string {
+	t.Helper()
+	base := t.TempDir()
+	t.Setenv(rbstate.StageEnv, filepath.Join(base, "stage"))
+	mount := filepath.Join(base, "stick")
+	if err := os.MkdirAll(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mount("tmpfs", mount, "tmpfs", 0, fmt.Sprintf("size=%dk", kb)); err != nil {
+		t.Skipf("needs the right to mount: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Unmount(mount, syscall.MNT_DETACH) })
+	testfixture.LargeExport(t, mount, songs)
+	testfixture.Write(t, mount, "Engine Library/Music/own.mp3", []byte("the DJ's"))
+	testfixture.Write(t, mount, "Engine Library/Database2/notes.txt", []byte("the DJ's"))
+	return mount
+}
+
+// fillUp leaves kb free.
+func fillUp(t *testing.T, mount string, kb int64) {
+	t.Helper()
+	p := filepath.Join(mount, "Contents/filler")
+	_ = os.Remove(p)
+	free, _ := stickFree(mount)
+	if err := os.WriteFile(p, make([]byte, free-kb<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The estimate was wrong, or somebody filled the stick meanwhile: whatever step the space ends at, the library is whole or it is
+// gone, with its own files only, and the job had been started all the same.
+func TestAFirstLibraryThatRunsOutOfRoomIsTakenBack(t *testing.T) {
+	noRoomNotes(t)
+	mount := smallStick(t, 4<<10, 300)
+	whole, none := 0, 0
+	for kb := int64(0); kb <= 900; kb += 20 {
+		fillUp(t, mount, kb)
+		was := stickTree(t, mount)
+		started := 0
+		res, err := ConvertAtMount(context.Background(), mount, MountOptions{OnDemand: true, StartBackground: func() error { started++; return nil }})
+		switch {
+		case err == nil:
+			if n := query(t, mount, `SELECT count(*) FROM Track`); n[0][0] != "300" || res.Added != 300 {
+				t.Fatalf("%d KiB free: %s songs, %+v", kb, n[0][0], res)
+			}
+			whole++
+			for _, e := range slices.Collect(maps.Keys(stickTree(t, mount))) {
+				if was[e] == "" {
+					_ = os.RemoveAll(filepath.Join(mount, e))
+				}
+			}
+		case errors.Is(err, ErrNoRoom):
+			none++
+			wantTree(t, fmt.Sprintf("%d KiB free", kb), was, stickTree(t, mount))
+		default:
+			t.Fatalf("%d KiB free: %v", kb, err)
+		}
+		if t.Failed() {
+			return
+		}
+	}
+	if whole < 3 || none < 10 {
+		t.Fatalf("%d whole, %d taken back: the steps between are not tried", whole, none)
+	}
+}
+
+// A stick with its library that fills up under a new export: the library stays with everything in it.
+func TestAnOldLibraryIsNotTakenBack(t *testing.T) {
+	noRoomNotes(t)
+	mount := smallStick(t, 6<<10, 60)
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	engineWrites(t, mount, `UPDATE Track SET rating=60 WHERE id=1`)
+	testfixture.Write(t, dbDir(mount), "hm.db", []byte("Engine has opened it"))
+	testfixture.LargeExport(t, mount, 900)
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(mount, "PIONEER/rekordbox/export.pdb"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	for _, kb := range []int64{0, 60, 200, 400} {
+		fillUp(t, mount, kb)
+		if a := askRoom(t, mount, ""); a != RoomUsual {
+			t.Fatalf("%d KiB free: %d", kb, a)
+		}
+		_, err := ConvertAtMount(context.Background(), mount, MountOptions{OnDemand: true})
+		if errors.Is(err, ErrNoRoom) {
+			t.Fatalf("%d KiB free: the hook would hide the stick's library: %v", kb, err)
+		}
+		if n := query(t, mount, `SELECT rating,(SELECT count(*) FROM Track)>=60 FROM Track WHERE id=1`); len(n) != 1 || n[0][0] != "60" || n[0][1] != "1" {
+			t.Fatalf("%d KiB free: the old library lost something: %v (%v)", kb, n, err)
+		}
+	}
+}
+
+// A window that ends for want of time is no full stick: nothing is removed.
+func TestAWindowOutOfTimeRemovesNothing(t *testing.T) {
+	noRoomNotes(t)
+	mount := stick(t)
+	testfixture.LargeExport(t, mount, 400)
+	testfixture.Write(t, mount, "Engine Library/Music/own.mp3", []byte("the DJ's"))
+	testfixture.Write(t, mount, "Engine Library/Database2/notes.txt", []byte("the DJ's"))
+	was := stickTree(t, mount)
+	started := 0
+	for _, left := range []time.Duration{spare, spare + 5*time.Millisecond, spare + 50*time.Millisecond, commitReserve} {
+		_, err := ConvertAtMount(context.Background(), mount, MountOptions{OnDemand: true, Deadline: time.Now().Add(left), StartBackground: func() error { started++; return nil }})
+		if errors.Is(err, ErrNoRoom) {
+			t.Fatalf("%v left: %v", left, err)
+		}
+		for p, sum := range stickTree(t, mount) {
+			if was[p] != "" && was[p] != sum {
+				t.Fatalf("%v left: %s changed", left, p)
+			}
+		}
+		for p := range was {
+			if _, err := os.Lstat(filepath.Join(mount, p)); err != nil {
+				t.Fatalf("%v left: %s is gone", left, p)
+			}
+		}
+	}
+	if started == 0 {
+		t.Fatal("the job was not started")
+	}
+}
+
+// The job makes a large first library while the stick is in use, and the DJ records onto it: what it made goes, and the stick is
+// shown from the unit at the next insert. It asks for that once.
+func TestTheJobGivesAFullStickBack(t *testing.T) {
+	noRoomNotes(t)
+	mount := smallStick(t, 12<<10, 900)
+	fillUp(t, mount, 260)
+	was := stickTree(t, mount)
+	_, err := FillInBackground(context.Background(), mount, FillOptions{OnDemand: true})
+	if !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("the job on a full stick: %v", err)
+	}
+	wantTree(t, "after the job", was, stickTree(t, mount))
+	// What was free then is not enough, whatever the estimate says; twice that is worth another try.
+	files, _ := os.ReadDir(noRoomDir)
+	if len(files) != 1 {
+		t.Fatalf("notes: %v", files)
+	}
+	note := filepath.Join(noRoomDir, files[0].Name())
+	if b, _ := os.ReadFile(note); len(b) == 0 {
+		t.Fatal("an empty note")
+	}
+	if err = os.WriteFile(note, []byte(strconv.Itoa(30<<20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	real := stickFree
+	for free, want := range map[int64]Room{30 << 20: RoomNone, 59 << 20: RoomNone, 60 << 20: RoomUsual} {
+		setFree(t, free)
+		if a := askRoom(t, mount, ""); a != want {
+			t.Fatalf("the next insert, %d MB free: %d", free>>20, a)
+		}
+	}
+	stickFree = real
+	fillUp(t, mount, 260)
+	if _, err = FillInBackground(context.Background(), mount, FillOptions{OnDemand: true}); err == nil || errors.Is(err, ErrNoRoom) {
+		t.Fatalf("a second time: %v", err)
+	}
+}
+
+// The unit kept a library for the stick, and by now the stick has one that another unit made. The cues of this unit go into
+// rekordbox's own files, once; nothing the other unit did is touched.
+func TestCuesOfTheUnitGoIntoRekordboxsFiles(t *testing.T) {
+	noRoomNotes(t)
+	mount, _ := issue381Stick(t, 3, true, time.Unix(1700000000, 0))
+	engineLib, kept := filepath.Join(mount, "Engine Library"), filepath.Join(filepath.Dir(mount), "kept")
+	over := func(f func()) { // as the hook lays it over the stick's own
+		t.Helper()
+		aside := engineLib + ".aside"
+		if err := errors.Join(os.Rename(engineLib, aside), os.Rename(kept, engineLib)); err != nil {
+			t.Fatal(err)
+		}
+		f()
+		if err := errors.Join(os.Rename(engineLib, kept), os.Rename(aside, engineLib)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(i int) *rbstate.Track {
+		t.Helper()
+		s := snapshot(t, mount)
+		tr := trackOf(t, s, issue381TrackRel(i))
+		if !hookFill(t, mount, s.LibraryUUID, tr, onDemandPerf(t, mount, s.LibraryUUID, tr), rbstate.Rules) {
+			t.Fatal("the load filled nothing")
+		}
+		return tr
+	}
+	cues := func(i int) (out []string) {
+		t.Helper()
+		r, files := mustSources(t, mount)
+		_ = files
+		for _, c := range readANLZCues(r, issue381ANLZRel(i, "DAT")) {
+			out = append(out, fmt.Sprintf("%d@%d", c.HotCue, c.TimeMS))
+		}
+		slices.Sort(out)
+		return out
+	}
+	// This unit, while the stick was full: a cue on song 1.
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	rules8Edit(t, mount, load(1).EngineID, 1, 1000, 1700001001)
+	if err := os.Rename(engineLib, kept); err != nil {
+		t.Fatal(err)
+	}
+	// Another unit, after the DJ made room: its library is on the stick, with a cue on song 2 that is in rekordbox's files.
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	rules8Edit(t, mount, load(2).EngineID, 1, 1200, 1700002001)
+	if res := passNow(t, mount); res.TracksChanged != 1 {
+		t.Fatalf("the other unit's write-back: %+v", res)
+	}
+	one, two, three := cues(1), cues(2), cues(3)
+	if strings.Contains(strings.Join(one, " "), "@1000") {
+		t.Fatalf("song 1 has the cue already: %v", one)
+	}
+	own := stickTree(t, engineLib)
+	for pass := range 2 {
+		over(func() {
+			done, err := HandOver(context.Background(), mount, MountOptions{OnDemand: true})
+			if err != nil || !done {
+				t.Fatalf("pass %d: %v %v", pass, done, err)
+			}
+		})
+		now := cues(1)
+		if n := strings.Count(strings.Join(now, " "), "@1000"); n != 1 || !slices.Equal(cues(2), two) || !slices.Equal(cues(3), three) {
+			t.Fatalf("pass %d: song 1 %v (was %v), song 2 %v (was %v), song 3 %v (was %v)", pass, now, one, cues(2), two, cues(3), three)
+		}
+		wantTree(t, "the library on the stick", own, stickTree(t, engineLib))
+	}
+	// The other unit's library takes the cue in like any that came with a new export: at the song's next load.
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	s := snapshot(t, mount)
+	if p := onDemandPerf(t, mount, s.LibraryUUID, trackOf(t, s, issue381TrackRel(1))); len(p.QuickCues) == 0 {
+		t.Fatal("no cues at the load")
+	} else {
+		issue381AssertHotCue(t, p, 2, 1000, "DeckB")
+	}
+}

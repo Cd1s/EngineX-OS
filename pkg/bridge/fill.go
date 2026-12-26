@@ -218,6 +218,9 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s, %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), pace, res.Publish)
 			return res, nil
 		}
+		if snap == nil && outOfRoom(err) {
+			err = giveUpFirstLibrary(ctx, mount, dbDir, view.view.sources(), err)
+		}
 		if snap == nil || !errors.Is(err, errNoNext) {
 			return res, err
 		}
