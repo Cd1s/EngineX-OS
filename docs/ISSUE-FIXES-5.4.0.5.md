@@ -247,6 +247,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r10: #579, the length of a song on a CDJ-3000's deck** | `pkg/prolink/prolink.go` | 1343 | `4c595e1b4` | the whole waveform of the CDJ's deck fits |
 | **r10: #579, a CDJ browses the unit by the categories of the stick** | `pkg/prolink/dbcategories.go`, `dbsession.go`, `pkg/rekordbox/pdb.go` | 1344 | `337aa64c5`, `e2de2882b` | the same categories as in the CDJ's own port |
 | **r10: #579, stars, year, bit rate and day of an Engine library on a CDJ** | `pkg/prolink/engine_bridge.go` | 1345 | `8859533e8`, `2dd8eafb1` | three stars given on the unit, seen on the CDJ |
+| **next: #506, less work for the same sound on the 32-bit models** | `tools/ui-mod/lean_mix.h`, `tools/ui-mod/engine_ui_hook.c` | 1346 | `842f8863e`, `6cb2b3699`, `635bfdbff`, `a11743dfd` | an hour with two records on a PRIME 4 |
+| **next: #506, the record service built for the decks' processor** | `tools/dvs/build.sh` | 1347 | `4f6ac6df5` | - |
+| **r10: discussion 567, the stars of a rekordbox stick** | `pkg/enginedb/library.go`, `pkg/bridge/stars.go`, `pkg/bridge/mount.go`, `pkg/dbhealer/stars.go` | 1348 | `32bf57bcb`, `9ad9fb595`, `9be81b5f3` | the owner of the two SC6000 with their own stick |
 
 ## 1b. Deferred to the next update
 
