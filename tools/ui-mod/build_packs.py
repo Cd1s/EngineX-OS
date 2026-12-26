@@ -9082,6 +9082,7 @@ SERVICES_MAIN = """
 			else if (key === "autoMixSync") scAutoMixSync = on
 			else if (key === "autoMixBars") scAutoMixBars = [2, 4, 8].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 4
 			else if (key === "autoMixReturn") scAutoMixReturn = on
+			else if (key === "autoMixReturnBars") scAutoMixReturnBars = [4, 8, 16].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 16
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9690,6 +9691,7 @@ SERVICES_MAIN = """
 		scAutoMixSync = v.autoMixSync !== false
 		scAutoMixBars = [2, 4, 8].indexOf(Number(v.autoMixBars)) >= 0 ? Number(v.autoMixBars) : 4
 		scAutoMixReturn = v.autoMixReturn !== false
+		scAutoMixReturnBars = [4, 8, 16].indexOf(Number(v.autoMixReturnBars)) >= 0 ? Number(v.autoMixReturnBars) : 16
 		if (v.autoMix && !scAutoMix && scAutoMixKnown && scAmContinue) scAmContinue.state = true // chosen in the Web Console: it stands on Continue
 		scAutoMix = !!v.autoMix
 		scAutoMixKnown = true
@@ -9986,7 +9988,7 @@ SERVICES_MAIN = """
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
-		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true
+		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true; root.scAutoMixReturnBars = 16
 		root.scRollHideTriplets = false
 		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
@@ -10066,6 +10068,7 @@ SERVICES_MAIN = """
 			else if (key === "auto_mix_sync") root.scAutoMixSync = val !== "0"
 			else if (key === "auto_mix_bars") root.scAutoMixBars = ["2", "4", "8"].indexOf(val) >= 0 ? parseInt(val) : 4
 			else if (key === "auto_mix_return") root.scAutoMixReturn = val !== "0"
+			else if (key === "auto_mix_return_bars") root.scAutoMixReturnBars = ["4", "8", "16"].indexOf(val) >= 0 ? parseInt(val) : 16
 			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
@@ -15670,7 +15673,16 @@ AUTO_MIX_ENTRIES = """
 			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("autoMixBars=" + ids[index]) }
 		},
-""" + switch_entry("Back to Own BPM", "scAutoMixReturn", "autoMixReturn", "\t\t\tvisible: root.scContinueMode === 2 && root.scAutoMixSync\n")
+		EntryBase.ListEntry {
+			text: "Back to Own BPM"
+			visible: root.scContinueMode === 2 && root.scAutoMixSync
+			readonly property var ids: [0, 4, 8, 16]
+			values: ["Off", "4 Bars", "8 Bars", "16 Bars"]
+			currentValue: values[root.scAutoMixReturn ? Math.max(1, ids.indexOf(root.scAutoMixReturnBars)) : 0]
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scCall(index ? "autoMixReturn=1&autoMixReturnBars=" + ids[index] : "autoMixReturn=0") }
+		},
+"""
 
 SYNC_TILE = """
 		Rectangle {
