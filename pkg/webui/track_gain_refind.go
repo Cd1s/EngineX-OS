@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func (s *Server) trackGainRefind(job *trackGainJob, st analyzer.FileStamp) func(
 	old, sure, ok := files.Find(st)
 	r.mu.Unlock()
 	return func(fl analyzer.FileLoudness) {
-		is := analyzer.TrackLoudness{LUFS: fl.LUFS, PeakDB: max(fl.PeakDB, -200), PeakKnown: true, Source: analyzer.LoudnessBS1770}
+		is := analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770} // as it is stored
 		r.mu.Lock()
 		files.Add(analyzer.LoudnessEntry{TrackLoudness: is, Stamp: st, When: time.Now().Unix()})
 		if !ok || job.check { // or a song that got its reading in the pass: it says nothing new about the library

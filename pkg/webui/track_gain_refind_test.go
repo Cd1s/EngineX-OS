@@ -414,7 +414,9 @@ func (d *rfDeck) serve(t *testing.T) string {
 	trackGainFeedPath, trackGainNow = filepath.Join(t.TempDir(), "track-gain"), clock.now
 	d.q.measure = func(p string, tk analyzer.Ticker) (analyzer.FileLoudness, error) {
 		clock.add(3 * time.Second)
-		return quick(p, tk)
+		fl, err := quick(p, tk)
+		fl.LUFS += 0.0031 // a real measurement has more digits than are stored
+		return fl, err
 	}
 	tgResetState()
 	srv := httptest.NewServer(d.s)
@@ -494,6 +496,11 @@ func TestTrackGainReadingFoundByTheFileIsMeasuredAtTheFirstLoad(t *testing.T) {
 			}
 			if e, ok := analyzer.LookupLoudnessEntry(rfUUID2, 106); !ok || !e.Guess || !rfNear(e.LUFS, rfLUFS(songs["song05"])) {
 				t.Fatalf("song05 after the pass: %v %+v", ok, e)
+			}
+			for id := int64(101); id <= 112; id++ {
+				if e, ok := analyzer.LookupLoudnessEntry(rfUUID2, id); ok && e.LUFS != math.Round(e.LUFS*100)/100 {
+					t.Errorf("%d is stored with all its digits: %v", id, e.LUFS)
+				}
 			}
 			n := d.measured()
 			if r := d.put(t, base, vol, "song05"); !r.Known || !rfNear(r.LUFS, rfLUFS(songs["song05"])) {
