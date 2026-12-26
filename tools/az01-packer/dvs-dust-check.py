@@ -56,9 +56,11 @@ def run(ask):
         long = ask.record(record, [(40.0, steady(1, 5.0))])
         ask.js("watch(%d)" % d); ask.start(); ask.at(long - 0.3)
         rows = ask.js("watchEnd()"); ask.stop()
+        first = next((i for i, r in enumerate(rows) if r[1] is not None and 40.0 <= r[1] < 42.0), len(rows))  # until then the last record's place may be shown
+        stale, rows = sum(r[1] is not None for r in rows[:first]), rows[first:]
         off = apart([r for r in rows if r[1] is not None and r[1] > 42.0])
         known = [r for r in rows if r[1] is not None and r[1] > 40.0]
         end = np.median([r[0] - r[1] for r in known[-10:]]) if known else 0.0
         late = [r[1] - 40.0 for r in known if abs(r[0] - r[1] - end) > 0.3]
-        ask.say("     %s: place first shown %.2f s after the needle, the track with it from %.2f s on" % (record, known[0][1] - 40.0 if known else -1, max(late or [0])))
+        ask.say("     %s: place first shown %.2f s after the needle, the track with it from %.2f s on (%d looks showed the last one's place)" % (record, known[0][1] - 40.0 if known else -1, max(late or [0]), stale))
         ask.check(len(off) >= 3 and max(off) < 0.3, "%s after the last one: known in %d looks from its third second on, at most %.3f s off" % (record, len(off), max(off or [9])))
