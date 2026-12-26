@@ -26,7 +26,7 @@ var (
 
 type lostCoverState struct {
 	wg   sync.WaitGroup
-	seen map[string]fileSig // the libraries that were looked through, as they were then
+	seen map[string][2]fileSig // the libraries that were looked through, as they and their lists were then
 }
 
 // startLostCovers runs until the server closes (on the deck only).
@@ -59,14 +59,16 @@ func (s *Server) startLostCovers() {
 
 func (s *Server) stopLostCovers() { s.lostCovers.wg.Wait() }
 
-// lostCoversPass looks through the libraries that changed since the last time. One that did not costs a stat.
+// lostCoversPass looks through the libraries that changed since the last time, or whose list a mount changed: it puts songs back
+// there that are to be looked at again. One that did not change costs two stats.
 func (s *Server) lostCoversPass(ctx context.Context) {
 	if PerfModeBlocksOptionalServices(s.PerformanceMode()) {
 		return
 	}
 	for _, mdb := range streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot) {
 		sig := fileSigOf(mdb)
-		if !sig.exists || s.lostCovers.seen[mdb] == sig || s.lostCoverYield(mdb) != nil || s.loudnessDriveWritable(loudnessDriveRoot(mdb), lostCoverSpare) != "" {
+		list := dbhealer.LostCoverList(loudnessDriveRoot(mdb))
+		if !sig.exists || s.lostCovers.seen[mdb] == [2]fileSig{sig, fileSigOf(list)} || s.lostCoverYield(mdb) != nil || s.loudnessDriveWritable(loudnessDriveRoot(mdb), lostCoverSpare) != "" {
 			continue
 		}
 		g := resourceguard.New(resourceguard.DefaultConfig())
@@ -85,9 +87,9 @@ func (s *Server) lostCoversPass(ctx context.Context) {
 			}
 			if err == nil && !more || err != nil && ctx.Err() == nil && !errors.Is(err, errCoverYield) { // an error is said once, not every minute
 				if s.lostCovers.seen == nil {
-					s.lostCovers.seen = map[string]fileSig{}
+					s.lostCovers.seen = map[string][2]fileSig{}
 				}
-				s.lostCovers.seen[mdb] = sig
+				s.lostCovers.seen[mdb] = [2]fileSig{sig, fileSigOf(list)}
 			}
 			return err
 		})

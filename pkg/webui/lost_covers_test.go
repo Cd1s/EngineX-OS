@@ -122,6 +122,15 @@ func TestLostCoversPass_584(t *testing.T) {
 	if fileSigOf(list) != before {
 		t.Fatal("the list was written again")
 	}
+	// A mount put the song back to be looked at again: that changed the list and not the library.
+	if err := os.WriteFile(list, []byte(`{"uuid":"`+tdUUID+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(aside); err != nil {
+		t.Fatal(err)
+	}
+	pass("a mount changed the list", 1)
+
 	// A library that cannot be read is said once.
 	var said bytes.Buffer
 	log.SetOutput(&said)

@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 )
@@ -230,5 +233,185 @@ func TestLostCoversComeBackFromTheSongs_584(t *testing.T) {
 		if r := heal(); r.ArtworkReconciled != 0 {
 			t.Fatalf("%s: %+v", l, r)
 		}
+	}
+}
+
+// lostCoverDrive is a drive with songs that all point to the empty cover, each with a picture of its own put aside.
+func lostCoverDrive(t testing.TB, mount string, db *sql.DB, songs int) {
+	t.Helper()
+	music := filepath.Join(mount, "Music")
+	if err := os.MkdirAll(music, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO AlbumArt(id,hash,albumArt) VALUES(1,NULL,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= songs; i++ {
+		if err := os.WriteFile(filepath.Join(music, fmt.Sprintf("%d.mp3", i)), []byte("audio"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO Track(id,path,albumArtId,isAnalyzed) VALUES(?,?,1,1)`, i, fmt.Sprintf("../Music/%d.mp3", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func lostCoverPicture(t testing.TB, n int) []byte {
+	t.Helper()
+	img := image.NewGray(image.Rect(0, 0, 200, 200))
+	for i := range img.Pix {
+		img.Pix[i] = byte(n * (i%200 + 1))
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// #584, third reader: what can happen to the pictures and the songs between the background work and the mount.
+func TestLostCoversBetweenThePassAndTheMount_584(t *testing.T) {
+	_, mount, db := testlibrary.Create(t)
+	lostCoverDrive(t, mount, db, 6)
+	db.Close()
+	song := func(n int) string { return filepath.Join(mount, "Music", fmt.Sprintf("%d.mp3", n)) }
+	was := time.Now().Add(-time.Hour)
+	for i := 1; i <= 6; i++ {
+		if err := os.Chtimes(song(i), was, was); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opened := map[string]int{}
+	find := func() int {
+		t.Helper()
+		n, more, err := FindLostCovers(context.Background(), mount, func(_ context.Context, p string) ([]byte, error) {
+			opened[filepath.Base(p)]++
+			var n int
+			fmt.Sscanf(filepath.Base(p), "%d.mp3", &n)
+			return lostCoverPicture(t, n), nil
+		}, func() error { return nil })
+		if more || err != nil {
+			t.Fatalf("%v, %v", more, err)
+		}
+		return n
+	}
+	heal := func() int {
+		t.Helper()
+		r, err := HealMountWithOptions(context.Background(), mount, MountOptions{DataOnly: true})
+		if err != nil || !r.Healthy {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		return r.ArtworkReconciled
+	}
+	with := func() (out []int) {
+		t.Helper()
+		db, err := Open(filepath.Join(mount, "Engine Library", "Database2", "m.db"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query(`SELECT t.id FROM Track t JOIN AlbumArt a ON a.id=t.albumArtId WHERE length(a.hash)=20 ORDER BY t.id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, id)
+		}
+		return out
+	}
+	sums := make([][]byte, 7)
+	for i := range sums {
+		sum := sha1.Sum(lostCoverPicture(t, i))
+		sums[i] = sum[:]
+	}
+	aside := func(n int) string {
+		return filepath.Join(mount, "Engine Library", lostCoverDir, artworkFileName(sums[n]))
+	}
+	write := func(file string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(file, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n := find(); n != 6 {
+		t.Fatalf("%d pictures", n)
+	}
+	write(aside(2), lostCoverPicture(t, 77))     // another whole picture under the name of this one
+	write(aside(3), lostCoverPicture(t, 3)[:90]) // half of it
+	write(song(4), []byte("another song"))       // of another size
+	if err := os.Chtimes(song(4), was, was); err != nil {
+		t.Fatal(err)
+	}
+	write(song(5), []byte("AUDIO")) // of the same size
+	// The picture of song 6 cannot be moved: something else has its place in Artwork.
+	inTheWay := s11ArtFile(mount, sums[6])
+	if err := os.MkdirAll(filepath.Join(inTheWay, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n := heal(); n != 1 || !slices.Equal(with(), []int{1}) {
+		t.Fatalf("%d covers given, songs %v have one", n, with())
+	}
+	for i := 2; i <= 5; i++ {
+		if _, err := os.Stat(s11ArtFile(mount, sums[i])); !os.IsNotExist(err) {
+			t.Fatalf("a picture for song %d is in Artwork: %v", i, err)
+		}
+	}
+	// All but song 6 are looked at again and get what their files have now.
+	clear(opened)
+	if n := find(); n != 4 || len(opened) != 4 || opened["6.mp3"] != 0 {
+		t.Fatalf("%d pictures, opened %v", n, opened)
+	}
+	if n := heal(); n != 4 || !slices.Equal(with(), []int{1, 2, 3, 4, 5}) {
+		t.Fatalf("%d covers given, songs %v have one", n, with())
+	}
+	// The way is free before the third mount: the picture that waited is used, the song is not opened.
+	if err := os.RemoveAll(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	clear(opened)
+	if n := find() + len(opened); n != 0 {
+		t.Fatalf("opened %v", opened)
+	}
+	if n := heal(); n != 1 || len(with()) != 6 {
+		t.Fatalf("%d covers given, songs %v have one", n, with())
+	}
+
+	// One that can never be moved is given up after three mounts, and does not come back.
+	w, err := sql.Open("sqlite", filepath.Join(mount, "Engine Library", "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, w, `UPDATE Track SET albumArtId=1 WHERE id=6`)
+	w.Close()
+	if n := find(); n != 1 {
+		t.Fatalf("%d pictures", n)
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(inTheWay, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range lostCoverTries {
+		if !LostCoversWait(mount) {
+			t.Fatalf("given up after %d mounts", i)
+		}
+		heal()
+	}
+	if LostCoversWait(mount) {
+		t.Fatal("still in the list")
+	}
+	if _, err := os.Stat(filepath.Dir(aside(6))); !os.IsNotExist(err) {
+		t.Fatalf("the pictures are left: %v", err)
+	}
+	clear(opened)
+	if n := find() + len(opened); n != 0 {
+		t.Fatalf("opened again: %v", opened)
 	}
 }
