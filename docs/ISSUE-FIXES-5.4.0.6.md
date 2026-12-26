@@ -51,6 +51,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **A loaded song keeps its small waveform in the list of a rekordbox stick (found on the way to discussion 567)** | `tools/ui-mod/build_packs.py` (`Overview.qml`) | 1409 | a24bd2556, b3a2adc36 | nobody has reported it |
 | **Discussion 567: a rekordbox stick's list on the linked player has its small waveforms** | `pkg/bridge/listwave.go`, `pkg/webui/rekordbox_list_wave.go`, `tools/ui-mod/rekordbox_browse.h`, `tools/ui-mod/rekordbox_list_link.h` | 1410–1413 | c8e938d21, aff8eb563, a3274ad85, 7868de7de, 660ca7a9a, 3f063ed84, 1f94e0167 | two linked units, the reporter's SC6000s |
 | **Discussion 567: every unit knows its own Engine Link id from its screen, so a console with the stick answers without Console linking** | `tools/ui-mod/build_packs.py`, `pkg/webui/ui_settings.go` | 1414 | 8232d8fb7 | a console with a stick and a second unit |
+| **#583: `Deck Role` 1 and 2 in the two-deck view keep both layers** | `tools/ui-mod/build_packs.py` (`FOUR_DECK_ENTRIES`) | 1415 | 461e46cd9 | the reporter's two SC6000M with an X1850 |
 
 ## 1b. Deferred to the next update
 
