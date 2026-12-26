@@ -416,6 +416,7 @@
 			if (speed && scAmPitch[scAm.into]) scAmPitch[scAm.into].now = speed.value // put back when the deck is used again: SYNC is still on now
 			scPress("/Engine/Deck" + scAm.into + "/UnSync")
 		}
+		if (scAm.relight) scPress("/Engine/Deck" + scAm.into + "/Sync") // as the DJ has left it
 		scAmOver(why)
 	}
 	// DVS was switched on for one of the two decks (#333): from now on a control record steers it, and nothing here touches it any more.
@@ -435,7 +436,7 @@
 	function scAmOver(why) {
 		scAmTurn++
 		scAmSyncBack()
-		scAm.phase = "wait"; scAm.into = 0; scAm.why = why; scAm.unsync = false; scAm.soon = false
+		scAm.phase = "wait"; scAm.into = 0; scAm.why = why; scAm.unsync = false; scAm.relight = false; scAm.soon = false
 	}
 
 	function scAmLoad(a, b, now) {
@@ -503,11 +504,18 @@
 			if (n && n.inMs >= 0) scAmSeek(scAm.into, n.inMs, b.len)
 			if (scAm.inTime) {
 				if (!scAmProp(scAm.out, "DeckIsMaster").state && a.sync === "Off") scPress("/Engine/Deck" + scAm.out + "/RequestMaster")
-				if (b.sync !== "BeatOrBarSync") { scAm.unsync = b.sync === "Off"; scAmSyncOn(scAm.into) }
-				// Lit by the DJ, pressed once more: Engine holds a deck with SYNC on a clock of its own, and when the song that plays is moved by its waveform
-				// while the next one stands ready, the clock can stay where it was (once in some fourteen tries): it came in a third of a beat beside it.
-				else scPress("/Engine/Deck" + scAm.into + "/Sync")
+				// Lit by the DJ: off and on again. Engine holds a deck with SYNC on a clock of its own, and when the song that plays is moved by its waveform
+				// while the next one stands ready, that clock can stay where it was: the next one came in a third of a beat beside it. A second press alone does not help.
+				if (b.sync === "Off") { scAm.unsync = true; scAmSyncOn(scAm.into) }
+				else { scAm.relight = true; scPress("/Engine/Deck" + scAm.into + "/UnSync") }
 			}
+			return
+		}
+		if (scAm.relight) {
+			if (b.sync !== "Off" && now - scAm.at < 1000) return
+			scAm.relight = false; scAm.at = now
+			scAmSyncOn(scAm.into)
+			delete scAmPitch[scAm.into] // its tempo was the other song's, not the deck's own
 			return
 		}
 		if (scAm.inTime) {

@@ -595,7 +595,9 @@ def case_lit(names, ends):
 def case_starts(names, ends):
     """PLAY on a deck with SYNC, as Auto Mix presses it: how do its beats lie beside those of the deck that plays? AM_STARTS times each: with SYNC lit all the
     time (lit), with SYNC pressed after the jump to the first beat (pressed), lit and the song that plays moved by its waveform meanwhile (moved), and the
-    same with SYNC pressed once more after it (moved-pressed). Engine holds a deck with SYNC on a clock and not on the song that plays (sync_phase.h)."""
+    same with SYNC pressed once more after it (moved-pressed). glided: the song that plays is moved while it goes back to its own tempo, as after a
+    transition; then the same with SYNC pressed once more (glided-pressed), and off and on again (glided-relit), which is what Auto Mix does. Engine holds
+    a deck with SYNC on a clock and not on the song that plays (sync_phase.h)."""
     mode(0)
     begin(names[6], 2)  # 120, leads
     browse()
@@ -630,6 +632,20 @@ def case_starts(names, ends):
             time.sleep(1)
             tr("/Engine/Deck1/Track/SetSongPosition", 0.252 / length, "value")
             if how == "moved-pressed":
+                tap("/Engine/Deck1/Sync")
+        if how.startswith("glided"):
+            for i in range(41):  # as the page does it: a step each tenth of a second
+                tr("/Engine/Deck2/Speed", 0.46 + 0.001 * i, "value")
+                if i == 20:
+                    tr("/Engine/Deck2/Track/SetSongPosition", (8.0 + k * 0.37 % 9) / length2, "value")
+                time.sleep(0.06)
+            time.sleep(0.5)
+            tr("/Engine/Deck1/Track/SetSongPosition", 0.252 / length, "value")
+            if how == "glided-pressed":
+                tap("/Engine/Deck1/Sync")
+            if how == "glided-relit":
+                tap("/Engine/Deck1/UnSync")
+                until(lambda: js(look)[7], lambda v: v == "Off", 2, 0.05)
                 tap("/Engine/Deck1/Sync")
         time.sleep(1.2)
         if k // len(ways) % 2 == 0:  # on a bar of the song that plays, as Auto Mix does it

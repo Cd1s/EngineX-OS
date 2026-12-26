@@ -545,10 +545,15 @@ for (const [n, bpm] of [[1, 126], [2, 118]]) { // the first one comes in on deck
   u.speeds = []; u.until(s => !s.root.scAm.glide)
   assert.equal(u.deck[d].speed, 0.5, "back at its own tempo"); assert.equal(u.bpm(d), bpm)
   assert.equal(u.deck[d].sync, "BeatOrBarSync", "and SYNC is as the DJ has left it")
-  assert.equal(u.said("press Sync").length, n, "pressed once more before each transition: it lays Engine's beat clock on the song that plays")
+  assert.equal(u.said("press Sync").length, n, "off and on again before each transition"); assert.equal(u.said("press UnSync").length, n)
   for (let i = 1; i < u.speeds.length; i++) assert.ok(Math.abs(u.speeds[i][2] - u.speeds[i - 1][2]) * 16 < 0.05)
 }
-assert.equal(u.said("press UnSync").length, 0)
+// the DJ moves the song that plays while the next one stands ready: Engine's beat clock for that deck stays where it was until SYNC goes off and on
+u = lit({}, x => x.until(s => s.root.scAm.phase === "ready" && s.deck[2].song && !s.deck[2].coming)); u.move(1, 45000); assert.ok(u.deck[2].adrift)
+u.until(s => s.starts.length === 1); assert.deepEqual(u.beside, [], "it starts on the beat"); assert.equal(u.root.scAm.inTime, true); assert.equal(u.deck[2].sync, "BeatOrBarSync")
+// the song that plays is taken off in just that moment: SYNC is lit again
+u = lit(); u.until(s => s.said("press UnSync").length === 1); assert.equal(u.deck[2].sync, "Off"); u.deck[1].plays = false; u.run(300)
+assert.equal(u.root.scAm.phase, "wait"); assert.equal(u.deck[2].sync, "BeatOrBarSync"); assert.equal(u.starts.length, 0)
 // another player leads: the deck is bound to that one, and its tempo is not ours
 u = lit({player: true, led: true}); u.until(s => s.starts.length === 1 && s.root.scAm.phase === "wait"); u.speeds = []; u.run(10000)
 assert.equal(u.root.scAm.glide, null); assert.deepEqual(u.speeds, [])
