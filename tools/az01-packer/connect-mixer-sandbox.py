@@ -13,7 +13,8 @@ hang on its network switch, so they lose each other too), restart (the players' 
 Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
 --mixer real takes x1850_standin.py instead of Engine's own mixer: written after a recording of a real one (it calls the players, asks its own questions first,
 writes the player number, keeps its id over a restart). Its cases say PASS or FAIL: `real` (what each player shows --watch seconds after switching on, then after the mixer alone was off and on), `again` (the players'
-software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `volumes` (its faders arrive at them), `other` (what the other player hears of a player's decks), `rounds` (it asks everything --rounds times while both play), `quick` (the mixer is away for a moment only).
+software restarts), `toggle` (the layout is changed with the mixer on, then the mixer restarts), `colours` (the mixer has each player's own two), `layers` (what it hears of a player's two layers), `volumes` (its faders arrive at them), `other` (what the other player hears of a player's decks), `rounds` (it asks everything --rounds times while both play), `quick` (the mixer is away for a moment only), `beat` (does the mixer get beats and every answer on the call it makes as a player starts, and on a later one),
+`comeback` (the players are restarted one after the other, --restarts, with the mixer on all the time; after each, what it has heard since it last called them).
 --first players leaves the mixer's network switch dead until the players have started, as it is when the mixer is off.
 The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
 Results in <work-dir>/connect.jsonl, one line per case.
@@ -47,6 +48,7 @@ p.add_argument("--stock", action="store_true", help="the official software on th
 p.add_argument("--settings", default="", help="more lines of settings.conf for the players, key=value,key=value")
 p.add_argument("--roles", default="13,24", help="of player 1 and 2 in the 4-deck layout; auto: by the number Engine wrote down when it last ended, as on a unit")
 p.add_argument("--layout", choices=("stock", "4decks"), default="stock", help="4decks: player 1 has decks 1 and 3, player 2 has 2 and 4, the others are silent copies")
+p.add_argument("--restarts", default="p1:end,p2:end,p2:cut,p1:cut", help="of the case comeback: which player restarts, and how: end (its software ends by itself and writes down what it knows) or cut (its mains are pulled)")
 p.add_argument("--rounds", type=int, default=1)
 p.add_argument("--delay", type=int, default=0, help="ms, each way, of every cable")
 p.add_argument("--first", choices=("together", "mixer", "players"), default="together", help="who is switched on first and has started when the others follow")
@@ -99,6 +101,7 @@ class Unit:
     def cable(self):
         sh("ip netns add %s" % self.ns)
         sh("ip link add name port-%s netns %s type veth peer name eth0 netns %s && ip -n %s link set port-%s master sw0 up" % (self.name, SWITCH, self.ns, SWITCH, self.name))
+        sh("ip -n %s link set eth0 address 02:58:00:00:00:%02x" % (self.ns, int(self.ip.rsplit(".", 1)[1])))  # the same card after a power cut
         sh("ip -n %s addr add %s/16 brd 169.254.255.255 dev eth0 && ip -n %s link set eth0 up" % (self.ns, self.ip, self.ns))
         sh("ip -n %s route add default dev eth0" % self.ns)
         if a.delay:
@@ -135,6 +138,16 @@ class Unit:
             for x in self.pids():
                 os.kill(x, signal.SIGKILL)
             self.proc.wait(timeout=30)
+
+    def cut(self):
+        """The mains are pulled: the cable is dead first, so nobody hears a goodbye and no line is closed, then everything is gone at once."""
+        sh("ip -n %s link set port-%s down" % (SWITCH, self.name))
+        self.stop(power_cut=True)
+        sh("ip netns del %s" % self.ns)
+        sh("ip -n %s link del port-%s" % (SWITCH, self.name), check=False)
+        time.sleep(3)
+        self.engine = None
+        self.cable()
 
     def start(self):
         log = open(W / ("unit-%s.log" % self.name), "w")
@@ -682,16 +695,20 @@ def case_colours(players, mixer):
         look("changed to %s and %s" % new)
 
 
-def facts(u, mixer):
+def facts(u, mixer, key="answers"):
     """[plays, tempo, loop, leads] of a player's Layers A and B: on its decks, and as the mixer has heard of Deck1 and Deck2; [plays, tempo] of every entry of its BeatInfo."""
     own = [int(d) for d in u.role] if u.role else [1, 2]
     real = u.js("%s.map(function (d) { const g = p => tr('/Engine/Deck' + d + '/' + p); return [g('PlayState').state, Math.round(g('Track/CurrentBPM').unnormalized * 10) / 10,"
                 " g('Track/LoopEnableState').state, g('DeckIsMaster').state] })" % json.dumps(own))
-    told = next((v for ip, v in mixer.ask("state")["units"].items() if ip == u.ip), {"answers": {}, "beats": None})
-    x = told["answers"]
+    told = mixer_hears(u, mixer)
+    x = told.get(key) or {}
     get = lambda n, p: x.get("/Engine/Deck%d/%s" % (n, p), {})
     mix = [[get(n, "PlayState").get("state"), round(get(n, "Track/CurrentBPM").get("value", 0), 1), get(n, "Track/LoopEnableState").get("state"), get(n, "DeckIsMaster").get("state")] for n in (1, 2)]
-    return real, mix, told["beats"]
+    return real, mix, told.get("beats")
+
+
+def mixer_hears(u, mixer):
+    return next((v for ip, v in mixer.ask("state")["units"].items() if ip == u.ip), {"beats": None})
 
 
 def heard_right(real, mix, beats):
@@ -796,7 +813,54 @@ def case_rounds(players, mixer):
     verdict(good == a.rounds, "%d of %d rounds of questions, both playing, with loads and the mixer off and on: right, and nobody stood still" % (good, a.rounds))
 
 
-CASES = {"rounds": case_rounds, "other": case_other, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+def case_beat(players, mixer):
+    """Whether the mixer gets BeatInfo at all: on the call it made while the players started, and on one it makes when they have."""
+    for note in ("the call made as the players started", "a call made later"):
+        if note == "a call made later":
+            mixer.ask("again")
+        time.sleep(15)
+        for u in players:
+            told = mixer_hears(u, mixer)
+            age = told.get("beat_age")
+            verdict(age is not None and age < 2, "%s, %s: %s BeatInfo messages, the last %s s ago; questions without an answer: %d" % (u.name, note, told.get("beat_count"), age, len(told.get("unanswered", []))))
+
+
+def case_comeback(players, mixer):
+    """#583: the players are restarted one after the other while the mixer stays on. After each, what the mixer has heard of both players' two layers since it
+    called them last: by its questions, and by BeatInfo, with two songs of clearly different tempo."""
+    def look(note):
+        for u in players:
+            for n in (0, 1):
+                play(u, n)
+                time.sleep(4)
+                real, mix, beats = facts(u, mixer, "fresh")
+                told = mixer_hears(u, mixer)
+                say("comeback", note=note, unit=u.name, layer="AB"[n], role=u.role, number=u.js("get('/Client/Preferences/Player').string"), layers=real, by_questions=mix,
+                    by_beatinfo=beats, unanswered=told.get("unanswered"), beat_age=told.get("beat_age"), beats=told.get("beat_count"))
+                fresh = told.get("beat_age") is not None and told["beat_age"] < 2
+                verdict(fresh and beats == [v[:2] for v in real], "%s: %s, Layer %s plays: layers A, B [plays, tempo] %s, BeatInfo says %s%s" % (note, u.name, "AB"[n], [v[:2] for v in real], beats, "" if fresh else " (no message for %s s)" % told.get("beat_age")))
+                verdict(real == mix, "%s: %s, Layer %s: by its questions since the call %s" % (note, u.name, "AB"[n], mix))
+                play(u, n, False)
+                time.sleep(1)
+
+    look("first start")
+    for step in a.restarts.split(","):
+        name, how = step.split(":")
+        u = next(x for x in players if x.name == name)
+        since = time.time()
+        u.cut() if how == "cut" else u.leave()
+        u.layout(a.layout)
+        u.start()
+        if not ready(u):
+            return say("comeback", error=name + " did not start again")
+        open_list(u)
+        t = until(lambda: mixer_hears(u, mixer).get("called_at", 0), lambda v: v > since, 90, 1)
+        time.sleep(5)
+        print("INFO %s restarted (%s): %s by the mixer" % (name, how, "called again" if t and t > since else "NOT called again"), flush=True)
+        look("%s restarted (%s)" % (name, how))
+
+
+CASES = {"beat": case_beat, "comeback": case_comeback, "rounds": case_rounds, "other": case_other, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():

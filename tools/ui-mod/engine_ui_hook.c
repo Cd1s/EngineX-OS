@@ -294,6 +294,91 @@ int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
 }
 #endif
 
+// #583: a player says that it is there (StageLinQ: a UDP broadcast on 51337, once a second) about twenty seconds before it can answer whoever calls. An
+// X1800 / X1850 that is on calls at once and asks once. Engine drops a question for a value it has not made yet, both tempos among them, and a
+// subscription to its beats that comes before the part that sends them is never switched on. So after a player was restarted beside a running mixer, the
+// mixer's effects did not follow the tempo until the mixer was restarted too. The official software does the same. The four players therefore stay quiet
+// until Engine enters its main loop, when all of it is made: a mixer then calls a player that can answer, and nothing is answered in Engine's place. A
+// mixer that is switched on later sees no difference. If the loop is never entered they speak all the same, after two minutes.
+#define ANNOUNCE_WAIT_S 120
+static void *announce_send_cache, *announce_loop_cache;
+static int announce_ready;       // Engine is in its main loop, or has had its two minutes
+static uint32_t announce_since;  // when the first one was held back: CLOCK_MONOTONIC in seconds plus 1, 0 for none yet
+
+static uint32_t announce_now(void) {
+    struct timespec t = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)t.tv_sec + 1u;
+}
+
+static void announce_release(const char *why) {
+    if (__atomic_exchange_n(&announce_ready, 1, __ATOMIC_ACQ_REL)) return;
+    const uint32_t since = __atomic_load_n(&announce_since, __ATOMIC_ACQUIRE);
+    if (since) // the log a unit can save keeps this line
+        fprintf(stderr, "engine-ui-hook: EngineX connect: this player announced itself %u s late, %s\n", announce_now() - since, why);
+}
+
+// One string of the announcement, a 32-bit big-endian count of bytes and that many of UTF-16BE: 1 if it reads `want`, -1 if it is not there.
+static int announce_string(const unsigned char *p, size_t len, size_t *at, const char *want) {
+    if (len - *at < 4) return -1;
+    const size_t n = (size_t)p[*at] << 24 | (size_t)p[*at + 1] << 16 | (size_t)p[*at + 2] << 8 | p[*at + 3];
+    *at += 4;
+    if (n > len - *at) return -1;
+    const unsigned char *s = p + *at;
+    *at += n;
+    if (!want || n != 2 * strlen(want)) return 0;
+    for (size_t i = 0; want[i]; i++)
+        if (s[2 * i] || s[2 * i + 1] != (unsigned char)want[i]) return 0;
+    return 1;
+}
+
+// "airD", 16 bytes of id, then the unit's name, what it says, its model, its version and a port. Only a player saying it is there: not its goodbye,
+// not the analyser inside it, and no other model (a console has its mixer built in).
+static int announce_of_a_player(const unsigned char *p, size_t len) {
+    static const char *const players[] = {"JP07", "JP08", "JP13", "JP14"};
+    size_t at = 20;
+    if (len < at || memcmp(p, "airD", 4) || announce_string(p, len, &at, NULL) < 0 || announce_string(p, len, &at, "DISCOVERER_HOWDY_") != 1) return 0;
+    for (size_t i = 0; i < sizeof players / sizeof *players; i++) {
+        size_t model = at;
+        if (announce_string(p, len, &model, players[i]) == 1) return 1;
+    }
+    return 0;
+}
+
+static int announce_too_early(const unsigned char *p, size_t len) {
+    if (!announce_of_a_player(p, len) || !is_engine() || !hf_on(HF_LINK_READY)) return 0;
+    const uint32_t now = announce_now();
+    uint32_t since = 0;
+    if (__atomic_compare_exchange_n(&announce_since, &since, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) since = now;
+    if (now - since < ANNOUNCE_WAIT_S) return 1;
+    announce_release("Engine had not started its main loop");
+    return 0;
+}
+
+// Qt sends the announcement with this: on the 32-bit units by the name with 64-bit time, which is spelled out so that no compiler default decides it.
+#ifdef __LP64__
+#define ANNOUNCE_SENDMSG "sendmsg"
+#else
+#define ANNOUNCE_SENDMSG "__sendmsg64"
+#endif
+ssize_t hook_sendmsg(int fd, const struct msghdr *message, int flags) __asm__(ANNOUNCE_SENDMSG);
+HF_INTERPOSE(HF_LINK_READY)
+ssize_t hook_sendmsg(int fd, const struct msghdr *message, int flags) {
+    if (!__atomic_load_n(&announce_ready, __ATOMIC_ACQUIRE) && message && message->msg_iovlen == 1 &&
+        announce_too_early(message->msg_iov[0].iov_base, message->msg_iov[0].iov_len))
+        return (ssize_t)message->msg_iov[0].iov_len; // sent, as far as Engine is concerned
+    ssize_t (*real)(int, const struct msghdr *, int) = next_symbol(&announce_send_cache, ANNOUNCE_SENDMSG);
+    return real ? real(fd, message, flags) : (ssize_t)syscall(SYS_sendmsg, fd, message, flags);
+}
+
+// int QApplication::exec(): everything Engine can be asked for is made when it gets here.
+HF_INTERPOSE(HF_LINK_READY)
+int _ZN12QApplication4execEv(void) {
+    if (is_engine()) announce_release("once Engine could answer");
+    int (*real)(void) = next_symbol(&announce_loop_cache, "_ZN12QApplication4execEv");
+    return real ? real() : -1;
+}
+
 /* Stock Engine derives USBPort from readlink(/sys/class/sound/cardN/device).
  * Keep this adapter on the non-audio MIDI enumeration path and preserve errno. */
 #ifndef ENGINE_UI_HOOK_TEST
@@ -12697,6 +12782,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     /* Resolve libc entry points before any interposed hook can run. */
     (void)next_symbol(&connect_cache, "connect");
     (void)next_symbol(&accept_cache, "accept");
+    (void)next_symbol(&announce_send_cache, ANNOUNCE_SENDMSG);
 #ifdef __linux__
     (void)next_symbol(&accept4_cache, "accept4");
 #endif
