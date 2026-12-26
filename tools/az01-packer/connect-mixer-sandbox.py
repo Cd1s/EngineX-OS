@@ -119,6 +119,8 @@ class Unit:
         except (RuntimeError, subprocess.TimeoutExpired):
             print("INFO %s did not end by itself" % self.name, flush=True)
             self.stop()
+        bad = re.findall(r"Aborted|Segmentation fault|Bus error|Illegal instruction", (W / ("unit-%s.log" % self.name)).read_text(errors="replace"))
+        print("INFO %s ended %s" % (self.name, "badly: " + ", ".join(bad) if bad else "well"), flush=True)
 
     def stop(self, power_cut=False):
         """The Engine ends as a service stop ends it, or everything at once."""
