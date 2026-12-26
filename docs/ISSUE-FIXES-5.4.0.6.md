@@ -36,6 +36,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **A Stems FX pad press while the deck reads a block keeps its echo** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/test_stem_fx_hook.c` | 1389 | ef1b8330e | by ear on a unit |
 | **discussion 554, Track Gain on Load: readings found again after a new export; FAT32 and the time zone; a pulled card** | `pkg/analyzer/loudness_byfile.go`, `loudness_sidecar.go`, `pkg/webui/track_gain_refind.go`, `track_gain_queue.go`, `track_gain_backfill.go`, `track_gain_drive.go` | 1390–1392 | 4137d6b77, d6c8d30f2 | an SC LIVE 4 whose card was exported anew |
 | **Linked players: a lane stays while the other player's screen is busy (found in simulated DJ sets)** | `pkg/webui/shadow.go`, `engine_watch_linux.go`, `tools/shadow-twin/dj_set.py` | 1393 | 47fc4cbdb, 12943a06b, 2f5b180dd, 13c7127aa | none reported by an owner |
+| **#590, Auto Mix: a deck whose song was played before is free; SYNC lit by the DJ; one line in the log** | `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `tools/az01-packer/auto-mix-driver.py` | 1394–1396 | e32afa06b, 6ff9ba7f2 | its reporter's Mixstream Pro Go |
 
 ## 1b. Deferred to the next update
 
