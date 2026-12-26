@@ -13,7 +13,8 @@
  * 3. The effects' parameters (ThreadNotified). In every block each sound thread asks every parameter of every effect of its channel whether the interface has set it, also of
  *    effects that are off. One such question is a call to find out which thread is asking, a note of it, and four memory barriers, for the answer "nothing new". The
  *    note is only for the setter: a change made by the reader's own thread is not sent through the box. Here the box is looked at first. Nothing new, and the note says this
- *    thread already: done. Everything else goes the official way from its first instruction, so a change is taken in the same block as ever, in the same order. */
+ *    thread already: done. Everything else goes the official way from its first instruction, so a change is taken in the same block as ever, in the same order. (The decks are
+ *    worked out by whichever sound thread is free, so it is often another one than in the block before. To write the note here, too, was tried: no gain in the real Engine.) */
 #ifndef ENGINEX_LEAN_MIX_H
 #define ENGINEX_LEAN_MIX_H
 #include <stdint.h>
@@ -116,13 +117,11 @@ SR_NEON __attribute__((unused)) static void sc_sends_take(float *sum, float *a, 
     for (; i < frames; i++) { sum[i] += a[i]; a[i] = 0.0f; }
 }
 
-/* out = in + (first + second + ...), as Engine adds them. Call it only where sc_sends_usual() says so. */
+/* out = in + (first + second + ...), as Engine adds them. The first sender's own buffer takes the sum: it has to be cleared at the end anyway, and is where the output is written, so
+ * nothing is copied. Call it only where sc_sends_usual() says so. */
 SR_NEON __attribute__((unused)) static void sc_sends_mix(const struct sc_sends *s, const float *const *in, float *const *out, int frames) {
-    _Alignas(16) float sum[SC_SENDS_MOST];
     for (int c = 0; c < 2; c++) {
-        float *first = s->list[0]->channel[c];
-        memcpy(sum, first, (size_t)frames * sizeof *sum);
-        memset(first, 0, (size_t)frames * sizeof *first);
+        float *sum = s->list[0]->channel[c];
         uint8_t zeros[SC_SENDS_MOST / 16] = {0};
         for (uint32_t k = 1; k < s->count; k++) sc_sends_take(sum, s->list[k]->channel[c], zeros, frames);
         for (int i = 0; i < frames / 16; i++) if (zeros[i]) for (int q = 16 * i; q < 16 * i + 16; q++) sum[q] += 0.0f;
@@ -130,9 +129,14 @@ SR_NEON __attribute__((unused)) static void sc_sends_mix(const struct sc_sends *
         float *y = out[c];
         int i = 0;
 #if SR_HAVE_NEON
-        for (; i + 4 <= frames; i += 4) vst1q_f32(y + i, vaddq_f32(vld1q_f32(x + i), vld1q_f32(sum + i)));
+        const float32x4_t zero = vdupq_n_f32(0.0f);
+        for (; i + 4 <= frames; i += 4) {
+            const float32x4_t all = vaddq_f32(vld1q_f32(x + i), vld1q_f32(sum + i));
+            vst1q_f32(sum + i, zero);
+            vst1q_f32(y + i, all);
+        }
 #endif
-        for (; i < frames; i++) y[i] = x[i] + sum[i];
+        for (; i < frames; i++) { const float all = x[i] + sum[i]; sum[i] = 0.0f; y[i] = all; }
     }
 }
 #endif

@@ -883,7 +883,9 @@ static void audio_block(int channels, int frames) {
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
 #if !defined(__aarch64__)
     for (int k = 2; k < 20; k += 7) for (int c = 0; c < 2; c++) for (int i = 0; i < frames; i++) rt_send_data[k][c][i] = 0.1f * wave[(unsigned)(i + k) & (WAVE - 1)];
+    const size_t copied = rt_copy_bytes;
     hook_sends(&rt_sends, 2, (const float *const *)pair, 2, pair, frames);
+    assert(rt_copy_bytes == copied); /* the sum builds up in the first sender's own buffer */
 #endif
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
     hook_wash(owner, pair, pair, (uint32_t)frames);

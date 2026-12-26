@@ -242,7 +242,7 @@ static void test_asks(const char *path) {
                 for (int s = 0; s < 2; s++) { setf(s, box - 4, v); set32(s, box, 1); }
                 set++;
             }
-            if (dice() % 997 == 0) ask_elsewhere(); else ask_both(NULL); /* the deck has gone to another sound thread */
+            if (dice() % 40 == 0) ask_elsewhere(); else ask_both(NULL); /* the deck has gone to another sound thread, and comes back */
             alike("after a question", kind);
             const uint32_t self = (uint32_t)pthread_self();
             if (!asked_what && !memcmp(field(1, thread), &self, 4)) assert(!*field(1, box)); /* what is new is taken in this very block */
@@ -250,7 +250,12 @@ static void test_asks(const char *path) {
         assert(heard[1].times > 1000 && heard[1].told > 1000);
         uint64_t took[2] = {UINT64_MAX, UINT64_MAX};
         asked_what = 0; ask_both(NULL);
-        for (int k = 0; k < 20; k++) for (int s = 0; s < 2; s++) { const uint64_t t = ns(); for (int i = 0; i < 20000; i++) asked_fn[s](field(s, 0), 0); const uint64_t e = ns() - t; if (e < took[s]) took[s] = e; }
+        for (int k = 0; k < 20; k++) for (int s = 0; s < 2; s++) {
+            const uint64_t t = ns();
+            for (int i = 0; i < 20000; i++) asked_fn[s](field(s, 0), 0);
+            const uint64_t e = ns() - t;
+            if (e < took[s]) took[s] = e;
+        }
         printf("lean-mix: %s: parameters of kind %d: 20000 questions and %u changes, the same as Engine's; nothing new takes %.1f ns, official %.1f\n", b->name, kind, set, (double)took[1] / 2e4, (double)took[0] / 2e4);
         assert(took[1] < took[0]);
     }
