@@ -116,6 +116,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "sound_gap.h"
+#include "screen_gap.h"
 #include "flush_zero.h"
 #include "field_guard.h"
 #include "lean_mix.h"
@@ -1024,6 +1025,7 @@ enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64,
  * for as long as it holds the key. No other part of Engine learns anything of it. */
 static void (*dvs_ts_start)(void *ts, const void *event), (*dvs_ts_stop)(void *ts, const void *event), (*dvs_ts_nudge)(void *ts, const void *event); /* all or none */
 static struct dvs_run dvs_runs[4];
+static uint32_t dvs_key_again[4];        /* how often a deck that keeps the key was told by Engine that a scratch begins */
 static uint32_t dvs_keys;                /* bit per deck that keeps the key; Engine works on its decks in several threads */
 /* The reader that takes such a deck's sound out of its stretcher, for hook_keylock_read. It is looked up again for every block and only compared, never followed. */
 static uintptr_t dvs_reader_class;       /* its vtable; 0: hook_keylock_read is not there */
@@ -1060,14 +1062,17 @@ static struct dvs_read *dvs_read_of(const void *reader) {
 static void dvs_key_hold(uint32_t d, unsigned char *ts, double speed) {
     const uint32_t bit = UINT32_C(1) << d;
     const void *reader = dvs_reader(ts);
-    if ((__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) == 0u || dvs_readers[d] != reader) {
+    const int keeps = (__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) != 0u;
+    if (!keeps || dvs_readers[d] != reader) {
         dvs_reads[d].shift = 0.0;
         __atomic_store_n(&dvs_readers[d], reader, __ATOMIC_RELAXED);
         __atomic_fetch_or(&dvs_keys, bit, __ATOMIC_RELAXED);
     }
     ts[DVS_TS_PLAYS] = 1;
     dvs_key_speed(ts, speed);
-    if (ts[DVS_TS_HELD]) dvs_ts_stop(ts, NULL);
+    if (!ts[DVS_TS_HELD]) return;
+    if (keeps) __atomic_store_n(&dvs_key_again[d], dvs_key_again[d] + 1u, __ATOMIC_RELAXED);
+    dvs_ts_stop(ts, NULL);
 }
 
 /* held: a scratch goes on for all the others. */
@@ -2157,6 +2162,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
         const struct sc_room room[2] = {mi.room[0], mi.room[1]};
+        const float more = mi.more;
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
         const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
         const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
@@ -2168,6 +2174,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
             mi.lim[1] = lim[1];
             mi.room[0] = room[0];
             mi.room[1] = room[1];
+            mi.more = more;
             MI_SET(mi.rising, rising);
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);
@@ -2906,12 +2913,14 @@ static int mi_engine_says(void *handle, const uchar *e) {
     return hold;
 }
 
-/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. */
-static void mi_engine_zone(const uchar *e) {
+/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. And the Headphone Gain of the settings,
+ * controller 0x5F, 0 to 20 for -10 to +10 dB: with CH3 for DVS its last six steps are ours (mixer_inputs.h). */
+static void mi_engine_sets(const uchar *e) {
     uint32_t cc[2]; /* ALSA's snd_seq_ev_ctrl_t: the controller, its value */
     if (e[0] != 10 /* SND_SEQ_EVENT_CONTROLLER */ || e[16] != 15) return;
     memcpy(cc, e + 20, sizeof cc);
     if (cc[0] == 0x65u) __atomic_store_n(&mi_zone, cc[1] != 0u, __ATOMIC_RELEASE);
+    if (cc[0] == 0x5fu && cc[1] <= 20u) MI_SET(mi.phones, mi_phones_more((int)cc[1] - 10));
 }
 
 /* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port and no name, so
@@ -3003,7 +3012,7 @@ int snd_seq_event_output_direct(void *handle, void *ev) {
     if (!real) return -ENOSYS;
     if (ev && is_engine() && hf_on(HF_DVS)) {
         if (mi_engine_says(handle, ev)) return SEQ_EV_SIZE;
-        mi_engine_zone(ev);
+        mi_engine_sets(ev);
         mi_lights(real, handle, ev);
     }
     if (!ev || !is_engine() || !hf_on(HF_UI_PACKS)) return real(handle, ev);
@@ -4001,6 +4010,142 @@ static int dp_active(void) {
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
 }
 
+/* When the screen stood still (#506, screen_gap.h). */
+static struct sc_screen screen_gap;
+static int screen_threads[2]; /* ids: Engine's main thread, and the one that draws */
+static void screen_who(int which) {
+    if (!__atomic_load_n(&screen_threads[which], __ATOMIC_RELAXED)) __atomic_store_n(&screen_threads[which], (int)syscall(SYS_gettid), __ATOMIC_RELEASE);
+}
+static void screen_asked(void) { /* the main thread */
+    screen_who(0);
+    sc_screen_ask(&screen_gap, sound_gap_now());
+}
+static void screen_shown(void) { /* the thread that draws */
+    screen_who(1);
+    sc_screen_shown(&screen_gap, sound_gap_now());
+}
+static ssize_t screen_read(const char *path, char *to, size_t size) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    const ssize_t n = fd < 0 ? -1 : read(fd, to, size - 1u);
+    if (fd >= 0) close(fd);
+    to[n > 0 ? n : 0] = '\0';
+    return n;
+}
+/* All threads of the unit that run at this moment, or wait for a drive: " name/core" each. Once for a gap, some hundreds of small files. */
+static void screen_busy(char *out, size_t size) {
+    static char path[96], line[512];
+    size_t used = 0u;
+    out[0] = '\0';
+    DIR *all = opendir("/proc");
+    for (const struct dirent *p; all && (p = readdir(all));) {
+        if (p->d_name[0] < '1' || p->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task", p->d_name) < 0) continue;
+        DIR *tasks = opendir(path);
+        for (const struct dirent *t; tasks && (t = readdir(tasks));) {
+            if (t->d_name[0] < '1' || t->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task/%.12s/stat", p->d_name, t->d_name) < 0 || screen_read(path, line, sizeof line) <= 0) continue;
+            const char *name = strchr(line, '('), *end = strrchr(line, ')');
+            if (!name || !end || end[1] != ' ' || (end[2] != 'R' && end[2] != 'D') || !strncmp(name, "(enginex-screen", 15)) continue;
+            const char *core = end + 2;
+            for (int field = 3; core && field < 39; field++) core = strchr(core + 1, ' ');
+            const int n = snprintf(out + used, size - used, " %.*s/%s%.*s", (int)(end - name - 1), name + 1, end[2] == 'D' ? "D" : "", core ? (int)strcspn(core + 1, " \n") : 0, core ? core + 1 : "");
+            if (n < 0 || (size_t)n >= size - used) { out[used] = '\0'; break; }
+            used += (size_t)n;
+        }
+        if (tasks) closedir(tasks);
+    }
+    if (all) closedir(all);
+}
+/* What Engine's main thread is in: 1 for anything but the wait of its event loop. call: the number of the system call, for the log. */
+static int screen_main_busy(int thread, char call[12]) {
+    char path[64], text[64];
+    snprintf(path, sizeof path, "/proc/self/task/%d/syscall", thread);
+    if (screen_read(path, text, sizeof text) <= 0) return -1;
+    snprintf(call, 12, "%.*s", (int)strcspn(text, " \n"), text);
+    static const char *const waits[] = {
+#if defined(__aarch64__)
+        "73", "22", "441" /* ppoll, epoll_pwait, epoll_pwait2 */
+#else
+        "168", "336", "414", "252", "346", "441" /* poll, ppoll and with 64 bits, epoll_wait, epoll_pwait, epoll_pwait2 */
+#endif
+    };
+    for (unsigned i = 0; i < sizeof waits / sizeof *waits; i++) if (!strcmp(call, waits[i])) return 0;
+    return 1;
+}
+static void screen_times(uint64_t v[2][2]) {
+    char path[64], text[96];
+    for (int k = 0; k < 2; k++) {
+        snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", __atomic_load_n(&screen_threads[k], __ATOMIC_ACQUIRE));
+        if (screen_read(path, text, sizeof text) <= 0 || !sc_screen_times(text, v[k])) v[k][0] = v[k][1] = 0u;
+    }
+}
+struct screen_look { uint64_t before[2][2]; int looked, main; char call[12], busy[400]; uint32_t told, omitted; uint64_t said, searched, longest; unsigned lines; };
+/* One look, twenty times a second. Returns what it printed. */
+static int screen_look(struct screen_look *w, uint64_t now) {
+    const uint32_t number = __atomic_load_n(&screen_gap.gap.number, __ATOMIC_ACQUIRE);
+    const int stands = sc_screen_stands(&screen_gap, now), main = __atomic_load_n(&screen_threads[0], __ATOMIC_ACQUIRE);
+    if (number == w->told) {
+        if (stands) {
+            char call[12] = "";
+            const int busy = main ? screen_main_busy(main, call) : -1;
+            if (busy > w->main) {
+                w->main = busy;
+                memcpy(w->call, call, sizeof call);
+            }
+            /* Another page opens, and the main thread sleeps again: nothing is late. */
+            if (!w->looked && (busy || __atomic_load_n(&screen_gap.first, __ATOMIC_RELAXED)) && (!w->searched || now - w->searched >= UINT64_C(10000000000))) {
+                screen_busy(w->busy, sizeof w->busy);
+                w->searched = now;
+                w->looked = 1;
+            }
+        } else if (__atomic_load_n(&screen_gap.run, __ATOMIC_RELAXED) >= SC_SCREEN_RUNS) { /* all is well: the deck view is drawn */
+            screen_times(w->before);
+            w->looked = 0;
+            w->main = -1;
+            w->busy[0] = w->call[0] = '\0';
+        }
+        return 0;
+    }
+    const struct sc_screen_gap g = {__atomic_load_n(&screen_gap.gap.from, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.to, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.asked, __ATOMIC_RELAXED), number};
+    uint64_t after[2][2];
+    screen_times(after);
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 2; i++) after[k][i] = after[k][i] > w->before[k][i] ? (after[k][i] - w->before[k][i]) / 1000000u : 0u;
+    const uint64_t lasted = (g.to - g.from) / 1000000u;
+    const enum sc_screen_say what = sc_screen_judge(&screen_gap, &g, now, (after[0][0] + after[0][1]) * 2u > lasted ? 1 : w->main);
+    if (what == SC_SCREEN_LATER) return 0;
+    w->told = number;
+    int said = 0;
+    if (what != SC_SCREEN_NOTHING) {
+        if (lasted > w->longest) w->longest = lasted;
+        if ((!w->said || now - w->said >= UINT64_C(10000000000)) && w->lines < 200u) { /* a unit that hangs all the time must not push everything else out of the log */
+            char more[64] = "", asked[64] = "Engine's main thread did not ask for a picture";
+            if (what == SC_SCREEN_DRAWING) snprintf(asked, sizeof asked, "a picture was asked for after %u ms", (unsigned)((g.asked - g.from) / 1000000u));
+            if (w->omitted) snprintf(more, sizeof more, "; %u more since the last line, up to %u ms", w->omitted, (unsigned)w->longest);
+            fprintf(stderr, "engine-ui-hook: the screen stood still for %u ms: %s; drawing: %u ms of work, %u ms ready for a core; main thread: %u ms of work, %u ms ready, in call %s; busy then:%s%s\n",
+                    (unsigned)lasted, asked, (unsigned)after[1][0], (unsigned)after[1][1], (unsigned)after[0][0], (unsigned)after[0][1], w->call[0] ? w->call : "?", w->looked ? w->busy[0] ? w->busy : " nobody" : " ?", more);
+            w->said = now;
+            w->omitted = 0u;
+            w->longest = 0u;
+            w->lines++;
+            said = 1;
+        } else {
+            w->omitted++;
+        }
+    }
+    w->looked = 0;
+    w->main = -1;
+    w->busy[0] = w->call[0] = '\0';
+    return said;
+}
+static void *screen_watch(void *arg) {
+    static struct screen_look look = {.main = -1};
+    (void)arg;
+    prctl(PR_SET_NAME, "enginex-screen", 0, 0, 0);
+    for (;;) {
+        usleep(50000);
+        (void)screen_look(&look, sound_gap_now());
+    }
+    return NULL;
+}
+
 /* Perf wave 2, Web Console switch "Rest the screen while the deck view is hidden" (settings.conf
  * pause_hidden_waveforms, pkg/webui/ui_settings.go). Stock hides the deck view while the browser or the fully
  * open Control Center covers it, yet every deck WaveFormItem keeps calling QQuickItem::update() each frame, so
@@ -4119,7 +4264,11 @@ static int rest_hidden_drop(void *item) {
     if (!item || !is_engine() || !rest_is_waveform(item)) return 0;
     int (*is_visible)(const void *) =
         (int (*)(const void *))next_symbol_ver(&qqi_visible_cache, "_ZNK10QQuickItem9isVisibleEv", "Qt_6");
-    if (!is_visible || is_visible(item)) return 0;
+    if (!is_visible) return 0;
+    if (is_visible(item)) {
+        screen_asked();
+        return 0;
+    }
     int index = rest_mark_index(item);
     if (index < 0 || !rest_still(item, index)) return 0;
     rest_hidden_poll(mono_ms_now());
@@ -4953,6 +5102,31 @@ static int dvs_ipc_send_packet(int fd, const struct dvs_ipc_hdr *h, int16_t pcm[
     return 0;
 }
 
+/* How Key Lock fared on the decks that a record drives (#506): one line, and the next no sooner than a minute later, for whoever hears a song change its pitch for a
+ * moment. DVS worker. */
+static int dvs_key_tell(uint64_t now, char *line, size_t size) {
+    static uint64_t told;
+    static uint32_t before[4][5];
+    int used = 0;
+    if (told && now - told < 60000u) return 0;
+    for (unsigned d = 0u; d < 4u; d++) {
+        const struct dvs_run *r = &dvs_runs[d];
+        const uint32_t *const from[5] = {&r->hand.clicks, &r->hands, &r->wrong, &r->gone, &dvs_key_again[d]};
+        uint32_t n[5], any = 0u;
+        for (unsigned k = 0u; k < 5u; k++) {
+            const uint32_t is = __atomic_load_n(from[k], __ATOMIC_RELAXED);
+            any |= n[k] = is - before[d][k];
+            before[d][k] = is;
+        }
+        if (!any || used < 0 || (size_t)used >= size) continue;
+        if (n[2] > n[1]) n[1] = n[2]; /* it was let go of before the last line */
+        used += snprintf(line + used, size - (size_t)used, "%s deck %u let go of it for a hand %u, for a click %u, without its record %u; kept it over a click %u, over a scratch of Engine's %u",
+                         used ? ";" : "", d + 1u, n[1] - n[2], n[2], n[3], n[0], n[4]);
+    }
+    if (used) told = now;
+    return used;
+}
+
 /* PRIME 4 / PRIME 4+: hands CH3 over while a deck needs it (mixer_inputs.h). DVS worker. */
 static void mi_tick(uint64_t now_ms) {
     struct alsa_pcm_info take;
@@ -4973,7 +5147,7 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
         dvs_refresh_deck_bindings_locked(dvs_bind_board, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
         pthread_mutex_unlock(&dvs_bind_mu);
-        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
+        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 10 dB quieter\n", (unsigned)(now_ms - mi_change.since));
     }
     if (mi_change.state != before && (mi_change.state == MI_SECOND || mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED)) {
         /* The hardware is seen to have changed over, and has sent its idea of the CUE and the FX select lights, going there and coming back. */
@@ -4981,9 +5155,9 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
     }
     if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 6 dB in 4 s of music" : "");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 10 dB in 6 s of music" : "");
     if (before == MI_ASKED2 && mi_change.state == MI_SECOND && mi_change.stays == MI_BACKS)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 10 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
     const int other = MI_GET(mi_other), taken = in && !(alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take));
@@ -5128,6 +5302,8 @@ static void *dvs_worker_thread(void *arg) {
         if (!got_any) dvs_hush_tick(0u, now_ms);
         if (in.reply[1] && dvs_turned_within(&in, 1u, now_ms, DVS_HEARD_MS)) dvs_deck2_settle(in.reply_pair[1], now_ms);
 
+        char keys[600];
+        if (dvs_key_tell(now_ms, keys, sizeof keys)) fprintf(stderr, "engine-ui-hook: DVS: Key Lock:%s\n", keys);
         uint32_t driven = __atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
         if (driven != logged_decks) {
             for (unsigned d = 0u; d < 4u; d++)
@@ -5167,6 +5343,7 @@ static void start_feature_workers(int dsp_ready) {
     else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) || hf_on(HF_SONG_SOUND) ||
              __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) start_thread(lim_poll);
     if (ls_hooks_installed) start_thread(ls_poll_thread);
+    if (hf_on(HF_UI_PACKS)) start_thread(screen_watch);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
     start_shadow_line();
@@ -13746,7 +13923,9 @@ void glDeleteTextures(bv_glsizei_t n, const bv_gluint_t *textures) {
 
 HF_INTERPOSE(HF_UI_PACKS)
 unsigned int eglSwapBuffers(void *dpy, void *surface) {
-    return bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    const unsigned int done = bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    if (is_engine()) screen_shown();
+    return done;
 }
 
 HF_INTERPOSE(HF_UI_PACKS)

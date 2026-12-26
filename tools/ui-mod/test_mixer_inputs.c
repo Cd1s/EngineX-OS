@@ -13,7 +13,7 @@
  *  4. A hardware that does not follow, or follows and does not play Engine, is set back and left alone until DVS is switched off and on. Other units are
  *     never asked.
  *  5. All of that also when a channel that carries nothing is not exactly zero (steps far below 16 bits).
- *  7. Whichever way it goes back, the decks return as quiet as they were (6 dB down) and come up in four seconds of music, on every output alike.
+ *  7. Whichever way it goes back, the decks return as quiet as they were (10 dB down) and come up in six seconds of music, on every output alike.
  *  6. When Engine opens its output anew, or captures no more, nothing is played at the raised level before the hardware is heard again; and the decks do not
  *     stay silent for it.
  *  7. The message to go back is sent until the hardware is seen to have gone; until then the decks play as sorted for the way it works in.
@@ -24,6 +24,7 @@
  * 12. When CH3 is wanted and cannot be asked for, the status and the journal say why.
  * 13. A mix that is too loud for the second way is turned down as a whole and stays so from beat to beat: it is still the song, and it does not come back
  *     louder than it was.
+ * 14. The Headphone Gain of the settings reaches as far as in Engine's way: at +10 a deck's CUE is as loud there as ever, never louder, and the master does not change for it.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later WITH EngineX-exception (see LICENSE-EXCEPTION)
  */
@@ -109,7 +110,7 @@ static void hw_capture(int32_t *b) {
         const double mix = paused ? 0.0 : .7 * master_at(capture_t); /* the unit's mix, 3 dB below the master */
         if (hw.way == 1) {
             ch[0] = l3; ch[1] = r3; ch[2] = l4; ch[3] = r4;
-            ch[4] = ch[5] = hw.mute ? 0.0 : mix * .1 * MI_GAIN; /* made of Engine's raised master, 20 dB lower */
+            ch[4] = ch[5] = hw.mute ? 0.0 : mix * MI_LOW; /* made of Engine's raised master, 20 dB lower */
         } else {
             ch[0] = ch[1] = mix; ch[4] = l4; ch[5] = r4;
         }
@@ -203,6 +204,13 @@ static void engine_lights(int channel, int note, int velocity) {
 static void engine_zone(int on) { /* zoneOutActivated of JC11*_Mixer_Assignments.qml */
     uchar e[SEQ_EV_SIZE] = {10};
     const uint32_t cc[2] = {0x65, on ? 4 : 0};
+    e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+    memcpy(e + 20, cc, sizeof cc);
+    assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
+}
+static void engine_phones(int gain) { /* headphoneGain of JC11*_Mixer_Assignments.qml: -10 to +10 dB */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t cc[2] = {0x5f, (uint32_t)(gain + 10)};
     e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
     memcpy(e + 20, cc, sizeof cc);
     assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE);
@@ -310,24 +318,25 @@ static void no_harm(const char *what, double jump) {
 }
 static const double FADE = 1.05 / (.01 * FS); /* 10 ms */
 
-/* The hardware has been told to go back, or went: Engine's sound returns 6 dB down and comes up in 4 s, on every output alike. */
+/* The hardware has been told to go back, or went: Engine's sound returns 10 dB down and comes up in 6 s, on every output alike, no second steeper than the steepest until r10. */
 static void comes_up(const char *what) {
     int i = 0;
     while ((hw.way != 2 || !out.silent) && i++ < 1200) block(); /* 7 s: silence, in Engine's way */
     assert(hw.way == 2 && out.silent);
     look(); before = 0.0;
-    for (i = 0; i < 400 && out.now < .4; i++) block();
+    for (i = 0; i < 400 && out.now < .25; i++) block();
     run(20);
     const double low = out.now;
-    if (low < .499 || low > .52) printf("%s: the decks return at %.3f\n", what, low);
-    assert(low > .499 && low < .52);
-    double was = low;
-    for (int k = 1; k < 40; k++) { /* tenths of a second */
+    if (low < .3155 || low > .35) printf("%s: the decks return at %.3f\n", what, low);
+    assert(low > .3155 && low < .35);
+    double was = low, tenth[60] = {low};
+    for (int k = 1; k < 60; k++) { /* tenths of a second */
         run(94);
-        const double should = low + .0125 * k;
+        const double should = low * pow(10, k / 120.0); /* 10 dB in 60 of them */
         if (out.now < was || fabs(out.now - should) > .03) printf("%s: after %.1f s at %.3f, should be %.3f\n", what, k * .1, out.now, should);
         assert(out.now >= was && fabs(out.now - should) < .03);
-        was = out.now;
+        was = tenth[k] = out.now;
+        if (k >= 10) assert(20 * log10(tenth[k] / tenth[k - 10]) < 1.94); /* .5 to .625 */
     }
     run(400);
     if (out.apart > .002) printf("%s: an output is %.3f apart from the master\n", what, out.apart);
@@ -358,16 +367,16 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     engine_lights(0, 10, 41);
     assert(lit == 6); /* once */
     no_harm("on", FADE);
-    assert(fabs(out.now - .5) < .01 && out.longest > 0 && out.longest < FS / 6); /* 6 dB less, after a sixth of a second at most */
+    assert(fabs(out.now - MI_LOW) < .006 && out.longest > 0 && out.longest < FS / 6); /* 10 dB less, after a sixth of a second at most */
     engine_hears_input = 0; hw.tone3 = .2; hw.tone4 = .1; look();
     memset(peak, 0, sizeof peak);
     run(500);
-    assert(!engine_hears_input && fabs(heard_mix - 1.0) < .01); /* the recording is as loud as ever and has no timecode */
+    assert(!engine_hears_input && fabs(heard_mix - .632) < .007); /* the recording is 4 dB quieter than ever, as any mix was until r10, and has no timecode */
     assert(told == 3 && hw.way == 1); /* Engine said "software mixer" to the answer: not passed on */
     assert(peak[1] > 6000 && peak[1] < 6700 && peak[2] > 3000 && peak[2] < 3400); /* both records reach the decks as they are */
     no_harm("both records", FADE); assert(out.longest == 0);
     paused = 1; run(5000); paused = 0; run(200); /* no deck plays for a while: nothing changes */
-    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - MI_LOW) < .006);
 
     look();
     dvs_on(0);
@@ -375,8 +384,8 @@ static void test_two_turntables(const char *dir, unsigned long part) {
     assert(light[13] == 127 && light[12] == 1); /* and the lights are right afterwards as well */
     assert(hw.way == 2 && asked(2) && told == 4 && !mi_card);
     no_harm("off", FADE);
-    assert(out.now > .55 && out.now < .65 && out.longest > 0 && out.longest < FS / 6); /* on its way up, */
-    run(3600);
+    assert(out.now > .33 && out.now < .42 && out.longest > 0 && out.longest < FS / 6); /* on its way up, */
+    run(5600);
     assert(!mi.armed && out.now > .999); /* and then Engine's blocks go out untouched again */
     no_harm("off, and up", FADE);
     assert(own_open == 1);
@@ -402,7 +411,7 @@ static void test_does_not_follow(const char *dir) {
     assert(mi_change.state == MI_SECOND && hw.way == 1); /* off and on: asked again */
     no_harm("follows later", FADE);
     hw.way = 2; hw.deaf = 1; /* it goes back and is deaf again, */
-    run(6000);
+    run(8000);
     assert(mi_change.state == MI_REFUSED && out.now > .999);
     hw.deaf = 0;
     engine_sets_up(); /* until it is set up anew, as after a restart of its own */
@@ -418,9 +427,9 @@ static void test_follows_slowly(const char *dir) {
     hw.slow = 60; /* 0.35 s */
     dvs_on(5);
     run(4000);
-    assert(mi_change.state == MI_SECOND && hw.way == 1 && !hw.believed && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && !hw.believed && fabs(out.now - MI_LOW) < .006);
     dvs_on(0);
-    run(5300);
+    run(7300);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999);
     no_harm("follows slowly", FADE);
     stop();
@@ -434,7 +443,7 @@ static void test_sound_starts_late(const char *dir) {
     for (int i = 0; i < 2000; i++) mi_tick(clock_ms += 4); /* 8 s without a block */
     assert(told == 2 && mi_change.state == MI_QUIET);
     run(1000);
-    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && told == 3 && fabs(out.now - MI_LOW) < .006);
     no_harm("sound starts late", FADE);
     dvs_on(0);
     for (int i = 0; i < 400; i++) mi_tick(clock_ms += 4); /* and it stops before DVS goes off: the hardware is told all the same */
@@ -449,7 +458,7 @@ static void test_does_not_play_engine(const char *dir) {
     dvs_on(3);
     run(3500);
     assert(mi_change.state == MI_SECOND); /* it follows, and the decks are silent, */
-    run(6000);
+    run(8000);
     assert(mi_change.state == MI_REFUSED && hw.way == 2 && out.now > .999 && out.longest < FS * 5 / 2 && !strcmp(mi_change.why, "does not play the decks")); /* for no more than two seconds and a half */
     no_harm("does not play Engine", FADE);
     stop();
@@ -463,9 +472,9 @@ static void test_goes_back_by_itself(const char *dir) {
     assert(mi_change.state == MI_SECOND);
     for (int k = 0; k < 5; k++) {
         look(); hw.way = 2;
-        run(k < 3 ? 3500 : 5500);
+        run(k < 3 ? 3500 : 7500);
         assert(out.loud < FS / 40 && out.wrong < 5.01); /* what was on its way */
-        if (k < 3) assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+        if (k < 3) assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006);
         else { assert(mi_change.state == MI_REFUSED && out.now > .999 && !strcmp(mi_change.why, "goes back by itself")); break; } /* it does not hold: as Engine set it up */
     }
     stop();
@@ -488,7 +497,7 @@ static void test_engine_sets_up_anew(const char *dir) {
         assert(told > before && engine_says(2) == SEQ_EV_SIZE);
         mi_engine.ms = clock_ms;
         run(1500);
-        assert(hw.way == 2 && out.now > .55 && out.now < .75); /* as Engine set it up, */
+        assert(hw.way == 2 && out.now > .34 && out.now < .46); /* as Engine set it up, */
         no_harm("set up anew", 10 * FADE);
         look(); run(3000);
         assert(hw.way == 1 && mi_change.state == MI_SECOND); /* and CH3 again when it has finished */
@@ -537,13 +546,13 @@ static void test_silence_is_not_zero(const char *dir) {
     run(4500);
     hw.mute = 0;
     dvs_on(0); run(500); dvs_on(1); run(4000);
-    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006);
     no_harm("follows later, not quite silent", FADE);
     look(); hw.way = 2;
     run(3500);
     assert(out.loud < FS / 40 && mi_change.state == MI_SECOND && hw.way == 1); /* seen when it goes back by itself */
     look();
-    dvs_on(0); run(5000);
+    dvs_on(0); run(7000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && out.longest < FS / 6);
     no_harm("off, not quite silent", FADE);
     stop();
@@ -563,27 +572,27 @@ static void test_opened_again(const char *dir) {
     engine_sets_up();
     dvs_on(4);
     run(4000);
-    assert(mi_change.state == MI_SECOND && out.now < .51);
+    assert(mi_change.state == MI_SECOND && out.now < .323);
     opened_again(12); /* the hardware is as it was: the sound returns as soon as it is heard, and nothing is asked */
     const int asks = told;
     run(60);
     assert(out.silent > 0 && out.top < .001);
     run(200);
-    assert(mi_change.state == MI_SECOND && told == asks && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && told == asks && fabs(out.now - MI_LOW) < .006);
     no_harm("opened again", FADE);
 
     hw.way = 2; /* it has started anew and works as Engine will set it up: never a raised block */
     opened_again(12);
     run(4000);
-    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < FS / 2);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006 && out.longest < FS / 2);
     no_harm("opened again, the hardware anew", FADE);
 
     opened_again(-1); /* Engine plays and does not capture any more: the decks must not stay silent */
-    run(6200);
+    run(8200);
     assert(hw.way == 2 && mi_change.state == MI_REFUSED && !strcmp(mi_change.why, "cannot be heard") && out.now > .999 && out.longest < 2 * FS);
     no_harm("no capture", FADE);
     no_capture = 0; run(1000); /* and when it does: asked again */
-    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006);
     no_harm("captures again", FADE);
     stop();
 
@@ -596,7 +605,7 @@ static void test_opened_again(const char *dir) {
     hw.way = 2; run(100);
     no_harm("the capture stops", FADE);
     run(4000);
-    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006);
     stop();
 }
 
@@ -608,7 +617,7 @@ static void test_told_again(const char *dir) {
     run(4000);
     assert(mi_change.state == MI_SECOND);
     look(); hw.lost = 1;
-    dvs_on(0); run(5800);
+    dvs_on(0); run(7800);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && !mi.armed && out.longest < FS);
     no_harm("told again", FADE);
 
@@ -616,7 +625,7 @@ static void test_told_again(const char *dir) {
     assert(mi_change.state == MI_SECOND);
     look(); hw.deaf = 1;
     dvs_on(0); run(3000);
-    assert(hw.way == 1 && fabs(out.now - .5) < .01 && out.longest < 2 * FS); /* it stays: the decks are heard, at the right places and as sorted for it */
+    assert(hw.way == 1 && fabs(out.now - MI_LOW) < .006 && out.longest < 2 * FS); /* it stays: the decks are heard, at the right places and as sorted for it */
     const int asks = told;
     run(20000);
     assert(told == asks);
@@ -731,7 +740,7 @@ static void test_engine_and_hook_at_once(const char *dir) {
     assert(mi_change.state == MI_SECOND && hw.way == 1);
     no_harm("at once", FADE);
 
-    dvs_on(0); run(5000);
+    dvs_on(0); run(7000);
     mi_engine.ms = clock_ms + 100; /* it has spoken after this tick has looked at the clock */
     dvs_on(4);
     mi_tick(clock_ms);
@@ -743,7 +752,7 @@ static void test_engine_and_hook_at_once(const char *dir) {
     look();
     meanwhile = engine_sets_up; /* all of Engine's words between the hook's decision and its message: way 1 is the hardware's last, and Engine's counts */
     run(6500);
-    assert(!meanwhile && mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - .5) < .01);
+    assert(!meanwhile && mi_change.state == MI_SECOND && hw.way == 1 && fabs(out.now - MI_LOW) < .006);
     no_harm("in between", FADE);
     stop();
 }
@@ -760,7 +769,7 @@ static void test_zone(const char *dir) {
     run(1000);
     assert(mi_change.state == MI_SECOND && hw.way == 1 && mi_ch3 == DVS_CH3_USED);
     engine_zone(1);
-    run(5000);
+    run(7000);
     assert(mi_change.state == MI_FIRST && hw.way == 2 && out.now > .999 && mi_ch3 == DVS_CH3_ZONE);
     no_harm("zone", FADE);
     dvs_on(8); run(100);
@@ -769,13 +778,13 @@ static void test_zone(const char *dir) {
     stop();
 }
 
-/* A PRIME 4 owner (#506): MASTER is turned up while DVS makes the decks quieter, and whatever ends that makes everything 6 dB louder at once. */
+/* A PRIME 4 owner (#506): MASTER is turned up while DVS makes the decks quieter, and whatever ends that makes everything 10 dB louder at once. */
 static void in_second(const char *dir) {
     start(dir, "JC11");
     engine_sets_up();
     dvs_on(4);
     run(4000);
-    assert(mi_change.state == MI_SECOND && fabs(out.now - .5) < .01);
+    assert(mi_change.state == MI_SECOND && fabs(out.now - MI_LOW) < .006);
 }
 static void test_comes_up_slowly(const char *dir) {
     in_second(dir); dvs_on(0); comes_up("DVS off"); assert(!mi.armed); stop();
@@ -795,21 +804,21 @@ static void test_comes_up_slowly(const char *dir) {
     mi_engine.ms = clock_ms;
     dvs_on(0); comes_up("set up anew"); stop();
 
-    in_second(dir); /* DVS off in a break: the next track must not begin 6 dB louder either */
+    in_second(dir); /* DVS off in a break: the next track must not begin 10 dB louder either */
     paused = 1; run(500); dvs_on(0); run(20000);
     assert(mi_change.state == MI_FIRST && mi.rising);
     paused = 0; look(); before = 0.0;
     run(300);
-    assert(out.top < .55 && out.now > .5);
-    run(4000);
+    assert(out.top < .40 && out.now > .316);
+    run(6000);
     assert(out.now > .999 && !mi.armed);
     stop();
 
     in_second(dir); /* on again before it is up: from where it is, and quiet the next time as well */
     dvs_on(0); run(2000);
-    assert(out.now > .65 && out.now < .8);
+    assert(out.now > .42 && out.now < .51);
     look(); dvs_on(4); run(2000);
-    assert(mi_change.state == MI_SECOND && fabs(out.now - .5) < .01 && out.top < .8);
+    assert(mi_change.state == MI_SECOND && fabs(out.now - MI_LOW) < .006 && out.top < .51);
     no_harm("on again on the way up", FADE);
     dvs_on(0); comes_up("off again"); stop();
 
@@ -822,7 +831,7 @@ static void test_comes_up_slowly(const char *dir) {
 }
 
 /* Auto-Gain brings the master up to -4.4 dBFS. On top of that the raised level would sit in the limiter all the time. */
-static double two_decks = .25; /* -12 dBFS: together 2 dB more than there is room for in the second way */
+static double two_decks = .4; /* -8 dBFS: together 2 dB more than there is room for in the second way */
 static uint32_t quiet_master(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
     static long t;
     (void)host; (void)context; (void)ic; (void)in;
@@ -838,9 +847,10 @@ static void test_auto_gain(const char *dir) {
     dsp_originals[DSP_MASTER] = (void *)quiet_master;
     gain_enabled = 1;
     for (int way = 1; way <= 4; way++) { /* Engine's way, with CH3, and back; and with CH3 what fits in there */
-        two_decks = way == 4 ? .19 : .25;
-        const double room = way == 2 ? SC_ROOM_TOP / (.25 * MI_GAIN) : 1.0; /* what does not fit is turned down as a whole, by this and no more */
+        two_decks = way == 4 ? .3 : .4;
+        const double room = way == 2 ? SC_ROOM_TOP / (.4 * MI_MASTER) : 1.0; /* what does not fit is turned down as a whole, by this and no more */
         mi.armed = 1; mi.sound = 1; mi.want = mi.now = way % 2 == 0; mi.level = 1.0f; mi.first = 0;
+        mi.room[0] = mi.room[1] = (struct sc_room){0}; /* as at every change of the way: what the last one had to turn down is not for this one (test_dsp_smooth.c has a mix that goes on) */
         double top = 0, limited = 0, straight = 0;
         for (int k = 0; k < 1500; k++) {
             assert(hook_master_output(NULL, NULL, 0, NULL, MI_CH, o, N) == MI_CH);
@@ -849,7 +859,7 @@ static void test_auto_gain(const char *dir) {
             mi_play(&mi, made, sent, N, FS);
             for (int i = 0; i < N && k > 1400; i++) {
                 if (fabs(ch[0][i]) > top) top = fabs(ch[0][i]);
-                const double should = way % 2 == 0 ? ch[0][i] * MI_GAIN * room : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
+                const double should = way % 2 == 0 ? ch[0][i] * MI_MASTER * room : ch[0][i], is = sent[i * MI_CH] / 2147483647.0;
                 if (fabs(should) < .5) { if (fabs(is - should) > limited) limited = fabs(is - should); straight++; }
             }
         }
@@ -858,7 +868,7 @@ static void test_auto_gain(const char *dir) {
         else assert(top > .55 && top < .65);
     }
     gain_enabled = 0;
-    two_decks = .25;
+    two_decks = .4;
     stop();
 }
 
@@ -866,7 +876,7 @@ static void test_auto_gain(const char *dir) {
  * its peaks `db` above a song at full level, for 20 s. At the sockets: how much of it is not the song, and how much its loudness moves within a beat. */
 static double beat_at(long t) {
     const double s = (double)t / FS, at = fmod(s, .484);
-    return .126 * tanh(2.2 * (sin(TURN * (48 * at + 5 * (1 - exp(-at * 45)))) * exp(-at * 9) + .3 * sin(TURN * 110 * s) + .2 * sin(TURN * 1320 * s))) / .985;
+    return .178 * tanh(2.2 * (sin(TURN * (48 * at + 5 * (1 - exp(-at * 45)))) * exp(-at * 9) + .3 * sin(TURN * 110 * s) + .2 * sin(TURN * 1320 * s))) / .985;
 }
 static int32_t plug[1024 * MI_CH];
 static unsigned long plug_n, plug_takes;
@@ -897,7 +907,7 @@ static struct heard play_beats(double db, double seconds, long *t, int skip) { /
         double bxy = 0, bxx = 0, byy = 0;
         for (int i = 0; i < N; i++) {
             const double y = plug[i * MI_CH] / 2147483647.0 * (mi.now ? .1 : 1.0);
-            if (mi.now) assert(plug[i * MI_CH + 2] == plug[i * MI_CH] && plug[i * MI_CH + 1] == plug[i * MI_CH + 3]);
+            if (mi.now) assert(plug[i * MI_CH + 1] == plug[i * MI_CH] && plug[i * MI_CH + 3] == plug[i * MI_CH + 2]);
             if (fabs(plug[i * MI_CH] / 2147483647.0) > h.top) h.top = fabs(plug[i * MI_CH] / 2147483647.0);
             bxy += x[i] * y; bxx += x[i] * x[i]; byy += y * y;
         }
@@ -920,19 +930,21 @@ static void test_loud_mix(const char *dir) {
         for (int db = 0; db <= 12; db += 3) {
             start(dir, "JC11");
             mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
-            const struct heard h = play_beats(db, 12.0, &t, 260); /* after the first beats, 1.5 s */
+            const struct heard h = play_beats(db, 12.0, &t, 600); /* after the first beats, 3.5 s: up to 3 dB are the limiter's until a beat has come again (test_dsp_smooth.c) */
             printf("a song at %+3d dB, the device takes %4lu: not the song %6.1f dB, moves %.2f dB in a beat, %5.1f dB against Engine's, top %.3f\n", db, plug_takes, h.bent, h.moves, h.loud, h.top);
             assert(h.bent < -40 && h.moves < .3 && h.top < .9881);
-            if (db <= 3) assert(fabs(h.loud + 6.0) < .1); /* the level below that point is what it always was */
-            else assert(h.loud < -6.4 && h.loud > -6.0 - db); /* quieter, and never quieter than the song at its usual level */
+            if (db <= 3) assert(fabs(h.loud + 10.0) < .1); /* a song, and a usual mix, fit */
+            else assert(h.loud < -10.4 && h.loud > -10.0 - db); /* quieter, and never quieter than the song at its usual level */
         }
-        /* the gain is turned back: in some seconds it is as loud as ever, to the last bit */
+        /* the gain is turned back: in some seconds it is back to 5 dB, for it may have been a mix; and in 12 minutes without one as loud as ever, to the last bit */
         (void)play_beats(0, 4.5 + 5.0, &t, 0);
+        const double back = play_beats(0, 2.0, &t, 0).loud;
+        assert(back > -10.0 - 5.1 && back < -10.0 + .1);
         static int32_t in[N * MI_CH], o[N * MI_CH];
         for (int i = 0; i < N * MI_CH; i++) in[i] = s32(.15 * sin(i));
-        mi_play(&mi, in, o, N, FS);
-        for (int i = 0; i < N; i++) assert(o[i * MI_CH] == mi_round((float)in[i * MI_CH] * (MI_GAIN / 2147483648.0f)));
-        /* and DVS off in the middle of a loud mix: the decks return as quiet as they were, not 6 dB down from their full level */
+        for (int k = 0; k < 720 * FS / N; k++) { mi.unheard = 0; mi_play(&mi, in, o, N, FS); }
+        for (int i = 0; i < N; i++) assert(o[i * MI_CH] == mi_round((float)in[i * MI_CH] * (MI_MASTER / 2147483648.0f)) && o[i * MI_CH + 2] == mi_round((float)in[i * MI_CH + 4] * (MI_GAIN / 2147483648.0f)));
+        /* and DVS off in the middle of a loud mix: the decks return as quiet as they were, not 10 dB down from their full level */
         const struct heard was = play_beats(12, 6.0, &t, 200);
         mi.want = 0; mi.sound = 0;
         (void)play_beats(12, .05, &t, 0);
@@ -941,13 +953,85 @@ static void test_loud_mix(const char *dir) {
         const struct heard is = play_beats(12, .1, &t, 4);
         printf("DVS off: %.1f dB, then %.1f dB\n", was.loud, is.loud);
         assert(is.loud < was.loud + 1.0 && is.loud > was.loud - 1.0);
-        (void)play_beats(12, 9.0, &t, 0);
+        (void)play_beats(12, 13.0, &t, 0);
         assert(!mi.rising && fabs(play_beats(12, 1.0, &t, 0).loud) < .001);
         stop();
     }
 }
 
 /* Who reads which turntable, for every choice of decks. */
+/* "The headphone level is very low, with the Headphone gain in the settings turned up to 10" (#506). The CUE of one deck, `db` above a song at full level, as loud as Engine sends
+ * it to the master with the fader up. At the sockets, before the hardware's own Headphone Gain and its knob: how loud against Engine's way, how much is not the song. */
+struct cue { double loud, bent, top, step; };
+static struct cue play_cue(int gain, double db, double seconds, int32_t *master, int blocks) {
+    static int32_t made[N * MI_CH], sent[N * MI_CH];
+    const double level = .1811 / .178 * pow(10.0, db / 20.0); /* measured in the real 5.4.0 */
+    struct cue c = {0};
+    double xx = 0, yy = 0, left = 0, was = 0;
+    long t = 0;
+    engine_phones(gain);
+    for (int k = 0; k < (int)(seconds * FS / N); k++) {
+        double x[N], bxy = 0, bxx = 1e-12, byy = 0;
+        for (int i = 0; i < N; i++, t++) {
+            x[i] = level * beat_at(t);
+            for (int ch = 0; ch < MI_CH; ch++) made[i * MI_CH + ch] = s32(ch == 4 || ch == 5 ? x[i] : ch < 2 ? .5 * x[i] : 0);
+        }
+        mi.unheard = 0; mi.first = 0;
+        mi_play(&mi, made, sent, N, FS);
+        if (master && k < blocks) for (int i = 0; i < N; i++) {
+            if (gain == 0) master[k * N + i] = sent[i * MI_CH];
+            else assert(master[k * N + i] == sent[i * MI_CH]);
+        }
+        for (int i = 0; i < N; i++) {
+            const double y = sent[i * MI_CH + 2] / 2147483647.0;
+            assert(sent[i * MI_CH + 2] == sent[i * MI_CH + 3]);
+            if (fabs(y) > c.top) c.top = fabs(y);
+            bxy += x[i] * y; bxx += x[i] * x[i]; byy += y * y;
+        }
+        const double g = bxy / bxx;
+        if (k && fabs(g / was - 1) > c.step) c.step = fabs(g / was - 1);
+        was = g;
+        if (k < 6 * FS / N) continue;
+        left += byy - g * bxy; xx += bxx; yy += byy;
+    }
+    c.loud = 10 * log10(yy / xx) - 20.0; /* the hardware takes 20 dB off */
+    c.bent = 10 * log10(left / yy + 1e-15);
+    return c;
+}
+static void test_phones(const char *dir) {
+    enum { BLOCKS = 8 * FS / N };
+    static int32_t master[BLOCKS * N];
+    static const int gains[] = {0, -10, 4, 5, 7, 10};
+    static const double songs[] = {-12, -6, 0, 3};
+    for (unsigned s = 0; s < sizeof songs / sizeof *songs; s++)
+        for (unsigned g = 0; g < sizeof gains / sizeof *gains; g++) {
+            start(dir, "JC11");
+            mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
+            const struct cue c = play_cue(gains[g], songs[s], 12.0, master, BLOCKS);
+            const double all = gains[g] <= 4 ? -6.0 : gains[g] - 10; /* what the hardware's own gain cannot give any more is ours */
+            printf("a CUE at %+3.0f dB, Headphone Gain %+3d: %5.1f dB against Engine's way, not the song %6.1f dB, top %.3f\n", songs[s], gains[g], c.loud, c.bent, c.top);
+            assert(c.loud < all + .05 && c.top < .9881); /* as loud as ever, never louder */
+            if (songs[s] < -5) assert(c.loud > all - .05 && c.bent < -60); /* it fits: exactly, and nothing is bent */
+            if (songs[s] <= 0 && gains[g] == 10) assert(c.loud > -4.4 && c.bent < -25); /* a bare kick at full level: 1.7 dB of the 6 and more */
+        }
+    /* The DJ moves the setting while a deck is on CUE: it goes there within a tenth of a second, without a step. */
+    start(dir, "JC11");
+    mi.armed = 1; mi.sound = 1; mi.want = mi.now = 1; mi.level = 1.0f;
+    (void)play_cue(4, -12, 1.0, NULL, 0);
+    engine_phones(10);
+    const struct cue c = play_cue(10, -12, 8.0, NULL, 0);
+    assert(c.loud > -.05 && c.loud < .05 && c.step < .08 && mi.more > 1.995f && mi.phones == MI_PHONES_MORE);
+    /* What is no such setting changes nothing. */
+    uchar e[SEQ_EV_SIZE] = {10};
+    const uint32_t odd[][2] = {{0x5f, 21}, {0x5f, 0xffffffffu}, {0x5e, 3}, {0x15f, 3}};
+    for (unsigned i = 0; i < sizeof odd / sizeof *odd; i++) {
+        e[13] = 7; e[14] = 254; e[15] = 253; e[16] = 15;
+        memcpy(e + 20, odd[i], sizeof odd[i]);
+        assert(snd_seq_event_output_direct(&engine_seq, e) == SEQ_EV_SIZE && mi.phones == MI_PHONES_MORE);
+    }
+    stop();
+}
+
 static void test_pairs(void) {
     for (uint32_t on = 1; on < 16; on++) {
         uint8_t home[4], order[4];
@@ -1011,6 +1095,7 @@ int main(void) {
     test_says_why(dir);
     test_auto_gain(dir);
     test_loud_mix(dir);
+    test_phones(dir);
     test_other_units(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
