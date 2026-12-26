@@ -123,6 +123,7 @@ func (s *Server) startRekordboxOnDemand() {
 	})
 	mux.HandleFunc("POST "+RekordboxWaveRoute, s.serveRekordboxWave)
 	mux.HandleFunc("POST "+RekordboxAnalysisRoute, s.serveRekordboxAnalysis)
+	mux.HandleFunc("POST "+RekordboxListWavesRoute, s.serveRekordboxListWaves)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
@@ -921,6 +922,7 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 		fail(w, http.StatusForbidden, errors.New("loopback only"))
 		return
 	}
+	defer s.noteRBLoad()()
 	var req rbOnDemandRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err)

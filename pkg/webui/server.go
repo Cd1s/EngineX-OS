@@ -190,6 +190,7 @@ type Server struct {
 	rbLinkFileSem        chan struct{}                  // as rbLinkLANSem, for RekordboxPeerFileRoute
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
+	rbList               rbListState                    // the list pictures of linked decks' rekordbox sticks
 
 	mu              sync.Mutex
 	sessions        map[string]*Session
@@ -675,6 +676,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFilledRoute, s.handlePeerRekordboxFilled)
+	s.mux.HandleFunc("POST "+RekordboxPeerListWavesRoute, s.handlePeerRekordboxListWaves)
 	s.soundCloudAuth = &providers.SoundCloudAuth{TokenURL: cfg.SoundCloudTokenURL, Path: filepath.Join(cfg.StateDir, "soundcloud-token.json"), HTTP: cfg.HTTP}
 	if cfg.BPM != nil {
 		cfg.BPM.SoundCloudAuth = s.soundCloudAuth

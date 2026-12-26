@@ -198,6 +198,9 @@ type OnDemandBuilder struct {
 	inflight   map[string]*onDemandCall
 	metaMu     sync.Mutex
 	snapFlight map[pinnedMountKey]*metaCall[*cachedOnDemandSnapshot]
+
+	// The list pictures a linked player is given (listwave.go).
+	listWaveState
 }
 
 // NewOnDemandBuilder returns an OnDemandBuilder with bounded per-volume snapshot and flight caches.

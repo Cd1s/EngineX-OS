@@ -1256,6 +1256,7 @@ func (s *Server) handlePeerRekordboxOnDemand(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	defer s.noteRBLoad()()
 	var req rbPeerOnDemandRequest
 	if !decodePeerJSON(ctx, w, r, &req) {
 		return
