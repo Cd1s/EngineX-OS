@@ -995,15 +995,27 @@ int main(void) {
         }
         sc_rbb_no_openat2 = 0;
         /* 2026-11-29 (twin): Engine's library thread serves a cover over Link after opening it O_RDWR|O_CREAT, as
-         * it opens m.db. It gets the picture, read-only (a write fails), and nothing is created on the stick. */
+         * it opens m.db. It gets the picture, and nothing is created on the stick. */
         int hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_LARGEFILE | O_CLOEXEC, 0666);
         if (hfd < 0) {
             fprintf(stderr, "LINK COVER FAIL: the O_RDWR|O_CREAT cover open Engine serves Link from got no picture\n");
             return 1;
         }
         assert(read(hfd, got, sizeof got) == (ssize_t)hn && memcmp(got, hbytes, hn) == 0);
-        assert(write(hfd, "x", 1) < 0);
+        /* 2026-12-27 (strace of the real Engine): through this open a player that plays the song over Link writes the cover
+         * back for its history entry, ftruncate to 0 first. Read-only, that failed (EINVAL), the player's job threw and the
+         * entry was lost. It must be taken, and the stick's picture stays as it is. */
+        if (ftruncate(hfd, 0) != 0 || pwrite(hfd, "over Link", 9, 0) != 9) {
+            fprintf(stderr, "LINK WRITE FAIL: the cover written back over Link was refused: %s\n", strerror(errno));
+            return 1;
+        }
         close(hfd);
+        {
+            uint8_t after[256];
+            int raw = open(hfile, O_RDONLY);
+            assert(raw >= 0 && read(raw, after, sizeof after) == (ssize_t)hn && memcmp(after, hbytes, hn) == 0);
+            close(raw);
+        }
         char hlib_art[PATH_MAX], hreal[PATH_MAX];
         path_fmt(hlib_art, sizeof hlib_art, hstick, "/Engine Library/Artwork");
         assert(access(hlib_art, F_OK) != 0);
