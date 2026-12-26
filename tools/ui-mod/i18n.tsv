@@ -422,6 +422,8 @@ Loading	正在加载	正在載入	Cargando
 Waiting for source analysis	等待源碟机分析波形	等待來源碟機分析波形	Esperando el análisis de la fuente
 No source analysis yet; stopped waiting.	源碟机暂无分析数据，已停止等待。	來源碟機暫無分析資料，已停止等待。	Sin análisis de la fuente aún; se dejó de esperar.
 Failed to open file within appropriate time.	未能在规定时间内打开文件。	未能在規定時間內開啟檔案。	No se pudo abrir el archivo a tiempo.
+The rest of this song did not come in. Load it again.	这首歌的其余部分没有接收完，请重新载入。	這首歌的其餘部分沒有接收完，請重新載入。	El resto de esta canción no ha llegado. Cárgala otra vez.
+The network is slower than this song	网络比这首歌慢	網路比這首歌慢	La red va más lenta que esta canción
 Could not load via network.	无法通过网络加载。	無法透過網路載入。	No se pudo cargar por la red.
 Retrying…	正在重试…	正在重試…	Reintentando…
 Streaming: no file to copy from CDJ.	流媒体：CDJ 无文件可拷贝。	串流：CDJ 無檔案可複製。	Streaming: no hay archivo que copiar del CDJ.
