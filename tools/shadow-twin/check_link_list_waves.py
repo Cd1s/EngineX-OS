@@ -71,6 +71,7 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.failed: list[str] = []
+        self.rows = len(TITLES) if twin.PLAYER else 6  # what this model's screen holds of the list
         self.stuck: list[int] = []
         self.b = Browse(argparse.Namespace(style="3band", engine_env="", settle=0.5))
         self.b.build = twin.prepare_build_source(local=True)
@@ -102,7 +103,11 @@ class Check:
         index = next(x["i"] for x in sources if VOL in json.dumps(x))
         twin.ev(side, "const b = Planck.librarianController.browserSourceControllerPtr(); "
                       f"b.select(b.connectedSourceModel().index({index}, 0)); 'selected'", timeout=60)
-        rows = wait_for(lambda: (r := browse_rows(side)) and r["n"] >= len(TITLES) and r, timeout=40, interval=0.3, label=f"{side}'s rows")
+        try:
+            rows = wait_for(lambda: (r := browse_rows(side)) and r["n"] >= len(TITLES) and r, timeout=40, interval=0.3, label=f"{side}'s rows")
+        except AssertionError:
+            print(f"  {side}: the list is {json.dumps(browse_rows(side))[:300]}; the sources {json.dumps(list_sources(side))[:300]}", flush=True)
+            raise
         self.who = rows["who"]
         return rows["n"]
 
@@ -114,7 +119,7 @@ class Check:
         while True:
             got = twin.evj(side, ROWS, timeout=30)
             took = time.monotonic() - t0
-            if len(got) == len(TITLES) and all(got) or took >= seconds:
+            if len(got) == self.rows and all(got) or took >= seconds:
                 return got, took
             time.sleep(0.15)
 
@@ -272,6 +277,13 @@ class Check:
         gap = {s: twin.evj(s, "JSON.stringify([root.rtBench.gap, root.rtBench.over])", timeout=60) for s in "AB"}
         print(f"{tag}: {len(positions)} screens; titles {told(titles)}; waveforms {told(waves)}; without them {len(missed)} {missed[:8]};"
               f" longest stop of the screen [ms, over 300 ms]: {gap}", flush=True)
+        if missed and waves and side == "B":  # gone and back again: what was not there when the screen first read it
+            again = 0
+            for at in missed:
+                self.screenful(side, (at + 700) % self.total, 3.0)
+                again += self.screenful(side, at, 4.0)[1] is not None
+            print(f"{tag}: on a second visit {again} of {len(missed)} of those screens are complete", flush=True)
+            self.expect(again == len(missed), f"{tag}: a row without its waveform has it at the next visit ({again} of {len(missed)})")
         if not self.args.expect_none and tag == "B scrolled":
             self.expect(len(missed) <= len(positions) // 20, f"{tag}: the screens have their waveforms ({len(missed)} without)")
 
@@ -280,7 +292,7 @@ class Check:
         n = self.select("B")
         self.select("A")
         a_rows = self.who
-        n = self.select("B")
+        n = self.total = self.select("B")
         twin.ev("B", SHUT, timeout=60)
         twin.ev("B", OPEN, timeout=60)
         for s in "AB":
@@ -347,6 +359,21 @@ class Check:
             print(f"  longest stop of B's screen: {twin.evj('B', 'JSON.stringify(root.rtBench.gap)', timeout=60)} ms", flush=True)
             self.screen("B", "pulled")
 
+    def tell_console_its_link_id(self) -> None:
+        """A console's screen tells its service the unit's Engine Link id only while Console linking (or a view like it) is
+        on; without the id it answers no linked deck, neither about a LOAD nor about its list. Said here once, as that
+        screen says it."""
+        link = twin.ev("A", '(root.scTr("/Network/NetworkId") || {string: ""}).string').strip().strip("{}").lower()
+        t0, heard = time.monotonic(), False
+        while not heard and time.monotonic() - t0 < 40:
+            subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["A"]["netns"], "curl", "-s", "-m", "3", "-H", f"X-EngineX-Link: {link}",
+                            "http://127.0.0.1:8080/v1/enginex/consolesend?asked=1"], capture_output=True)
+            probe = subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], "curl", "-s", "-i", "-m", "3",
+                                    f"http://{twin.SIDE_CFG['A']['ip']}:8080/peer/rekordbox/track-file?owner={link}"], capture_output=True, text=True).stdout
+            heard = "x-rb-status: owner" in probe.lower()
+            time.sleep(0 if heard else 0.5)
+        print(f"  the stick's console has told its service its id; the other unit hears it answer: {heard} after {time.monotonic() - t0:.1f} s", flush=True)
+
     def run_engine_stick(self) -> None:
         """An Engine library and nothing of rekordbox's: B's list is what A's is, and the other deck is not asked row by row."""
         self.up()
@@ -362,14 +389,30 @@ class Check:
         self.select("B")
         print(f"LOAD on B: {self.load('B', 2, 2):.2f} s", flush=True)
 
+    def why_none(self) -> None:
+        """The other player's Engine Link id and what its service says to the question that looks for it."""
+        link = twin.ev("A", '(root.scTr("/Network/NetworkId") || {string: ""}).string').strip().strip("{}").lower()
+        probe = subprocess.run(["ip", "netns", "exec", twin.SIDE_CFG["B"]["netns"], "curl", "-s", "-i", "-m", "3",
+                                f"http://{twin.SIDE_CFG['A']['ip']}:8080/peer/rekordbox/track-file?owner={link}"], capture_output=True, text=True).stdout
+        head = [x for x in probe.splitlines() if x.startswith(("HTTP", "X-Rb")) or x.startswith("{")]
+        print(f"  A's Engine Link id is {link!r}; its service says: {head}", flush=True)
+
     def run(self) -> None:
         self.up()
+        if not twin.PLAYER:
+            self.tell_console_its_link_id()
         files, filled = self.stick_state()
         n = self.select("B")
         print(f"B's list of A's stick: {n} rows", flush=True)
         got, took = self.shown("B")
         print(f"B's rows after {took:.1f} s: {got}", flush=True)
         self.screen("B", "list")
+        if not self.args.expect_none and got != [1] * self.rows:
+            time.sleep(6)
+            again, took2 = self.shown("B")
+            print(f"  opened again 6 s later: {again} after {took2:.1f} s", flush=True)
+            p = twin.WORK / "B/logs/stream-sync.log"
+            print("\n".join("  " + x[:200] for x in p.read_text(errors="replace").splitlines() if "linked deck" in x), flush=True)
         if self.args.expect_none:
             self.expect(got == [0] * len(TITLES), f"B's rows have no waveform, as before {got}")
             twin.ev("B", OPEN, timeout=60)
@@ -377,21 +420,36 @@ class Check:
             asked = [x for x in (twin.WORK / "B/logs/engine.log").read_text(errors="replace").splitlines() if "linked list row" in x]
             print(f"questions about rows: {len(asked)}; " + " | ".join(x.split("list row ")[1] for x in asked[:4]), flush=True)
             self.expect(len(asked) <= 2, f"a deck that cannot answer is asked once or twice, not row by row ({len(asked)})")
+            # An empty row is not empty for good: the LOAD above filled the third row in the library itself.
+            again, _ = self.shown("B", 5.0)
+            how = "closed and opened"
+            if not again[2]:
+                self.select("B")
+                again, _ = self.shown("B", 5.0)
+                how = "the drive tapped again"
+            print(f"after that LOAD, the list {how}: {again}", flush=True)
+            self.expect(bool(again[2]) and sum(again) == 1, f"the loaded song's row has its picture, the others still none ({how}): {again}")
             return
         else:
-            self.expect(got == [1] * len(TITLES) and took <= 3.0, f"every row of B's list has its waveform within 3 s ({took:.1f} s) {got}")
+            if got != [1] * self.rows:
+                self.why_none()
+            self.expect(got == [1] * self.rows and took <= 3.0, f"every row of B's list has its waveform within 3 s ({took:.1f} s) {got}")
         linked = self.pictures("B", "3band")
         for s in "AB":
             p = twin.WORK / s / "logs/engine.log"
             print("\n".join(x[:200] for x in p.read_text(errors="replace").splitlines() if "linked list row" in x), flush=True)
         self.select("A")
         own, took = self.shown("A")
-        self.expect(own == [1] * len(TITLES), f"A's own list has them {own}")
+        self.expect(own == [1] * self.rows, f"A's own list has them {own}")
         self.screen("A", "list")
         mine = self.pictures("A", "3band")
+        if self.args.quick:
+            same = sum(x == y for x, y in zip(mine, linked))
+            print(f"OPENING: {sum(got)} of {self.rows} rows drawn on B, {same} the same pictures as A's", flush=True)
+            return
         if not self.args.expect_none:
             same = sum(x == y for x, y in zip(mine, linked))
-            self.expect(len(mine) == len(linked) == len(TITLES) and same == len(TITLES), f"the same picture on both, row by row: {same} of {len(TITLES)}")
+            self.expect(len(mine) == len(linked) == self.rows and same == self.rows, f"the same picture on both, row by row: {same} of {self.rows}")
         after, after_filled = self.stick_state()
         changed = sorted(k for k in set(files) | set(after) if files.get(k) != after.get(k))
         self.expect(not changed and after_filled == filled, f"browsing wrote nothing to the stick: {changed}, filled rows {filled} then {after_filled}")
@@ -405,7 +463,7 @@ class Check:
         self.style("A", "rgb")
         self.select("A")
         own, _ = self.shown("A", 8.0)
-        self.expect(own == [1] * len(TITLES), f"RGB: A's own list keeps its pictures {own}")
+        self.expect(own == [1] * self.rows, f"RGB: A's own list keeps its pictures {own}")
         self.screen("A", "rgb")
         made = self.b.in_ns("sh", "-c", f"find '{twin.WORK}/A/root/media/{VOL}' -name '*.rgb' -printf '%f %s\\n'").stdout.split("\n")
         made = [x for x in made if x]
@@ -427,6 +485,7 @@ class Check:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reuse", action="store_true")
+    ap.add_argument("--quick", action="store_true", help="the first opening of B's list only, against A's: for counting")
     ap.add_argument("--keep", action="store_true", help="leave the sandbox up")
     ap.add_argument("--expect-none", action="store_true")
     ap.add_argument("--old-a", type=Path)

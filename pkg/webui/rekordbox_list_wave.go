@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"sync"
@@ -356,6 +357,9 @@ func (s *Server) fetchListWaves(f *rbListFlight, owner string, req rbListRequest
 	default:
 		if l.silent == nil || len(l.silent) >= 16 {
 			l.silent = map[string]time.Time{}
+		}
+		if _, was := l.silent[owner]; !was { // once for each time it stops answering
+			log.Printf("stream-sync: list pictures of a linked deck: %v", err)
 		}
 		l.silent[owner] = now
 	}
