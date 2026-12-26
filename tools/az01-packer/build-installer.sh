@@ -47,6 +47,13 @@ for t in linux-amd64 macos-amd64 macos-arm64 windows-amd64; do
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer --detect\nrc=$?\nif [ -t 0 ]; then printf "Press Enter to close..."; read answer; fi\nexit "$rc"\n' >"$d/Detect-EngineX.command"
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer --restore-stock "$@"\nrc=$?\nif [ -t 0 ]; then printf "Press Enter to close..."; read answer; fi\nexit "$rc"\n' >"$d/Restore-Official-Firmware.command"
 		chmod 755 "$d/Detect-EngineX.command" "$d/Install-EngineX.command" "$d/Restore-Official-Firmware.command"
+		mkdir "$d/stems/icons"
+		for n in LAN SD REMOTE; do # one double-click for each way to make Stems, with its picture (Andrea Piccione, discussion 554)
+			cp "tools/stems/STEMS-$n.command" "$d/stems/"
+			cp "tools/stems/icons/STEMS-$n.png" "$d/stems/icons/"
+			chmod 755 "$d/stems/STEMS-$n.command"
+			chmod 644 "$d/stems/icons/STEMS-$n.png"
+		done
 		;;
 	windows)
 		printf '@echo off\r\nsetlocal\r\nset "ENGINEX_LAUNCHER=1"\r\ncd /d "%%~dp0" || exit /b 1\r\nenginex-installer.exe %%*\r\nset "rc=%%errorlevel%%"\r\npause\r\nexit /b %%rc%%\r\n' >"$d/Install-EngineX.bat"

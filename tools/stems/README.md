@@ -7,6 +7,7 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
 1. Install **Python 3** (`python3` on macOS/Linux, or from <https://www.python.org> on Windows).
 2. In the extracted installer folder, start the service:
    - **macOS**: double-click `stems/run-home-worker.command` in Finder (or run `./stems/run-home-worker.sh` in a terminal)
+     - Or one of the three files that start without a question (made by Andrea Piccione): `STEMS-LAN.command` for High quality with the units in your own network, `STEMS-SD.command` for the songs on an SD card or USB drive, `STEMS-REMOTE.command` for a unit that is somewhere else. A copy on the Desktop works too: it takes the newest installer in Downloads, on the Desktop or in Documents. There is a picture for each in `stems/icons`: open it, press Cmd+A and Cmd+C, select the file, press Cmd+I, click the small picture at the top left and press Cmd+V.
      - PyTorch HTDemucs: `./stems/run-home-worker.sh --engine torch`
      - MLX HTDemucs: `./stems/run-home-worker.sh --engine mlx`
      - Automatic selection: `./stems/run-home-worker.sh --engine auto`
@@ -29,6 +30,7 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
 1. 在电脑上安装 **Python 3**（macOS / Linux 自带或安装 `python3`，Windows 可从 <https://www.python.org> 下载）。
 2. 在解压后的安装器目录启动服务：
    - **macOS**：在访达双击 `stems/run-home-worker.command`（或在终端运行 `./stems/run-home-worker.sh`）
+     - 或者双击三个直接启动的文件之一（由 Andrea Piccione 制作）：`STEMS-LAN.command` 为同一网络里的碟机做高音质分轨，`STEMS-SD.command` 处理 SD 卡或 U 盘里的歌曲，`STEMS-REMOTE.command` 用于不在同一地点的碟机。复制到桌面也能用：它会使用“下载”、桌面或“文稿”里最新的安装器。`stems/icons` 里有对应的图标：打开图片，按 Cmd+A 和 Cmd+C，选中文件后按 Cmd+I，点左上角的小图标，再按 Cmd+V。
      - PyTorch HTDemucs：`./stems/run-home-worker.sh --engine torch`
      - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
      - 自动选择：`./stems/run-home-worker.sh --engine auto`
@@ -51,6 +53,7 @@ The deck defaults to `Official (Engine)` after installation. On supported 64-bit
 1. 在電腦上安裝 **Python 3**（macOS / Linux 內建或安裝 `python3`，Windows 可自 <https://www.python.org> 下載）。
 2. 在解壓後的安裝器目錄啟動服務：
    - **macOS**：在 Finder 雙擊 `stems/run-home-worker.command`（或在終端機執行 `./stems/run-home-worker.sh`）
+     - 或者雙擊三個直接啟動的檔案之一（由 Andrea Piccione 製作）：`STEMS-LAN.command` 為同一網路裡的播放機做高音質分軌，`STEMS-SD.command` 處理 SD 卡或隨身碟裡的歌曲，`STEMS-REMOTE.command` 用於不在同一地點的播放機。複製到桌面也能用：它會使用「下載項目」、桌面或「文件」裡最新的安裝器。`stems/icons` 裡有對應的圖示：打開圖片，按 Cmd+A 和 Cmd+C，選取檔案後按 Cmd+I，點左上角的小圖示，再按 Cmd+V。
      - PyTorch HTDemucs：`./stems/run-home-worker.sh --engine torch`
      - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
      - 自動選擇：`./stems/run-home-worker.sh --engine auto`

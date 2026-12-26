@@ -149,6 +149,12 @@ jobs:
           sh tools/stems/run-home-worker.command --high-quality --drive "$STICK" --better | tee "$RUNNER_TEMP/high.txt"
           grep -q 'Quality: High' "$RUNNER_TEMP/high.txt"
           test "$(grep -c htdemucs_ft "$STICK/Engine Library/.enginex/stems/made.tsv")" = 3
+      - name: The three files for a double-click on a Mac (one for the card, one for this network, one for a unit somewhere else)
+        if: matrix.os == 'macos-latest' && matrix.python == '3.13'
+        run: |
+          "$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py ask "$STICK" sh tools/stems/STEMS-SD.command
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/STEMS-LAN.command
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py somewhere sh tools/stems/STEMS-REMOTE.command
       - name: The files once more, and the program's own tests
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
