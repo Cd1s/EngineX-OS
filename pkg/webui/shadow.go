@@ -181,6 +181,8 @@ type deckState struct {
 	// MasterPress counts the MASTER presses on this deck since Engine started
 	// (the QML's own do not count). Read from the player's own post only, never passed on.
 	MasterPress int `json:"masterPress,omitempty"`
+	// SyncTo is what SYNC does on the deck while it is on: 1 the tempo, 2 the beat, 3 the bar. It is ours alone (followLink).
+	SyncTo int `json:"syncTo,omitempty"`
 	// Link is the sender Engine's /Network/NetworkId: the receiver also follows
 	// that Engine's PlayState over Engine Link, which arrives ~80 ms sooner.
 	Link string `json:"link,omitempty"`
@@ -457,7 +459,9 @@ type shadowState struct {
 	own            []deckState
 	ownMaster      bool
 	ownMasterDeck  int
-	ownPresses     [5]int               // MASTER presses on each deck, as the newest post has them
+	ownPresses     [5]int // MASTER presses on each deck, as the newest post has them
+	ownSyncTo      [5]int // deckState.SyncTo of each deck, as the newest post has them
+	follow         linkFollow
 	ownPressed     int                  // the deck that MASTER was pressed on and that is not Engine's master yet
 	ownPressedAt   time.Time            // when
 	unit           linkUnit             // what the other players hear of this unit in the Stock layout (link_unit.go)
@@ -891,7 +895,7 @@ func resolveInMusicTempPath(ctx context.Context, orig string, size int64, dataRo
 }
 
 func (s *Server) respondDeckOK(w http.ResponseWriter) {
-	respond(w, map[string]any{"ok": true, "liveStemsMask": s.liveStemsActiveMask()})
+	s.respondDecks(w, nil)
 }
 
 // decksPost takes this deck's own decks from its QML (loopback only: /v1/).
@@ -1137,17 +1141,17 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	ex := prolink.ExportDeck{At: time.Now()}
 	var players []prolink.ExportDeck
 	masterDeck, masterPlaying := 0, false
-	var presses [5]int
+	var presses, syncTo [5]int
 	for i, d := range own {
-		presses[d.Deck] = d.MasterPress
+		presses[d.Deck], syncTo[d.Deck] = d.MasterPress, d.SyncTo
 		master := d.Master != nil && *d.Master
-		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At), // the place comes from the waveform on the screen, which Engine draws as the sound is heard
+		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At).Add(linkSound),
 			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS, KnownFrom: d.knownFrom}
 		players = append(players, one)
 		if master {
 			masterDeck, masterPlaying = d.Deck, d.Playing
 		}
-		own[i].MasterPress = 0
+		own[i].MasterPress, own[i].SyncTo = 0, 0
 		if master || (d.Playing && !ex.Playing && !ex.Master) {
 			ex.BPM, ex.Pitch, ex.Beat, ex.At, ex.File, ex.PositionMS, ex.KnownFrom = d.BPM, d.Pitch, d.Beat, one.At, one.File, one.PositionMS, one.KnownFrom
 		}
@@ -1224,7 +1228,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			s.shadow.ownPressed, s.shadow.ownPressedAt = deck, time.Now()
 		}
 	}
-	s.shadow.ownPresses = presses
+	s.shadow.ownPresses, s.shadow.ownSyncTo = presses, syncTo
 	pressed := false
 	if ex.Master && s.shadow.ownPressed == masterDeck { // Engine makes a deck master a moment after the press
 		pressed, s.shadow.ownPressed = time.Since(s.shadow.ownPressedAt) < linkPressedFor, 0
@@ -1288,7 +1292,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
-	s.respondDeckOK(w)
+	s.respondDecks(w, s.followLink(own, s.ownLead(own, now), now))
 }
 
 const (
@@ -1356,6 +1360,10 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
+	if follow := s.followLink(ownCopy, s.ownLead(ownCopy, now), now); follow != nil {
+		s.respondDecks(w, follow)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1494,8 +1502,7 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
 	s.feedLiveStemsDecks(clean)
-	s.feedLinkUnit(clean)
-	s.respondDeckOK(w)
+	s.respondDecks(w, s.followLink(clean, s.feedLinkUnit(clean), now))
 }
 
 func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, now time.Time) clockDeck {
