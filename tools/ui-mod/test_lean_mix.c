@@ -90,6 +90,17 @@ static void same(const char *what, int frames) {
         assert(0);
     }
 }
+static int crowd_at;
+static void *crowd(void *who) { /* a sound thread with a mixer of its own */
+    const void *mine = (const void *)((uintptr_t)who * 4096);
+    __atomic_add_fetch(&crowd_at, 1, __ATOMIC_ACQ_REL);
+    while (__atomic_load_n(&crowd_at, __ATOMIC_ACQUIRE) < 8) { }
+    int right = !sends_steady(mine, 512);
+    for (int i = 0; i < 50; i++) right &= sends_steady(mine, 512);
+    right &= !sends_steady(mine, 256) && sends_steady(mine, 256);
+    return right ? who : NULL;
+}
+
 static void test_sends(const char *path) {
     const uintptr_t img = load_engine(path, &build);
     const size_t page = (size_t)getpagesize();
@@ -143,6 +154,25 @@ static void test_sends(const char *path) {
         official(&lean.sends, ins, from, 2, to[1], 256);
         same("the long way", 256);
         assert(sends_lean - before == (i == 0 || i == 3 || i == 5 ? 0u : 1u));
+    }
+    /* A PRIME 4 has five mixers with 23 senders between them: each has its own first block, and all go the short way from the second on. */
+    static struct mixer many[9];
+    static const unsigned senders[9] = {4, 4, 9, 1, 5, 2, 7, 3, 32};
+    memset(sends_seen, 0, sizeof sends_seen);
+    for (int m = 0; m < 9; m++) build_mixer(&many[m], senders[m]);
+    for (int i = 0; i < 4; i++) {
+        const unsigned before = sends_lean;
+        for (int m = 0; m < 9; m++) official(&many[m].sends, 2, from, 2, to[1], 256);
+        assert(sends_lean - before == (i ? 9u : 0u));
+    }
+    /* Mixers are worked on by several sound threads: eight come for the first time in the same moment, and each still gets a place of its own. */
+    for (int round = 0; round < 300; round++) {
+        memset(sends_seen, 0, sizeof sends_seen);
+        crowd_at = 0;
+        pthread_t t[8];
+        for (int i = 0; i < 8; i++) assert(!pthread_create(&t[i], NULL, crowd, (void *)(uintptr_t)(i + 1)));
+        for (int i = 0; i < 8; i++) { void *right; assert(!pthread_join(t[i], &right) && right); }
+        for (int i = 0; i < 8; i++) { int n = 0; for (unsigned k = 0; k < sizeof sends_seen / sizeof *sends_seen; k++) n += sends_seen[k].sends == (const void *)(uintptr_t)(4096 * (i + 1)); assert(n == 1); }
     }
     /* what it costs: 23 senders, two of them with sound */
     uint64_t took[2] = {UINT64_MAX, UINT64_MAX};

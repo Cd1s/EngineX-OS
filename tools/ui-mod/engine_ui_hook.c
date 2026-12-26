@@ -14884,24 +14884,28 @@ static uintptr_t *oa_find_activate_got(void *target) {
 #if !defined(__aarch64__)
 typedef void (*sends_fn)(struct sc_sends *, unsigned, const float *const *, unsigned, float *const *, int);
 static sends_fn sends_original;
-static struct { const void *sends; int frames; } sends_seen[4]; // the output's thread alone
-static unsigned sends_lean; // how many blocks went this way (test_lean_mix.c)
+static struct { const void *sends; int frames; } sends_seen[16]; // a PRIME 4 has five such mixers, an SC LIVE 4 nine; the one with nine senders changes between the sound threads
+static unsigned sends_lean; // how many blocks went this way (the tests)
 
-/* The first block of a mixer, and the first of another length, is done as it always was: that clears whatever stands behind the block. */
+/* The first block of a mixer, and the first of another length, is done as it always was: that clears whatever stands behind the block. A mixer is worked on by one thread at a time
+ * (its buffers are nobody else's), but two mixers can come for the first time in the same moment: a place is taken with one step. All taken: the official way, always.
+ * A new mixer where an old one stood is no danger: its buffers are made cleared, and are cleared whole when the program is told its block length. */
 static int sends_steady(const void *sends, int frames) {
-    unsigned at = 0;
-    while (at < sizeof sends_seen / sizeof *sends_seen && sends_seen[at].sends && sends_seen[at].sends != sends) at++;
-    if (at == sizeof sends_seen / sizeof *sends_seen) return 0;
-    if (sends_seen[at].sends == sends && sends_seen[at].frames == frames) return 1;
-    sends_seen[at].sends = sends;
-    sends_seen[at].frames = frames;
+    for (unsigned at = 0; at < sizeof sends_seen / sizeof *sends_seen; at++) {
+        const void *is = __atomic_load_n(&sends_seen[at].sends, __ATOMIC_RELAXED);
+        if (!is && __atomic_compare_exchange_n(&sends_seen[at].sends, &is, sends, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) is = sends;
+        if (is != sends) continue;
+        const int steady = sends_seen[at].frames == frames;
+        sends_seen[at].frames = frames;
+        return steady;
+    }
     return 0;
 }
 
 static void hook_sends(struct sc_sends *sends, unsigned ins, const float *const *in, unsigned outs, float *const *out, int frames) {
     if (ins == 2 && outs == 2 && sends_steady(sends, frames) && sc_sends_usual(sends, frames)) {
         sc_sends_mix(sends, in, out, frames);
-        sends_lean++;
+        __atomic_fetch_add(&sends_lean, 1, __ATOMIC_RELAXED);
         return;
     }
     sends_original(sends, ins, in, outs, out, frames);

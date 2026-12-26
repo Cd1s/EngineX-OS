@@ -52,7 +52,11 @@ __attribute__((naked, target("arm,fpu=neon"), aligned(8), unused)) static void s
 
 /* The question of a parameter, put before Engine's own function: r0 the parameter, r1 what is asked (0: has the interface set you?). `thread` and `box` are where the parameter
  * keeps its reader and the mark of something new; own is pthread_self() less the thread pointer, the same for every thread. The function's first two instructions load two
- * numbers from behind its code: these are done here, then it goes on at its third (`on`). */
+ * numbers from behind its code: these are done here, then it goes on at its third (`on`).
+ *
+ * No barrier is missing here. A mark that is not seen yet is asked for again in the next block, with or without barriers. A mark that is seen goes Engine's own way with all of
+ * its barriers, and our load of it is used for nothing else. Nor can a new mark come with an old value: the setter writes both as one 64-bit word (strexd), and Engine's
+ * way reads both as one. */
 enum { SC_ASK_WORDS = 17 };
 __attribute__((unused)) static void sc_ask_code(uint32_t code[SC_ASK_WORDS], unsigned thread, unsigned box, uint32_t own, const uint32_t numbers[2], uint32_t on) {
     const uint32_t c[SC_ASK_WORDS] = {
@@ -80,7 +84,11 @@ struct sc_send { struct sc_send_room *room, *room_end, *room_cap; float **channe
 struct sc_sends { unsigned char other[28]; struct sc_send **list, **list_end, **list_cap; uint32_t count; };
 enum { SC_SENDS_MOST = 1024 };
 
-/* Is everything as a block leaves it: stereo buffers, room for the block, and nothing written behind it? Only then is what we clear all there is to clear. */
+/* Is everything as a block leaves it: stereo buffers, room for the block, and nothing written behind it? Only then is what we clear all there is to clear.
+ *
+ * One value behind the block is looked at, and that is enough: the only code that writes into these buffers (SideChainSenderDsp) adds as many values as the block has, from the
+ * first on, so something behind the block can only come from a longer block, and the first block of another length goes the official way (sends_steady). Counted as well, with a
+ * hook that looked through every buffer to its end in every block, on four models with all effects, records, Stems, the sampler and the microphone: never anything there. */
 __attribute__((unused)) static int sc_sends_usual(const struct sc_sends *s, int frames) {
     if (frames <= 0 || frames > SC_SENDS_MOST || !s->count || s->count > 64u || (size_t)(s->list_end - s->list) < s->count) return 0;
     for (uint32_t k = 0; k < s->count; k++) {
