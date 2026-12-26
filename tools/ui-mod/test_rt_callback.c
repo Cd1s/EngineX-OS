@@ -29,7 +29,8 @@
  * armhf also runs the selector's control hooks (Mix, Parameter, Type change/switch, Enable, Turn
  * on/off) while another thread's Flanger block holds the selector gate, on a SCHED_FIFO thread
  * (Engine runs them on its SCHED_RR 49 render threads; #502 round 9): no banned call, no wait,
- * and the next block applies what they left before it renders. */
+ * and the next block applies what they left before it renders.
+ * And a sound that rings out into silence calculates with no number too small to be normal (#506, flush_zero.h). */
 #define _GNU_SOURCE
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -378,6 +379,63 @@ static uint32_t fake_master(void *host, void *context, int ic, const float *cons
         for (int i = 0; i < frames; i++) o[ch][i] = 0.4f * wave[(phase + (unsigned)i * (unsigned)(ch + 3)) & (WAVE - 1)];
     hook_bt_send(sender_self, NULL, frames);
     return (uint32_t)oc;
+}
+
+/* #506, flush_zero.h: a filter inside Engine's callback that rings out into silence. The threads begin as the system starts a program, with the bit clear. */
+enum { FZ_FRAMES = 256, FZ_BLOCKS = 200 };
+static unsigned fz_tiny; /* calculations with a number too small to be normal; told by its bits, so that looking calculates nothing */
+static volatile float fz_state, fz_keep = 0.97f;
+static int fz_is_tiny(float v) { uint32_t u; memcpy(&u, &v, sizeof u); return !(u & 0x7f800000u) && (u & 0x007fffffu); }
+static uint32_t fz_ring_out(void *host, void *context, int ic, const float *const *in, int oc, float *const *o, int frames) {
+    (void)host; (void)context; (void)ic; (void)in;
+    for (int i = 0; i < frames; i++) {
+        fz_tiny += (unsigned)fz_is_tiny(fz_state);
+        fz_state = fz_state * fz_keep;
+        for (int ch = 0; ch < oc; ch++) o[ch][i] = fz_state;
+    }
+    return (uint32_t)oc;
+}
+static void fz_clear(void) { sc_fz_write(sc_fz_read() & ~(uint32_t)SC_FZ_BITS); }
+static int fz_on(void) { return (sc_fz_read() & SC_FZ_BITS) == SC_FZ_BITS; }
+static void *fz_child(void *on) { *(int *)on = fz_on(); return NULL; }
+static void *fz_output(void *arg) { /* a library has switched it off in the output's thread */
+    (void)arg;
+    fz_clear();
+    fz_tiny = 0;
+    fz_state = 0.5f;
+    for (int n = 0; n < FZ_BLOCKS; n++) hook_master_output(NULL, NULL, 0, NULL, 4, out, FZ_FRAMES);
+    return NULL;
+}
+static void *fz_named(void *name) { /* a sound thread of Engine that passes no other hook of ours, "AudioRenderer2" */
+    fz_clear();
+    pthread_setname_np(pthread_self(), name);
+    int on = fz_on(), child = 0;
+    pthread_t t;
+    assert(!pthread_create(&t, NULL, fz_child, &child) && !pthread_join(t, NULL));
+    return (void *)(intptr_t)(on | child << 1);
+}
+static void test_flush_zero(void) {
+    if (!SC_FZ_BITS) return;
+    const uint32_t mine = sc_fz_read();
+    void *const master = dsp_originals[DSP_MASTER], *r;
+    pthread_t t;
+    dsp_originals[DSP_MASTER] = (void *)fz_ring_out;
+    assert(!pthread_create(&t, NULL, fz_output, NULL) && !pthread_join(t, NULL));
+    printf("rt-callback silence after a sound: %u of %u calculations with a number too small to be normal, the filter ends at %a\n", fz_tiny, FZ_FRAMES * FZ_BLOCKS, (double)fz_state);
+    fflush(stdout);
+    float end = fz_state;
+    assert(fz_tiny == 0 && !fz_is_tiny(end) && end == 0.0f);
+    __atomic_or_fetch(&hf_mask, UINT64_C(1) << HF_FLUSH_ZERO, __ATOMIC_RELEASE); /* the switch flush-zero off: as the official software, and so the filter above does ring for ever */
+    assert(!pthread_create(&t, NULL, fz_output, NULL) && !pthread_join(t, NULL));
+    printf("rt-callback with the switch off, as the official software: %u of %u, the filter ends at %a\n", fz_tiny, FZ_FRAMES * FZ_BLOCKS, (double)fz_state);
+    fflush(stdout);
+    end = fz_state;
+    assert(fz_tiny > FZ_FRAMES * FZ_BLOCKS / 2 && fz_is_tiny(end)); /* by its bits: in a thread that flushes it is equal to zero */
+    assert(!pthread_create(&t, NULL, fz_named, (void *)"AudioRenderer2") && !pthread_join(t, &r) && r == NULL);
+    __atomic_and_fetch(&hf_mask, ~(UINT64_C(1) << HF_FLUSH_ZERO), __ATOMIC_RELEASE);
+    assert(!pthread_create(&t, NULL, fz_named, (void *)"AudioRenderer2") && !pthread_join(t, &r) && r == (void *)3); /* and the threads it starts have it too */
+    assert(((sc_fz_read() ^ mine) & SC_FZ_BITS) == 0);
+    dsp_originals[DSP_MASTER] = master;
 }
 
 /* Everything the hook runs on Engine's audio and render threads for one block. */
@@ -982,6 +1040,7 @@ int main(int argc, char **argv) {
     };
     rt_capture_enabled = __atomic_load_n(&alsa_capture_pcm, __ATOMIC_ACQUIRE) == (uintptr_t)&rt_capture_handle;
     assert(hf_on(HF_DSP_GUARDS)); /* reads hook-disable.conf once, in snd_pcm_hw_params, before there is any audio */
+    test_flush_zero();
     alsa_readi_cache = (void *)rt_mi_readi; alsa_writei_cache = (void *)rt_mi_writei;
     alsa_state_cache = (void *)rt_alsa_state; alsa_prepare_cache = (void *)rt_alsa_state;
     dvs_pcm_record_capture(&rt_mi_in, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);

@@ -35,9 +35,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <elf.h>
 #include <sys/inotify.h>
+#include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -289,6 +292,24 @@ static void on_core_3(void) {
     (void)sched_setaffinity(0, sizeof cores, &cores);
 }
 
+/* flush_zero.h, in the running service: does it count numbers too small to be normal as zero? Asked from outside, by its registers. -1: this system does not let us look. */
+static int flushes_zero(pid_t pid) {
+    int on = -1, st;
+    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) || waitpid(pid, &st, 0) != pid) return -1;
+    _Alignas(16) unsigned char regs[1024];
+    struct iovec v = {regs, sizeof regs};
+    uint32_t w;
+#if defined(__aarch64__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRFPREG, &v) && v.iov_len >= 520) { memcpy(&w, regs + 516, 4); on = w >> 24 & 1; } /* 32 vectors, fpsr, fpcr */
+#elif defined(__arm__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_ARM_VFP, &v) && v.iov_len >= 260) { memcpy(&w, regs + 256, 4); on = w >> 24 & 1; }
+#elif defined(__x86_64__)
+    if (!ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRFPREG, &v) && v.iov_len >= 28) { memcpy(&w, regs + 24, 4); on = (w & 0x8040) == 0x8040; }
+#endif
+    ptrace(PTRACE_DETACH, pid, NULL, NULL);
+    return on;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s /path/to/enginex-dvsd\n", argv[0]);
@@ -369,6 +390,13 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL: the log does not say which cores enginex-dvsd runs on\n");
             return test_finish(1);
         }
+    }
+
+    const int flushes = flushes_zero(pid);
+    if (flushes < 0) fprintf(stderr, "note: not looked whether enginex-dvsd counts numbers too small to be normal as zero (no ptrace here)\n");
+    if (flushes == 0) {
+        fprintf(stderr, "FAIL: enginex-dvsd calculates with numbers too small to be normal: a record that stands costs more than one that turns\n");
+        return test_finish(1);
     }
 
     unsigned sr = 44100;
