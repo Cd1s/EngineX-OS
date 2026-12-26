@@ -19192,18 +19192,34 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);
 }
 
-// field_guard.h: a library row whose beat grid or overview names more than it holds reaches Engine as an empty one.
-static void (*field_decode_original[2])(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t);
-static void field_decode(int overview, void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) {
-    static const struct sc_fg_bytes none;
-    if (!(overview ? sc_fg_overview_fits(bytes->ptr, bytes->size) : sc_fg_beats_fit(bytes->ptr, bytes->size))) {
-        fprintf(stderr, "engine-ui-hook: a song's %s in its library is damaged: taken as not there\n", overview ? "overview waveform" : "beat grid");
-        bytes = &none;
+// field_guard.h: a library row whose beat grid or overview names more than it holds reaches Engine as what it still holds.
+// What the official decoder returns is handed back in the registers it came in.
+#if defined(__aarch64__)
+typedef struct { uint64_t x0, x1; } field_return;
+#else
+typedef uint64_t field_return;
+#endif
+typedef field_return (*field_decode_fn)(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t);
+static field_decode_fn field_decode_original[2];
+static field_return field_decode(int overview, void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) {
+    if (overview ? sc_fg_overview_fits(bytes->ptr, bytes->size) : sc_fg_beats_fit(bytes->ptr, bytes->size))
+        return field_decode_original[overview](self, bytes, r2, r3);
+    struct sc_fg_bytes instead = {0};
+    struct sc_fg_grid grid;
+    unsigned char *made = NULL;
+    if (!overview && sc_fg_beats_find(bytes->ptr, bytes->size, &grid) && (made = malloc(sc_fg_beats_size(&grid)))) {
+        sc_fg_beats_write(bytes->ptr, bytes->size, &grid, made);
+        instead.ptr = made;
+        instead.size = (ptrdiff_t)sc_fg_beats_size(&grid);
     }
-    field_decode_original[overview](self, bytes, r2, r3);
+    fprintf(stderr, "engine-ui-hook: a song's %s in its library is damaged: %s\n", overview ? "overview waveform" : "beat grid",
+            made ? "the grid it still holds is used" : "taken as not there");
+    const field_return got = field_decode_original[overview](self, &instead, r2, r3);
+    free(made);
+    return got;
 }
-static void field_decode_beats(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { field_decode(0, self, bytes, r2, r3); }
-static void field_decode_overview(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { field_decode(1, self, bytes, r2, r3); }
+static field_return field_decode_beats(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { return field_decode(0, self, bytes, r2, r3); }
+static field_return field_decode_overview(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { return field_decode(1, self, bytes, r2, r3); }
 
 static void install_field_guard(uintptr_t base, size_t page) {
     if (!hf_on(HF_FIELD_GUARD)) return;
@@ -19216,13 +19232,13 @@ static void install_field_guard(uintptr_t base, size_t page) {
     const unsigned skip = 8;
 #endif
     const uint32_t fn[2] = {build->beat_decode_fn, build->overview_decode_fn};
-    void (*const guard[2])(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t) = {field_decode_beats, field_decode_overview};
+    const field_decode_fn guard[2] = {field_decode_beats, field_decode_overview};
     for (int i = 0; i < 2; i++)
         if (!fn[i] || memcmp((const void *)(base + fn[i]), prefix[i], sizeof prefix[i])) return;
     for (int i = 0; i < 2; i++)
-        if (!(field_decode_original[i] = function_trampoline(base + fn[i] + skip, page))) return;
+        if (!(field_decode_original[i] = (field_decode_fn)function_trampoline(base + fn[i] + skip, page))) return;
     for (int i = 0; i < 2; i++) redirect_function(HF_FIELD_GUARD, base + fn[i] + skip, guard[i], page);
-    fprintf(stderr, "engine-ui-hook: damaged beat grids and overviews of a library are taken as not there\n");
+    fprintf(stderr, "engine-ui-hook: damaged beat grids and overviews of a library are not handed to Engine as they are\n");
 }
 
 static void install_recorder_stop_guard(uintptr_t base, size_t page) {
