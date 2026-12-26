@@ -633,6 +633,13 @@ for d in class devices bus; do
     mount --bind "/sys/$d" "$R/sys/$d"
     mount -o remount,bind,ro "$R/sys/$d"
 done
+if [ {BOARD} = JP11 ]; then # mains power and a full battery, or a PRIME GO switches itself off
+    mount -t tmpfs tmpfs "$R/sys/class/power_supply"
+    mkdir -p "$R/sys/class/power_supply/az01-ac-power" "$R/sys/class/power_supply/sbs-3-000b"
+    echo Mains > "$R/sys/class/power_supply/az01-ac-power/type"; echo 1 > "$R/sys/class/power_supply/az01-ac-power/online"
+    echo Battery > "$R/sys/class/power_supply/sbs-3-000b/type"; echo Full > "$R/sys/class/power_supply/sbs-3-000b/status"
+    echo 1 > "$R/sys/class/power_supply/sbs-3-000b/present"; echo 100 > "$R/sys/class/power_supply/sbs-3-000b/capacity"
+fi
 mkdir -p "$R/sys/firmware/devicetree/base"
 printf {BOARD} > "$R/sys/firmware/devicetree/base/inmusic,product-code"
 printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 and not SCREEN64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
