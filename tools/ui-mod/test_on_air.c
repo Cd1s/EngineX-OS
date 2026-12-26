@@ -34,16 +34,30 @@ static float limit(void) { /* what Engine compares the channel's level with */
     return f;
 }
 
-static int readers(void) {
+/* How many instructions read the number. A load reaches 1,020 (vldr), 255 (ldrd) or 4,095 bytes (ldr) from its own address + 8, before the number or behind it; one of eight bytes
+ * reads it from four bytes further down, too. An instruction that only makes its address counts as well, and so does a pointer to it anywhere in the program. */
+static int readers(size_t size) {
 #if defined(__aarch64__)
+    (void)size;
     return 1; /* the number is in the instructions themselves */
 #else
     int n = 0;
-    for (uintptr_t at = base + b->on_air_at - 4096; at < base + b->on_air_at; at += 4) {
+    const uintptr_t number = base + b->on_air_at;
+    for (uintptr_t at = number - 4096 - 8; at <= number + 4096; at += 4) {
         const uint32_t w = *(const uint32_t *)at;
-        n += (w & 0x0f3f0e00u) == 0x0d1f0a00u && (w & 0x00800000u) && at + 8 + (w & 255u) * 4 == base + b->on_air_at; /* vldr, [pc, #n] */
-        n += (w & 0x0f7f0000u) == 0x051f0000u && (w & 0x00800000u) && at + 8 + (w & 4095u) == base + b->on_air_at;     /* ldr, [pc, #n] */
+        const int32_t away = (int32_t)(number - (at + 8)), sign = w & 0x00800000u ? 1 : -1;
+        const int32_t vldr = sign * (int32_t)((w & 255u) * 4), ldr = sign * (int32_t)(w & 4095u), ldrd = sign * (int32_t)((w >> 4 & 0xf0u) | (w & 15u));
+        if ((w & 0x0f3f0f00u) == 0x0d1f0a00u) n += vldr == away;                                     /* vldr sN, [pc, #+-n] */
+        else if ((w & 0x0f3f0f00u) == 0x0d1f0b00u) n += vldr == away || vldr == away - 4;            /* vldr dN */
+        else if ((w & 0x0f7f0000u) == 0x051f0000u) n += ldr == away;                                 /* ldr rN */
+        else if ((w & 0x0f7f00f0u) == 0x014f00d0u) n += ldrd == away || ldrd == away - 4;            /* ldrd */
+        else if ((w & 0x0fff0000u) == 0x028f0000u || (w & 0x0fff0000u) == 0x024f0000u) {             /* add or sub rN, pc, #n */
+            const uint32_t turn = (w >> 8 & 15u) * 2, v = turn ? (w & 255u) >> turn | (w & 255u) << (32 - turn) : w & 255u;
+            const int32_t to = (w & 0x00800000u ? 1 : -1) * (int32_t)v;
+            n += to == away || to == away - 4;
+        }
     }
+    for (size_t i = 0; i + 4 <= size; i += 4) n += *(const uintptr_t *)(base + i) == number;
     return n;
 #endif
 }
@@ -59,7 +73,7 @@ static void check(const char *path) {
     char *was = malloc(size);
     assert(was);
     memcpy(was, (const void *)base, size);
-    assert(limit() == 0.1f && readers() == 1);
+    assert(limit() == 0.1f && readers(size) == 1);
     assert(step51 < limit() && step52 >= limit()); /* official: 41 % of the way */
 
     select_build(b);
