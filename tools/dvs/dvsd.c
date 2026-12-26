@@ -113,6 +113,7 @@ struct dvs_capture_tel {
     uint8_t missing;  /* DVS_MISSING_* */
     uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
     uint8_t phono;        /* and its record is on a microphone input */
+    uint8_t rests;        /* and when it was silent last, it had run down to a stop */
     uint32_t dropped;
     uint32_t dup_frames;
 };
@@ -175,7 +176,7 @@ static void publish_status(const char *status_path,
         int drive = tel && (tel->drive & (1u << d)) != 0u;
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
-                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s\"profile\":\"%s\","
+                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s%s\"profile\":\"%s\","
                 "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.5f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f,\"needleSkipMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
@@ -188,6 +189,7 @@ static void publish_status(const char *status_path,
                 (active && st->swapped_lr) ? "true" : "false",
                 (active && st->carrier_hz && st->curve) ? "\"noPreamp\":true," : "",
                 (active && st->turned) ? "\"turned\":true," : "",
+                (active && tel && (tel->rests & (1u << d))) ? "\"rests\":true," : "",
                 prof,
                 pair, peak,
                 drive ? "true" : "false",
@@ -411,6 +413,7 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     tel.phono = hdr->phono;
     tel.drive = hdr->drive;
     tel.heard = hdr->heard;
+    tel.rests = hdr->rests;
     tel.dropped = hdr->dropped;
     tel.dup_frames = hdr->dup_frames;
     /* Another input is another record: decode it from scratch. */

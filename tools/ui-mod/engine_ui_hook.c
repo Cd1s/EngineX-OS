@@ -4679,6 +4679,7 @@ static void dvs_fill_ipc_hdr(struct dvs_ipc_hdr *h, unsigned rate, int bound, co
         h->pair[d] = p < 4u ? (uint8_t)(p + 1u) : 0u;
         if (p < 4u && dvs_turned_within(in, d, now, DVS_HEARD_MS)) h->heard |= (uint8_t)(1u << d);
         if (p < 4u && p + 1u == __atomic_load_n(&dvs_ring.mics, __ATOMIC_RELAXED)) h->phono |= (uint8_t)(1u << d);
+        if (p < 4u && __atomic_load_n(&dvs_ring.motion[d].rests, __ATOMIC_RELAXED)) h->rests |= (uint8_t)(1u << d);
     }
     h->ch3 = __atomic_load_n(&mi_ch3, __ATOMIC_RELAXED);
     h->missing = __atomic_load_n(&dvs_missing_now, __ATOMIC_RELAXED);
