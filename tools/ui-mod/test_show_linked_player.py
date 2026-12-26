@@ -108,11 +108,12 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         self.assertIn('"This player: Deck %1".arg(root.scOwnDeckLabel)', note)
 
         # Deck Role follows Decks (Auto/1/2/3/4 in 2 Decks Paired Player, all 9 choices in 4 Decks),
-        # saved 13/24 map to 1/2 in 2 Decks, and the conflict note warns plainly on both units.
+        # saved 13/24 map to 1/2 in 2 Decks and 1/2 are saved as 13/24 there, so the Layer button stays (#583),
+        # and the conflict note warns plainly on both units.
         self.assertIn("id: scFourDeckRoleEntry", e)
         self.assertIn('objectName: "EngineX_FourDeckRole"', e)
         self.assertIn('text: "Deck Role"', e)
-        self.assertIn('root.scDecksTwo ? ["auto", "1", "2", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]', e)
+        self.assertIn('(root.scRoleConflict & 10) === 8 ? "1" : "13", (root.scRoleConflict & 20) === 16 ? "2" : "24", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]', e)
         self.assertIn('root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]', e)
         self.assertIn('root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting', e)
         self.assertIn("currentValue: roleIdx >= 0 ? values[roleIdx] : \"\"", e)
@@ -502,7 +503,7 @@ function makeUnit(isPlayer, roleSetting, activeRole, twoDecks, twoWf) {{
 // 1. 2 Decks + 2 Waveforms (Paired Player): Auto / 1 / 2 / 3 / 4 only (never 1+3 or 2+4); note shows Deck 1 / Deck 2.
 const pairedAutoL = makeUnit(true, 'auto', '13', true, true);
 const pairedAutoR = makeUnit(true, 'auto', '24', true, true);
-assert.deepEqual(pairedAutoL.roleRow().ids, ['auto', '1', '2', '3', '4']);
+assert.deepEqual(pairedAutoL.roleRow().ids, ['auto', '13', '24', '3', '4']);
 assert.deepEqual(pairedAutoL.roleRow().values, ['Auto', '1', '2', '3', '4']);
 assert.equal(pairedAutoL.roleRow().currentValue, 'Auto');
 assert.equal(pairedAutoL.root.scOwnDeckLabel, '1');
@@ -517,7 +518,7 @@ assert.equal(saved13.root.scOwnDeckLabel, '1');
 saved13.roleRow().select(1);
 assert.equal(saved13.restarts.length, 0);
 saved13.roleRow().select(2);
-assert.deepEqual(saved13.restarts, ['fourDeckRole=2']);
+assert.deepEqual(saved13.restarts, ['fourDeckRole=24']);
 
 const saved24 = makeUnit(true, '24', '24', true, true);
 assert.equal(saved24.roleRow().currentValue, '2');
@@ -525,7 +526,42 @@ assert.equal(saved24.root.scOwnDeckLabel, '2');
 saved24.roleRow().select(2);
 assert.equal(saved24.restarts.length, 0);
 saved24.roleRow().select(1);
-assert.deepEqual(saved24.restarts, ['fourDeckRole=1']);
+assert.deepEqual(saved24.restarts, ['fourDeckRole=13']);
+
+// #583: what 1 and 2 save in 2 Decks keeps the Layer button: nothing pins this player's own layer, with any choice of the first three.
+for (const [index, path] of [[1, '/GUI/Decks/DeckLeft/Layer'], [2, '/GUI/Decks/DeckRight/Layer']]) {{
+  const before = makeUnit(true, 'auto', '13', true, true);
+  before.roleRow().select(index);
+  assert.equal(before.restarts.length, 1);
+  const role = before.restarts[0].split('=')[1], after = makeUnit(true, role, role, true, true);
+  assert.equal(after.roleRow().currentValue, String(index));
+  after.layers[path].index = 1; // the Layer button
+  after.root.scPairedFollow([]);
+  after.root.scPinSingleRoleLayer();
+  assert.equal(after.layers[path].index, 1, 'the layer went back with ' + role);
+}}
+// A single deck saved before is shown as it was, and a tap on it gives the layers back.
+const single1 = makeUnit(true, '1', '1', true, true);
+assert.equal(single1.roleRow().currentValue, '1');
+single1.roleRow().select(1);
+assert.deepEqual(single1.restarts, ['fourDeckRole=13']);
+// Four players, one deck each: the third one has deck 3, both are warned, and a tap on 1 leaves deck 3 to it.
+const four = makeUnit(true, '13', '13', true, true);
+four.root.scRoleConflict = four.root.scRoleConflictMask('13', [3], [{{ deck: 3, src: 3 }}]);
+assert.equal(four.root.scRoleConflictLabel, '3');
+four.roleRow().select(1);
+assert.deepEqual(four.restarts, ['fourDeckRole=1']);
+const four2 = makeUnit(true, '24', '24', true, true);
+four2.root.scRoleConflict = four2.root.scRoleConflictMask('24', [4], [{{ deck: 4, src: 4 }}]);
+four2.roleRow().select(2);
+assert.deepEqual(four2.restarts, ['fourDeckRole=2']);
+// Two players on the same side: a tap on the choice they have changes nothing, the other side is offered with both its layers.
+const same = makeUnit(true, '13', '13', true, true);
+same.root.scRoleConflict = same.root.scRoleConflictMask('13', [1, 3], []);
+same.roleRow().select(1);
+assert.equal(same.restarts.length, 0);
+same.roleRow().select(2);
+assert.deepEqual(same.restarts, ['fourDeckRole=24']);
 
 // 2. 4 Decks + 2 Waveforms AND 4 Decks + 4 Waveforms: Deck Role follows Decks (keeps all 9 choices & full deck labels).
 for (const twoWf of [true, false]) {{

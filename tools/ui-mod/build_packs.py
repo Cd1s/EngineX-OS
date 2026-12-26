@@ -14810,12 +14810,14 @@ FOUR_DECK_ENTRIES = """
 			text: "Deck Role"
 			entryWidth: 104
 			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]
+			// Two decks: 1 and 2 are a side with both its layers, as Auto gives it and as a saved 1+3 or 2+4 is shown here. A single deck
+			// took the Layer button away (#583); it is stored only when another player has that side's second deck and not its first.
+			readonly property var ids: root.scDecksTwo ? ["auto", (root.scRoleConflict & 10) === 8 ? "1" : "13", (root.scRoleConflict & 20) === 16 ? "2" : "24", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]
 			readonly property string roleChoice: root.scDecksTwo ? (root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting) : root.scFourDeckRoleSetting
-			readonly property int roleIdx: ids.indexOf(roleChoice)
+			readonly property int roleIdx: root.scDecksTwo ? ["auto", "1", "2", "3", "4"].indexOf(roleChoice) : ids.indexOf(roleChoice)
 			values: root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]
 			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
-			onSelected: function(index) { if (ids[index] !== roleChoice) root.scRestartCall("fourDeckRole=" + ids[index]) }
+			onSelected: function(index) { if (ids[index] !== root.scFourDeckRoleSetting) root.scRestartCall("fourDeckRole=" + ids[index]) }
 		},
 		@HEADLINE@ { // #201: warn plainly on both units when two linked players control the same deck
 			id: scFourDeckRoleNote
