@@ -14198,11 +14198,12 @@ class XMLHttpRequest {
         this.onreadystatechange();
     }
 }
-let scReadOnlyDrives = [];
+let scReadOnlyDrives = [], scFullDrives = [];
 const scT = t => "<" + t + ">";
 function scReadOnlyLook() """ + fn("scReadOnlyLook") + r"""
 function scReadOnlyText(text, id) """ + fn("scReadOnlyText") + r"""
-const root = {scSourceNameRole: 257, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
+const root = {scSourceNameRole: 257, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; },
+              get scFullDrives() { return scFullDrives; }, set scFullDrives(v) { scFullDrives = v; }};
 const row = (id, iconText, more) => {
     const model = {iconText, isDemoDevice: false, isSamplerDemoDevice: false, ...more}, modelIndex = 0, progressBar = {visible: false};
     const ListView = {view: {model: {data: (i, role) => role === 257 ? id : undefined}}};
@@ -14231,6 +14232,19 @@ for (const bad of [[503, answer], [200, "<html>"], [200, "{}"], [0, ""]]) {  // 
 [status, answer] = [200, '{"drives":[]}'];
 scReadOnlyLook();
 assert.equal(row("/media/LOCKED", ""), "", "pulled, and in again as normal");
+// A rekordbox drive without room for its library: used read-only, and the line says why.
+answer = JSON.stringify({drives: ["/media/LOCKED", "/media/FULL"], full: ["/media/FULL"]});
+scReadOnlyLook();
+assert.equal(row("/media/FULL", ""), "<Full: library on this unit>");
+assert.equal(row("/media/FULL/", "Read-only"), "<Full: library on this unit>");
+assert.equal(row("/media/LOCKED", ""), "<Read-only>");
+assert.equal(row("net://1234/media/FULL", "Read-only"), "<Read-only>", "a linked player knows no more");
+const same = scFullDrives;
+scReadOnlyLook();
+assert.equal(scFullDrives, same);
+answer = '{"drives":[]}';
+scReadOnlyLook();
+assert.equal(row("/media/FULL", ""), "");
 """], check=True)
 
     def test_fx_only_for_loaded_channel(self):

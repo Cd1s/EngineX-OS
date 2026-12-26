@@ -3182,19 +3182,23 @@ SERVICES_MAIN = """
 	// #466: Engine writes "Read-only" under a drive it cannot save to. The library of a rekordbox drive that is used read-only lies on the deck, so
 	// Engine can save, and the player that holds the drive did not say it, while the linked player did. It is said of the drive: nothing goes there.
 	property var scReadOnlyDrives: []
+	property var scFullDrives: [] // of those: a rekordbox drive without room for its library, which the unit keeps
 	function scReadOnlyLook() { // stream-sync looks: Engine's Qt opens no file for a page (only the sandbox's own switch lets it)
 		const x = new XMLHttpRequest()
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4 || x.status !== 200) return
-			let now
-			try { now = JSON.parse(x.responseText).drives } catch (e) { return }
+			let now, full
+			try { const v = JSON.parse(x.responseText); now = v.drives; full = v.full || [] } catch (e) { return }
+			if (Array.isArray(full) && full.join("\\n") !== root.scFullDrives.join("\\n")) root.scFullDrives = full
 			if (Array.isArray(now) && now.join("\\n") !== root.scReadOnlyDrives.join("\\n")) root.scReadOnlyDrives = now
 		}
 		x.open("GET", "http://127.0.0.1:8080/v1/enginex/media/read-only")
 		x.send()
 	}
 	function scReadOnlyText(text, id) {
-		return text === "Read-only" || (!text && scReadOnlyDrives.indexOf(String(id || "").replace(/\\/+$/, "")) >= 0) ? scT("Read-only") : text
+		const drive = String(id || "").replace(/\\/+$/, "")
+		if ((!text || text === "Read-only") && scFullDrives.indexOf(drive) >= 0) return scT("Full: library on this unit")
+		return text === "Read-only" || (!text && scReadOnlyDrives.indexOf(drive) >= 0) ? scT("Read-only") : text
 	}
 	Timer { id: scMediaRoRetry; interval: 5000; onTriggered: root.scMediaRoPoll() }
 	Timer { id: scMediaRoTimer; interval: 10000; repeat: false; onTriggered: root.scMediaRoClose() }

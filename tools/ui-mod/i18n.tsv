@@ -1057,6 +1057,8 @@ Always read-only	始终只读	始終唯讀	Siempre solo lectura
 Always normal	始终正常	始終正常	Siempre normal
 Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?
 APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APFS 磁碟（唯讀，實驗性）	Unidades APFS (solo lectura, experimental)
+Full: library on this unit	已满：曲库存放在本机	已滿：曲庫存放在本機	Llena: biblioteca en este equipo
+No room for the rekordbox library on the drive or this unit	存储设备和本机都没有空间存放 rekordbox 曲库	儲存裝置和本機都沒有空間存放 rekordbox 曲庫	Sin espacio para la biblioteca de rekordbox en la unidad ni en este equipo
 Jog Nudge Curve	转盘微调曲线	轉盤微調曲線	Curva de nudge del jog
 Jog Max Bend	转盘最大弯音	轉盤最大彎音	Bend máximo del jog
 CDJ	CDJ	CDJ	CDJ
