@@ -39,8 +39,9 @@ type Report struct {
 	PlaylistsPersisted       int       `json:"playlists_persisted,omitempty"`
 	Waveforms                int       `json:"waveforms_replaced"`
 	Loops                    int       `json:"loops_aligned"`
-	OwnAnalyses              int       `json:"own_analyses_given_back"` // giveBackOwnAnalysis
-	Stars                    int       `json:"stars_shown,omitempty"`   // healStars
+	OwnAnalyses              int       `json:"own_analyses_given_back"`    // giveBackOwnAnalysis
+	Stars                    int       `json:"stars_shown,omitempty"`      // healStars
+	HistoryAnalysed          int       `json:"history_analysed,omitempty"` // healHistoryAnalysis
 	history                  bool      // the history database: its tracks are not loaded from there
 	Artwork                  int       `json:"artwork_resized"`
 	ArtworkReconciled        int       `json:"artwork_reconciled,omitempty"`
@@ -2201,7 +2202,21 @@ const (
 
 // libraryChanges is the number of rows the base heal of a library changed.
 func libraryChanges(r Report) int {
-	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.OwnAnalyses + r.Stars + r.Artwork
+	return r.Playlists + r.PlaylistEntities + r.Waveforms + r.Loops + r.OwnAnalyses + r.Stars + r.HistoryAnalysed + r.Artwork
+}
+
+// historyAnalysis is healHistoryAnalysis as a part of the history's step. What it cannot do now waits for the next mount. It never fails that step: an
+// error can come from the library as well, and a history that is in order would be put aside for it.
+func historyAnalysis(ctx context.Context, history *sql.DB, library string, r *Report) {
+	n, err := healHistoryAnalysis(ctx, history, library)
+	if err != nil {
+		r.Warnings = append(r.Warnings, fmt.Sprintf("songs without their analysis wait for the next mount: %v", err))
+		return
+	}
+	if n > 0 {
+		r.HistoryAnalysed = n
+		r.Warnings = append(r.Warnings, fmt.Sprintf("the analysis of %d songs, which came after they had been played, is in the history now", n))
+	}
 }
 
 func finishHistoryHeal(
@@ -2296,6 +2311,7 @@ func finishHistoryHeal(
 				r.Healthy = false
 				return r, fmt.Errorf("history repair: %w", e)
 			}
+			historyAnalysis(ctx, hdb, path, &hr)
 			r.HistoryCleaned = cleaned
 			r.PlaylistEntities += hr.PlaylistEntities
 			r.PlaylistEntityDuplicates += hr.PlaylistEntityDuplicates
@@ -2304,6 +2320,7 @@ func finishHistoryHeal(
 			r.Waveforms += hr.Waveforms
 			r.Loops += hr.Loops
 			r.Stars += hr.Stars
+			r.HistoryAnalysed += hr.HistoryAnalysed
 			r.Artwork += hr.Artwork
 			r.ArtworkReconciled += hr.ArtworkReconciled
 			r.OrphanArtwork += hr.OrphanArtwork
@@ -2341,6 +2358,9 @@ func finishHistoryHeal(
 				e = reconcileArtwork(ctx, hdb, mount, resizedH, extractEmbedded, artCache, &hr)
 			}
 		}
+		if e == nil {
+			historyAnalysis(ctx, hdb, path, &hr)
+		}
 		ce := hdb.Close()
 		if e != nil {
 			if dataOnly && budgetExpired(ctx, e) {
@@ -2366,6 +2386,7 @@ func finishHistoryHeal(
 		r.Waveforms += hr.Waveforms
 		r.Loops += hr.Loops
 		r.Stars += hr.Stars
+		r.HistoryAnalysed += hr.HistoryAnalysed
 		r.Artwork += hr.Artwork
 		r.ArtworkReconciled += hr.ArtworkReconciled
 		r.OrphanArtwork += hr.OrphanArtwork
