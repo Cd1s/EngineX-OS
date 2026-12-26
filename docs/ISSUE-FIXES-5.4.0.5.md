@@ -239,6 +239,14 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r10: #583, the unit's log says how far the player and the mixer have come** | `tools/ui-mod/build_packs.py`, `pkg/webui/logs_export.go` | 1335 | `6bc4b52a5` | - |
 | **r10: #583, the mixer hears tempo, play, loop and beat of the player's own two layers** | `tools/ui-mod/engine_ui_hook.c` (`mixer_question`, `mixer_beat`) | 1336 | `99ca32f32`, `c955ae37e`, `afd4d70b0` | an effect of the mixer that follows the tempo, on each of the four channels |
 | **r10: #578, Glide at 10 and 15 BPM per bar, 4 / 8 / 16 bars for the way back after an Auto Mix** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `pkg/webui/ui_settings.go` | 1337 | `7dd6ebeac`, `8371ee56c`, `8e736f1d6` | two songs 20 BPM apart, 4 bars |
+| **r10: #582, Shift + an arrow in the Stems pads with one echo** | `tools/ui-mod/stem_fx.h`, `engine_ui_hook.c`, `build_packs.py` | 1338 | `ae796eb04` | Shift + left and Shift + right with Stems FX Pads on |
+| **r10: #513, #582, a plain arrow in time on a slow drive** | `tools/ui-mod/engine_ui_hook.c` | 1339 | `5b2ebb2a0` | left arrow on a slow stick |
+| **r10: #585, On Air Mode: the platter has the deck's colour from a fifth of the fader's way on** | `tools/ui-mod/engine_ui_hook.c` (`install_on_air`), `tools/ui-mod/hook_features.h`, `pkg/webui/hook_features.go`, `pkg/webui/index.html` | 1340 | `f98710082` | the light on a G2; a player with a real mixer |
+| **r10: discussion 554, Stems of a drive for only some playlists** | `tools/stems/drive_stems.py`, `run-home-worker.sh`, `run-home-worker.ps1` | 1341 | `7195b00e0`, `8e736f1d6` | two playlists of a card, then the rest |
+| **r10: #579, the library of a CDJ that plays is read once** | `pkg/prolink/media.go`, `nfs_read.go` | 1342 | `c14292864`, `bb39eae22` | a CDJ with some thousand songs plays beside the unit |
+| **r10: #579, the length of a song on a CDJ-3000's deck** | `pkg/prolink/prolink.go` | 1343 | `4c595e1b4` | the whole waveform of the CDJ's deck fits |
+| **r10: #579, a CDJ browses the unit by the categories of the stick** | `pkg/prolink/dbcategories.go`, `dbsession.go`, `pkg/rekordbox/pdb.go` | 1344 | `337aa64c5`, `e2de2882b` | the same categories as in the CDJ's own port |
+| **r10: #579, stars, year, bit rate and day of an Engine library on a CDJ** | `pkg/prolink/engine_bridge.go` | 1345 | `8859533e8`, `2dd8eafb1` | three stars given on the unit, seen on the CDJ |
 
 ## 1b. Deferred to the next update
 
