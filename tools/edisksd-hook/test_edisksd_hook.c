@@ -4762,6 +4762,165 @@ static void test_locked_fat_drives(const char *root) {
     snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);snprintf(media_settings,sizeof media_settings,"%s",saved_settings);
     puts("a write-protected FAT32 or exFAT rekordbox drive has its tracks and cues, from a library on /data: PASS");
 }
+// A rekordbox drive filled to its last megabytes has no room for the library Engine reads. It is used like a write-protected one,
+// with its library on the unit; the library moves onto the drive once there is room. Real FAT32 and exFAT, writable loop devices.
+// The stand-in answers --room as rb-bridge does (pkg/bridge/noroom.go), with 3 MB as its need.
+static void full_do(struct fat_drive *d,const char *root,const char *fmt,...) { // a computer: the drive's files are changed outside the unit
+    char mnt[PATH_MAX],cmd[PATH_MAX*2];va_list ap;va_start(ap,fmt);vsnprintf(cmd,sizeof cmd,fmt,ap);va_end(ap);
+    join(mnt,root,"fat-fill");assert(!make_dirs(mnt));fat_sh(NULL,0,"mount -t %s '%s' '%s' && cd '%s' && { %s; } && cd / && umount '%s'",d->fs,d->dev,mnt,mnt,cmd,mnt);
+}
+static void full_fill(struct fat_drive *d,const char *root,unsigned kb) { // leaves kb free
+    full_do(d,root,"rm -f Contents/filler; free=$(( $(stat -f -c '%%a*%%S' .) / 1024 - %u )); head -c $((free * 1024)) /dev/zero > Contents/filler",kb);
+}
+static void full_sum(struct fat_drive *d,const char *root,char out[80]) { // every file the DJ or a computer put there
+    char mnt[PATH_MAX];join(mnt,root,"fat-fill");
+    fat_sh(out,80,"mount -t %s -o ro '%s' '%s' && cd '%s' && find . -type f ! -path './Engine Library/Database2/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum && cd / && umount '%s'",d->fs,d->dev,mnt,mnt,mnt);
+}
+static int full_has(struct fat_drive *d,const char *root,const char *name) {
+    char mnt[PATH_MAX],p[PATH_MAX];join(mnt,root,"fat-fill");join(p,mnt,name);
+    fat_sh(NULL,0,"mount -t %s -o ro '%s' '%s'",d->fs,d->dev,mnt);int there=!access(p,F_OK);fat_sh(NULL,0,"umount '%s'",mnt);return there;
+}
+static void test_full_fat_drives(const char *root,const char *only) {
+    if(system("command -v mkfs.vfat mkfs.exfat losetup blockdev >/dev/null")){puts("SKIP full FAT32/exFAT drives: mkfs.vfat, mkfs.exfat or losetup missing");return;}
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
+    char data[PATH_MAX],blog[PATH_MAX],script[8192],p[PATH_MAX],cache[PATH_MAX],pid[32],was[80],now[80];
+    join(data,root,"full-data");join(p,data,"enginex");assert(!make_dirs(p));join(cache,p,"hfs-libraries");
+    snprintf(test_library,sizeof test_library,"%s",cache);test_legacy_library[0]=0;
+    join(blog,root,"full-bridge.log");snprintf(pid,sizeof pid,"%d",(int)getpid());assert(!setenv("EDISKSD_TEST_PID",pid,1));
+    join(test_rb_bridge,root,"full-bridge");
+    snprintf(script,sizeof script,"#!/bin/sh\nif grep -q \" $2 \" /proc/$EDISKSD_TEST_PID/mountinfo; then v=visible; else v=private; fi\n"
+             "db=\"$2/Engine Library/Database2\"\n"
+             "case \"$1 $3\" in\n--room*) echo \"room${4:+ kept}\" >> '%s'\n"
+             "  free=$(( $(stat -f -c '%%a*%%S' \"$2\") ))\n"
+             "  if [ -s \"$db/m.db\" ] && ! grep -q EMPTY \"$db/m.db\"; then\n"
+             "    [ $free -ge 131072 ] || [ ! -e \"$db/.rb-bridge-snapshot\" ] || [ -e \"$db/hm.db\" ] || exit 28\n    [ -z \"$4\" ] || exit 30; exit 0; fi\n"
+             "  [ $free -ge 3000000 ] || [ -e '%s/lie' ] || exit 28\n  [ -z \"$4\" ] || exit 29; exit 0 ;;\n"
+             "*--cues-from-unit) echo \"$v cues\" >> '%s'; [ ! -e '%s/late' ] || exit 1; cp \"$db/cues\" \"$2/PIONEER/rekordbox/cues\"; exit ;;\nesac\n"
+             "echo \"$v $1\" >> '%s'\n[ ! -e '%s/cut' ] || [ $v = visible ] || cp \"$(cat '%s/cut')\" '%s/cut.img'\n[ ! -e '%s/hang' ] || ! grep -q \" $2 .* ro,\" /proc/self/mountinfo || exec sleep 60\n"
+             "mkdir -p \"$db\" 2>/dev/null || exit 28\n( : > \"$db/.probe\" ) 2>/dev/null || exit 0\nrm \"$db/.probe\"\n"
+             "if [ ! -s \"$db/m.db\" ] || grep -q EMPTY \"$db/m.db\"; then\n"
+             "  { cat \"$2/PIONEER/rekordbox/export.pdb\"; head -c 400000 /dev/zero; } > \"$db/m.new\" 2>/dev/null || { rm -f \"$db/m.new\"; rmdir \"$db\" \"$2/Engine Library\" 2>/dev/null; exit 28; }\n"
+             "  mv \"$db/m.new\" \"$db/m.db\"\nfi\necho RBS2 > \"$db/.rb-bridge-snapshot\" || exit 1\n"
+             "[ ! -e '%s/stuck' ] || kill -STOP $PPID\n",blog,root,blog,root,blog,root,root,root,root,root);
+    write_file(test_rb_bridge,script);assert(!chmod(test_rb_bridge,0700));
+    snprintf(test_guardian_system,sizeof test_guardian_system,"/bin/true"); // --check-copy
+    int64_t saved_reserve=test_post_reserve;test_post_reserve=5000;test_hfs_target[0]=0;test_disk[0]=0;test_disk_ro=0;
+    char saved_sys[PATH_MAX],saved_settings[PATH_MAX];snprintf(saved_sys,sizeof saved_sys,"%s",test_sys_dev_block);
+    snprintf(saved_settings,sizeof saved_settings,"%s",media_settings);media_settings[0]=0;
+    snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"/sys/dev/block");
+    unsigned views=count_views();
+    const char *types[]={"vfat","exfat"};
+    for(unsigned t=0;t<2;t++) {
+        const char *fs=types[t];struct fat_drive a,b;struct statvfs v;
+        if(only&&strcmp(only,fs))continue; // both at once, a process each
+        // The first insert of a full drive: its tracks are there, from the unit, converted before Engine sees it, and nothing of it changes.
+        for(unsigned kb=0;kb<=1000;kb+=500) {
+            char name[16];snprintf(name,sizeof name,"FULL%u",kb);
+            unlink(blog);fat_drive(&a,root,fs,name,FAT_EXPORT,0,NULL);full_fill(&a,root,kb);full_sum(&a,root,was);fat_insert(&a);
+            assert(fat_view(&a)&&count_views()==views+1);expect_file(blog,"room\nprivate --mount-path\n");
+            fat_expect(&a,"Contents/song.mp3","audio");fat_expect(&a,"PIONEER/rekordbox/export.pdb",name);
+            assert(fat_refused(&a,"new")&&fat_refused(&a,"Contents/new")&&fat_refused(&a,"PIONEER/rekordbox/export.pdb"));
+            fat_deck_cue(&a,"set on the deck");fat_eject(&a);assert(count_views()==views);
+            // Again, after a pull as well: the deck's cues are there.
+            unlink(blog);fat_insert(&a);expect_file(blog,"room kept\nprivate --mount-path\n");fat_expect(&a,"Engine Library/Database2/cues","set on the deck");
+            assert(!mnt_context_enable_lazy(&a.c,1));fat_eject(&a);
+            full_sum(&a,root,now);assert(!strcmp(was,now)&&!full_has(&a,root,"Engine Library"));
+            if(kb<1000){fat_sh(NULL,0,"losetup -d %s",a.dev);unlink(a.img);}
+        }
+        // Room: the unit's library moves onto the drive with its cues. Then the drive is one like any other, and nothing is asked.
+        full_do(&a,root,"rm Contents/filler");full_sum(&a,root,was);unlink(blog);
+        join(p,root,"cut");write_file(p,a.img);fat_insert(&a);unlink(p);
+        assert(!fat_view(&a)&&!fat_refused(&a,"new"));join(p,a.target,"new");unlink(p);
+        expect_file(blog,"room kept\nprivate --mount-path\n");fat_expect(&a,"Engine Library/Database2/cues","set on the deck");
+        // The power went right after the move, before Engine's own mount: the unit has let go of its library by then, so the drive must have it.
+        // FAT keeps the place of a renamed folder in memory until the folder itself is synced.
+        char mnt[PATH_MAX],cut[80];join(mnt,root,"fat-fill");
+        fat_sh(cut,sizeof cut,"mount -t %s -o loop,ro '%s/cut.img' '%s' && cat '%s/Engine Library/Database2/cues'; umount '%s'; rm '%s/cut.img'",fs,root,mnt,mnt,mnt,root);
+        assert(!strcmp(cut,"set on the deck"));fat_eject(&a);
+        full_sum(&a,root,now);assert(!strcmp(was,now)&&full_has(&a,root,"Engine Library/Database2/m.db"));
+        unlink(blog);fat_insert(&a);assert(!fat_view(&a));expect_file(blog,"private --mount-path\n");fat_expect(&a,"Engine Library/Database2/cues","set on the deck");fat_eject(&a);
+        // Full again with that library: shown as ever, from the drive, writable, without a question. Its cues are not on the unit.
+        full_do(&a,root,"echo opened > 'Engine Library/Database2/hm.db'"); // Engine has been there
+        full_fill(&a,root,0);unlink(blog);fat_insert(&a);assert(!fat_view(&a)&&!statvfs(a.target,&v)&&!(v.f_flag&ST_RDONLY));
+        expect_file(blog,"private --mount-path\n");fat_expect(&a,"Engine Library/Database2/cues","set on the deck");fat_eject(&a);
+        // The DJ deletes the library on a computer, and the drive is full once more: a new one, not the old one from the unit.
+        full_do(&a,root,"rm -r 'Engine Library'");full_fill(&a,root,100);fat_insert(&a);assert(fat_view(&a));
+        join(p,a.target,"Engine Library/Database2/cues");assert(access(p,F_OK));fat_eject(&a);
+        fat_sh(NULL,0,"losetup -d %s",a.dev);unlink(a.img);
+        // Engine DJ's own library on a full drive: rb-bridge is asked, the drive stays as it is.
+        unlink(blog);fat_drive(&b,root,fs,"OWN",FAT_EXPORT|FAT_ENGINE,0,NULL);full_fill(&b,root,0);fat_insert(&b);
+        assert(!fat_view(&b)&&!statvfs(b.target,&v)&&!(v.f_flag&ST_RDONLY));expect_file(blog,"room\nprivate --mount-path\n");fat_eject(&b);
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // The library an earlier version put there with not a byte left for Engine, which could not open it: from the unit, beginning with
+        // what is in it. With room it is the drive's own again, never removed or replaced; the cues set meanwhile go into rekordbox's files.
+        unlink(blog);fat_drive(&b,root,fs,"UNOPENED",FAT_EXPORT|FAT_SEEN,0,NULL);full_fill(&b,root,0);
+        for(int again=0;again<2;again++) {
+            fat_insert(&b);assert(fat_view(&b)&&fat_refused(&b,"new"));fat_expect(&b,"Engine Library/Database2/m.db","rows of the unlocked insert");
+            if(!again)fat_deck_cue(&b,"mine");
+            fat_expect(&b,"Engine Library/Database2/cues","mine");fat_eject(&b);
+        }
+        assert(!full_has(&b,root,"Engine Library/Database2/cues")&&full_has(&b,root,"Engine Library/Database2/m.db"));
+        full_do(&b,root,"rm Contents/filler");unlink(blog);fat_insert(&b);expect_file(blog,"room kept\nprivate cues\nprivate --mount-path\n");
+        assert(!fat_view(&b));fat_expect(&b,"PIONEER/rekordbox/cues","mine");fat_expect(&b,"Engine Library/Database2/m.db","rows of the unlocked insert");fat_eject(&b);
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // An empty library that Engine left there without EngineX, which Engine changes on another unit in between: the cues stay the same drive's.
+        unlink(blog);fat_drive(&b,root,fs,"BARE",FAT_EXPORT,0,NULL);
+        full_do(&b,root,"mkdir -p 'Engine Library/Database2' 'Engine Library/Music'; echo EMPTY > 'Engine Library/Database2/m.db'; echo own > 'Engine Library/Music/own.mp3'");
+        full_fill(&b,root,300);fat_insert(&b);assert(fat_view(&b)&&fat_refused(&b,"new"));fat_deck_cue(&b,"mine");
+        join(p,b.target,"Engine Library/Database2/m.db");fat_sh(NULL,0,"! grep -q EMPTY '%s'",p);fat_eject(&b);
+        full_do(&b,root,"echo EMPTY again > 'Engine Library/Database2/m.db'");fat_insert(&b);assert(fat_view(&b));
+        fat_expect(&b,"Engine Library/Database2/cues","mine");fat_expect(&b,"Engine Library/Music/own.mp3","own\n");fat_eject(&b);
+        // Room: the unit's library takes the place of the empty one, the rest of the folder stays. A cut between the two renames is put right.
+        full_do(&b,root,"rm Contents/filler; mv 'Engine Library/Database2' 'Engine Library/.enginex-carry-previous'; mkdir .enginex-carry-abcdef");
+        full_sum(&b,root,was);fat_insert(&b);assert(!fat_view(&b));
+        fat_expect(&b,"Engine Library/Database2/cues","mine");fat_expect(&b,"Engine Library/Music/own.mp3","own\n");fat_eject(&b);
+        assert(!full_has(&b,root,"Engine Library/.enginex-carry-previous")&&!full_has(&b,root,".enginex-carry-abcdef"));
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // Room, but another unit was first and made a library: it is kept, and this unit's cues go into rekordbox's files, once.
+        fat_drive(&b,root,fs,"ELSEWHERE",FAT_EXPORT,0,NULL);full_fill(&b,root,0);fat_insert(&b);assert(fat_view(&b));fat_deck_cue(&b,"of this unit");fat_eject(&b);
+        full_do(&b,root,"rm Contents/filler; mkdir -p 'Engine Library/Database2'; echo other > 'Engine Library/Database2/m.db'; echo theirs > 'Engine Library/Database2/cues'; echo RBS2 > 'Engine Library/Database2/.rb-bridge-snapshot'");
+        join(p,root,"late");write_file(p,"");unlink(blog);fat_insert(&b);expect_file(blog,"room kept\nprivate cues\nprivate --mount-path\n");
+        assert(!fat_view(&b));fat_expect(&b,"Engine Library/Database2/cues","theirs\n");fat_eject(&b);unlink(p); // not done in this window: again at the next
+        assert(!full_has(&b,root,"PIONEER/rekordbox/cues"));
+        unlink(blog);fat_insert(&b);expect_file(blog,"room kept\nprivate cues\nprivate --mount-path\n");assert(!fat_view(&b));
+        fat_expect(&b,"PIONEER/rekordbox/cues","of this unit");fat_expect(&b,"Engine Library/Database2/m.db","other\n");fat_expect(&b,"Engine Library/Database2/cues","theirs\n");fat_eject(&b);
+        unlink(blog);fat_insert(&b);expect_file(blog,"private --mount-path\n");fat_eject(&b);
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // The room ends while the library is written, against rb-bridge's own estimate.
+        join(p,root,"lie");write_file(p,"");unlink(blog);fat_drive(&b,root,fs,"RUNSOUT",FAT_EXPORT,0,NULL);full_fill(&b,root,200);full_sum(&b,root,was);fat_insert(&b);
+        assert(fat_view(&b)&&fat_refused(&b,"new"));expect_file(blog,"room\nprivate --mount-path\nprivate --mount-path\n");
+        fat_eject(&b);
+        full_sum(&b,root,now);assert(!strcmp(was,now)&&!full_has(&b,root,"Engine Library"));unlink(p);
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // A conversion that outlasts the window: the drive is there read-only with the unit's library, and the job goes on in it.
+        test_post_reserve=17000;fat_drive(&b,root,fs,"SLOW",FAT_EXPORT,0,NULL);full_fill(&b,root,0);full_sum(&b,root,was);
+        join(p,root,"hang");write_file(p,"");fat_insert(&b);unlink(p);assert(fat_view(&b)&&fat_refused(&b,"new"));fat_eject(&b);
+        // Too large to convert at a mount, so skipped until reboot: still from the unit.
+        fat_insert(&b);assert(fat_view(&b)&&fat_refused(&b,"new"));fat_eject(&b);full_sum(&b,root,now);assert(!strcmp(was,now));
+        test_post_reserve=5000;fat_sh(NULL,0,"losetup -d %s; rm -f '%s'/slow-*",b.dev,test_runtime);unlink(b.img);
+        // A worker that does not end in time is given up on: what it said before counts, Engine's own mount shows the drive the same way.
+        test_post_reserve=17000;fat_drive(&b,root,fs,"STUCK",FAT_EXPORT,0,NULL);full_fill(&b,root,0);full_sum(&b,root,was);
+        join(p,root,"stuck");write_file(p,"");fat_insert(&b);unlink(p);assert(fat_view(&b)&&fat_refused(&b,"new"));
+        join(p,b.target,"Engine Library/Database2/m.db");fat_sh(NULL,0,"grep -q STUCK '%s'",p);fat_eject(&b);full_sum(&b,root,now);assert(!strcmp(was,now));
+        test_post_reserve=5000;fat_sh(NULL,0,"losetup -d %s; rm -f '%s'/slow-*",b.dev,test_runtime);unlink(b.img);
+        // Taken out while its first library was still being made on the unit, and room meanwhile: there is nothing to move, it gets its own.
+        test_post_reserve=17000;fat_drive(&b,root,fs,"EARLY",FAT_EXPORT,0,NULL);full_fill(&b,root,0);
+        join(p,root,"hang");write_file(p,"");fat_insert(&b);unlink(p);assert(fat_view(&b));fat_eject(&b);test_post_reserve=5000;fat_sh(NULL,0,"rm -f '%s'/slow-*",test_runtime);
+        full_do(&b,root,"rm Contents/filler");unlink(blog);fat_insert(&b);assert(!fat_view(&b));expect_file(blog,"private --mount-path\n");
+        join(p,b.target,"Engine Library/Database2/m.db");fat_sh(NULL,0,"grep -q EARLY '%s'",p);fat_eject(&b);
+        unlink(blog);fat_insert(&b);assert(!fat_view(&b));expect_file(blog,"private --mount-path\n");fat_eject(&b);
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        // No room on the unit either: the drive as it was before, writable, without a library; and an eject.
+        test_cache_reserve=UINT64_MAX/4;fat_drive(&b,root,fs,"BOTHFULL",FAT_EXPORT,0,NULL);full_fill(&b,root,0);full_sum(&b,root,was);fat_insert(&b);
+        assert(!fat_view(&b)&&!statvfs(b.target,&v)&&!(v.f_flag&ST_RDONLY));fat_eject(&b);full_sum(&b,root,now);assert(!strcmp(was,now));test_cache_reserve=0;
+        fat_sh(NULL,0,"losetup -d %s",b.dev);unlink(b.img);
+        assert(count_views()==views);
+        printf("full %s: first insert, again, room, full with its library, with one Engine could not open, Engine's empty one, a library made elsewhere, out of room half way, slow, stuck, full unit: PASS\n",fs);
+    }
+    test_guardian_system[0]=0;test_rb_bridge[0]=0;test_post_reserve=saved_reserve;unsetenv("EDISKSD_TEST_PID");
+    snprintf(test_sys_dev_block,sizeof test_sys_dev_block,"%s",saved_sys);snprintf(media_settings,sizeof media_settings,"%s",saved_settings);
+    puts("a full FAT32 or exFAT rekordbox drive has its tracks and cues, from a library on /data that moves onto it once there is room: PASS");
+}
 // #508: every folder of an exFAT or FAT32 drive is in the kernel's cache of the drive before Engine looks into one. Each folder
 // here holds one file of a name of its own; where that name stands on the drive is looked up in the image, not with the hook's code.
 static unsigned ahead_marks(const char *img,int wide,off_t at[],unsigned max) {
@@ -4834,6 +4993,7 @@ int main(int argc,char **argv) {
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_apfs_shadow_real(root);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
     if(argc>1&&(!strcmp(argv[1],"--locked-fat")||!strcmp(argv[1],"--mounts")))test_locked_fat_drives(root);
+    if(argc>1&&(!strcmp(argv[1],"--full-fat")||!strcmp(argv[1],"--mounts")))test_full_fat_drives(root,argc>2?argv[2]:NULL);
     if(argc>1&&(!strcmp(argv[1],"--folders")||!strcmp(argv[1],"--mounts")))test_folders_are_read_ahead(root);
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
