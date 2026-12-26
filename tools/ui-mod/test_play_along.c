@@ -202,7 +202,9 @@ static struct deck {
     pthread_t thread[2];
 } deck;
 
+static int looks; /* how often a Streamer has woken up by itself */
 static _Bool in_time(void *of, int n, int ms) { /* QSemaphore::tryAcquire; the semaphore in the buffer is only a place */
+    if (ms > 0) __atomic_add_fetch(&looks, 1, __ATOMIC_RELAXED);
     struct semaphore *s = PAL_AT(of, 0, struct semaphore *);
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
@@ -383,14 +385,24 @@ static void test_a_decks_streamers(void) {
     grows(7, fd, SOUND + 27600 * 4, SOUND + 28500 * 4);
     CHECK(within(1000, 7, LEN) && sounds(8) == 0, "the edge: %d %d", sounds(7), sounds(8));
 
+    /* A region that somebody else has loaded by the time its part is here is not loaded once more. */
+    ask(1, 35000);
+    CHECK(within(300, 1, 0), "%d", sounds(1));
+    sleep_ms(3 * PAL_LOOK_MS);
+    const int once = deck.loads[1];
+    for (int f = 0; f < LEN; f++) for (int c = 0; c < 2; c++) PAL_AT(region(1), PAL_R_DATA, float *)[c * LEN + f] = sample(SOUND + (35000 + (size_t)f) * 4 + (size_t)c * 2);
+
     grows(7, fd, SOUND + 28500 * 4, SIZE);
     ends(7, PAL_WHOLE);
     CHECK(within(1000, 2, LEN) && within(1000, 8, LEN), "the rest: %d %d", sounds(2), sounds(8));
+    sleep_ms(3 * PAL_LOOK_MS);
+    CHECK(deck.loads[1] == once && sounds(1) == LEN, "loaded again: %d, then %d", once, deck.loads[1]);
     int loads = 0, later = 0;
     for (int i = 0; i < REGIONS; i++) loads += deck.loads[i];
+    const int looked = __atomic_load_n(&looks, __ATOMIC_RELAXED);
     sleep_ms(400);
     for (int i = 0; i < REGIONS; i++) later += deck.loads[i];
-    CHECK(loads == later, "the Streamers do not come to rest: %d, %d", loads, later);
+    CHECK(loads == later && looked == __atomic_load_n(&looks, __ATOMIC_RELAXED), "the Streamers do not come to rest: %d, %d; %d looks, then %d", loads, later, looked, looks);
     deck_gone();
     __atomic_store_n(&song->state, PAL_FREE, __ATOMIC_RELEASE);
     close(fd);
@@ -448,13 +460,14 @@ static void test_a_song_that_goes(void) {
 }
 
 /* Every way on which a deck's reader stays unknown: it never waits, and says so, so that stream-sync gives whole songs. A job waits all the same. */
-struct reader { char *object; int sleeps_at, in_time; ssize_t got; int err; double took; };
+struct reader { char *object; int sleeps_at, in_time; ssize_t got; int err; double took; int told; };
 static void *reads(void *arg) {
     struct reader *r = arg;
     char path[256];
     unsigned char b[1000];
     qthread = r->object;
     for (int i = 0; i < 100 && r->sleeps_at >= 0 && !pal_me.looked; i++) pal_look(r->object + r->sleeps_at, r->in_time);
+    r->told = (int32_t)known() < 0;
     snprintf(path, sizeof path, DOWN "%s.mp3", SONG_A);
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     for (int part = 0; part < 2; part++) { /* a piece of which the beginning is here, and one that is missing */
@@ -488,12 +501,12 @@ static void test_streamers_that_are_not_known(void) {
     char *const first = deck.buffer + PAL_B_FIRST;
     static void **nameless[1] = {no_types + 1};
     const struct { const char *what; struct reader r; int blind; /* > 0: its class cannot be told */ } ways[] = {
-        {"it reads before it has slept once", {first, -1, 1, 0, 0, 0}, 0},
-        {"it sleeps at another semaphore", {first, PAL_T_SEM + 64, 1, 0, 0, 0}, 0},
-        {"it cannot sleep for a time", {first, PAL_T_SEM, 0, 0, 0, 0}, 0},
-        {"its buffer has another shape", {first, PAL_T_SEM, 1, 0, 0, 0}, -1},
-        {"a class without a type", {(char *)nameless, PAL_T_SEM, 1, 0, 0, 0}, 1},
-        {"no currentThread", {first, PAL_T_SEM, 1, 0, 0, 0}, 2},
+        {"it reads before it has slept once", {first, -1, 1, 0, 0, 0, 0}, 0},
+        {"it sleeps at another semaphore", {first, PAL_T_SEM + 64, 1, 0, 0, 0, 0}, 0},
+        {"it cannot sleep for a time", {first, PAL_T_SEM, 0, 0, 0, 0, 0}, 0},
+        {"its buffer has another shape", {first, PAL_T_SEM, 1, 0, 0, 0, 0}, -1},
+        {"a class without a type", {(char *)nameless, PAL_T_SEM, 1, 0, 0, 0, 0}, 1},
+        {"no currentThread", {first, PAL_T_SEM, 1, 0, 0, 0, 0}, 2},
     };
     for (size_t i = 0; i < sizeof ways / sizeof *ways; i++) {
         struct reader r = ways[i].r;
@@ -507,6 +520,8 @@ static void test_streamers_that_are_not_known(void) {
         __atomic_store_n(&writer->song[7].here, 700, __ATOMIC_RELEASE);
         pal_thread = current;
         if (ways[i].blind < 0) PAL_AT(deck.store, PAL_S_TO, char *) += 1;
+        const int early = r.object == first && ways[i].blind < 1 && r.sleeps_at == PAL_T_SEM;
+        CHECK(r.told == early, "%s: songs come in until it reads", ways[i].what); /* at its own semaphore there is no doubt left */
         CHECK(r.took < 0.2, "%s: it waits, %.3f s", ways[i].what, r.took);
         if (ways[i].blind > 0) CHECK(r.got == -1 && r.err == EIO, "%s: %zd bytes, %s", ways[i].what, r.got, strerror(r.err)); /* a job would save silence */
         else CHECK(r.got == 1000, "%s: %zd bytes, %s", ways[i].what, r.got, strerror(r.err));
