@@ -860,7 +860,170 @@ def case_comeback(players, mixer):
         look("%s restarted (%s)" % (name, how))
 
 
-CASES = {"beat": case_beat, "comeback": case_comeback, "rounds": case_rounds, "other": case_other, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+# --- two players and no mixer (--channels 0) ------------------------------------------------------------------------------------------------
+
+LINKED = """(function () { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.connectedSourceModel(), out = []
+    for (let i = 0; i < m.rowCount(); i++) { const v = []; for (let r = 256; r <= 272; r++) { const x = m.data(m.index(i, 0), r); v.push(x === undefined || x === null ? '' : String(x).slice(0, 80)) } out.push(v) }
+    return out })()"""
+
+
+def lines_between(u, v):
+    """Engine Link: the lines u's Engine holds to v's (our own service's port does not count)."""
+    out = [x.split() for x in sh("ip netns exec %s ss -tnH state established" % u.ns, check=False).stdout.splitlines()]
+    return [(f[2].rsplit(":", 1)[1], f[3].rsplit(":", 1)[1]) for f in out if len(f) >= 4 and v.ip in f[3] and not f[2].endswith(":8080") and not f[3].endswith(":8080")]
+
+
+def quietly(f):
+    try:
+        return f()
+    except (RuntimeError, TypeError, ValueError, IndexError):
+        return None
+
+
+def lists(u):
+    return (quietly(lambda: u.js("PlanckGUI.getHostModel().rowCount()")) or 0) >= 1
+
+
+def numbers_and_roles(players):
+    return {u.name: [u.js("get('/Client/Preferences/Player').string"), u.role or "-"] for u in players}
+
+
+def restart_both(players, fresh=False):
+    both(players, lambda u: u.leave())
+    for u in players:
+        if fresh:
+            shutil.rmtree(W / ("keep-" + u.name), ignore_errors=True)
+        u.layout(a.layout)
+    for u in players:
+        u.start()
+    return both(players, ready)
+
+
+def case_numbers(players, mixer):
+    """Both players switched on in the same moment, three times: two new ones, then both again with what they wrote down, then two new ones."""
+    def look(note):
+        t0 = time.time()
+        both_list = until(lambda: all(lists(u) for u in players), bool, 90, 1)
+        t = round(time.time() - t0, 1)
+        time.sleep(25)
+        say("numbers", note=note, both_list_the_other=bool(both_list), after_s=t, number_and_role=numbers_and_roles(players))
+    look("two new players, on in the same moment")
+    restart_both(players)
+    look("both off and on in the same moment")
+    restart_both(players, fresh=True)
+    look("two new players again")
+
+
+def net_id(u):
+    return u.js("get('/Network/NetworkId').string").strip("{}")
+
+
+def has_drive_of(u, peer):
+    """Whether u's source list has the other unit's drive."""
+    return any(r[1].startswith("net://%s/" % peer) for r in quietly(lambda: u.js(LINKED)) or [])
+
+
+def load_from(u, peer, title, deck):
+    """A song of the other unit's drive, chosen in its list and loaded."""
+    u.js("(function () { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.connectedSourceModel(); for (let i = 0; i < m.rowCount(); i++)"
+         " if (String(m.data(m.index(i, 0), 257)).indexOf('net://%s/') === 0) { s.select(m.index(i, 0)); tr('/GUI/ShowBrowseView').state = true; return 1 } return 0 })()" % peer)
+    listed = "[Planck.librarianController.currentCollectionController.collectionModel.rowCount(), Planck.librarianController.devicesController.getCurrentDevicePath()]"
+    until(lambda: quietly(lambda: u.js(listed)), lambda v: v and v[0] >= 8 and peer in v[1], 30)
+    press = "tr('/Client/Librarian/LoadToDeck%d').state = " % deck
+    u.js("(function () { const c = Planck.librarianController.currentCollectionController, m = c.collectionModel; for (let i = 0; i < m.rowCount(); i++)"
+         " if (String(m.data(m.index(i, 0), 257)) === %s) tr('/Client/Librarian/' + c.who() + '/CurrentIndex').unnormalized = i;"
+         " %sfalse; later(150, %s); later(350, %s); return 1 })()" % (json.dumps(title), press, json.dumps(press + "true"), json.dumps(press + "false")))
+    ok = lambda v: bool(v and v[0] and ("net://%s/" % peer) in v[1])
+    return ok(until(lambda: quietly(lambda: u.js("[deck(%d).loaded, get('/Engine/Deck%d/Track/TrackNetworkPath').string]" % (deck, deck))), ok, 30))
+
+
+def on_deck(u, d):
+    """[a song is on it, it plays, its tempo] of one deck as this unit's screen has it."""
+    return quietly(lambda: u.js("[tr('/Engine/Deck%d/Track/SongLoaded').state, tr('/Engine/Deck%d/PlayState').state, Math.round(tr('/Engine/Deck%d/Track/CurrentBPM').unnormalized * 10) / 10]" % (d, d, d)))
+
+
+def case_link(players, mixer):
+    """No mixer, roles 13 and 24. B plays and leads; A is restarted, by a proper end and with its mains pulled: how long until each unit lists the other's drive,
+    A has loaded from B's and SYNC on A follows B. (The silent copies of Show Linked Player do not run in this bench: tools/shadow-twin is the one for them.)"""
+    A, B = players
+    b_is = "[get('/Client/Preferences/Player').string, root.scFourDeckRole, tr('/Engine/Deck2/PlayState').state, tr('/Engine/Deck2/DeckIsMaster').state]"
+    press = lambda u, path: u.js("(function () { const p = %s; tr(p).state = false; later(200, %s); later(400, %s); return 1 })()"
+                                 % (json.dumps(path), json.dumps("tr('%s').state = true" % path), json.dumps("tr('%s').state = false" % path)))
+
+    def b_plays():
+        B.js("load('/media/STICK/Music/flac-big.flac', 2)")  # four minutes long
+        until(lambda: B.js("deck(2)"), lambda v: v["loaded"] and v["analyzed"], 60, 0.5)
+        B.js("(function () { const t = tr('/Engine/Deck2/Speed'); t.softValue = t.value = 0.9; tr('/Engine/Deck2/Play').state = true; return 1 })()")  # its own tempo
+        until(lambda: on_deck(B, 2), lambda v: v and v[1], 20)
+        time.sleep(1)
+        if not B.js("tr('/Engine/Deck2/DeckIsMaster').state"):
+            press(B, "/Engine/Deck2/RequestMaster")
+            time.sleep(1.5)
+
+    def everything(note, t0):
+        got, seen = {}, {}
+        t = lambda: round(time.time() - t0, 1)
+        first = lambda name, yes: got.setdefault(name, t()) if yes else None
+        up = loading = False
+        while time.time() - t0 < 170:
+            first("first_line", bool(lines_between(A, B)))
+            if not up and quietly(lambda: A.js("1")):
+                first("a_screen", True)
+                up = True
+                time.sleep(2)
+                A.js("dismiss()")
+                A.js(WATCH)
+            if up:
+                a_id, b_id = quietly(lambda: net_id(A)), quietly(lambda: net_id(B))
+                first("a_lists_b", bool(b_id) and has_drive_of(A, b_id))
+                first("b_lists_a", bool(a_id) and has_drive_of(B, a_id))
+                mine, a1 = on_deck(B, 2), on_deck(A, 1)
+                if "a_lists_b" in got and not loading:
+                    loading = True
+                    if load_from(A, b_id, "Mp3 One", 1):
+                        first("a_loaded_from_b", True)
+                        until(lambda: quietly(lambda: A.js("deck(1)")), lambda v: v and v["analyzed"], 30, 0.5)
+                        continue
+                if "a_loaded_from_b" in got and a1 and not a1[1] and "a_plays" not in got:
+                    A.js("(tr('/Engine/Deck1/Play').state = true, 1)")
+                first("a_plays", bool("a_loaded_from_b" in got and a1 and a1[1]))
+                if "a_plays" in got and "sync" not in got:
+                    if "sync_pressed" not in seen:
+                        seen["sync_pressed"], seen["before"] = time.time(), [a1, mine]
+                        press(A, "/Engine/Deck1/Sync")
+                    else:
+                        a1, mine = on_deck(A, 1), on_deck(B, 2)
+                        first("sync", bool(a1 and mine and a1[1] and mine[1] and abs(a1[2] - mine[2]) < 0.15))
+                if "sync" in got and "b_lists_a" in got:
+                    break
+            time.sleep(0.3)
+        state = B.js(b_is)
+        say("link", note=note, seconds_after_A_started=got, tempo_of_a_and_b_before_sync=seen.get("before"), after=[on_deck(A, 1), on_deck(B, 2)], b_number_role_plays_leads=state)
+        need = ("a_lists_b", "b_lists_a", "a_loaded_from_b", "a_plays", "sync")
+        before = seen.get("before")
+        told_apart = bool(before and before[0] and before[1] and abs(before[0][2] - before[1][2]) > 1)
+        verdict(all(k in got for k in need) and told_apart and state == baseline, "%s: missing %s; tempos of A and B before SYNC %s; B's number, role, plays, leads %s (before %s); seconds after A's Engine started: %s"
+                % (note, [k for k in need if k not in got] or "nothing", before and [before[0][2], before[1][2]], state, baseline, got))
+        A.js("(tr('/Engine/Deck1/Play').state = false, 1)")
+
+    until(lambda: has_drive_of(A, net_id(B)) and has_drive_of(B, net_id(A)), bool, 90, 1)
+    time.sleep(5)
+    b_plays()
+    time.sleep(8)
+    baseline = B.js(b_is)
+    print("INFO before any restart: B's number, role, plays, leads %s" % baseline, flush=True)
+    for how in ("end", "cut"):
+        b_plays()
+        A.cut() if how == "cut" else A.leave()
+        A.layout(a.layout)
+        t0 = time.time()
+        A.start()
+        everything("A restarted (%s)" % how, t0)
+        log = (A.dir / "engine.log").read_text(errors="replace")
+        print("INFO %s: %s" % (how, "; ".join(re.findall("EngineX connect: (this player announced.*)", log)) or "no announcement held back"), flush=True)
+
+
+CASES = {"link": case_link, "numbers": case_numbers, "beat": case_beat, "comeback": case_comeback, "rounds": case_rounds, "other": case_other, "volumes": case_volumes, "layers": case_layers, "real": case_real, "again": case_again, "toggle": case_toggle, "quick": case_quick, "colours": case_colours, "check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
 
 
 def main():
