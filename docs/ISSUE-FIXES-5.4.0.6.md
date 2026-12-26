@@ -16,6 +16,12 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 
 | Topic / Issue | Scope | Regression row | Commit | Real-deck status |
 | --- | --- | --- | --- | --- |
+| **#571, second generation: a press of VIEW counts from the EngineX picture on, not only in the last three seconds** | `rootfs-overlay/etc/enginex/engine-ui-guard`, `tools/az01-packer/build-data-bundle.py`, `tests/test_computer_mode_start.sh` | 1357 | 51304c0c2, 0fbe83caf, c04841a93, 4178b24aa, f1376561f | `With VIEW` on a Mixstream Pro Go |
+| **#506, a deck beside a turning control record says why it does not follow** | `tools/dvs/dvs_why.h`, `tools/dvs/dvsd.c`, `pkg/webui/dvs_log.go`, `pkg/webui/logs.go`, `pkg/webui/ui_settings.go`, `pkg/webui/index.html`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv` | 1358 | 0ae87819c, afc7540b8, aa3636b55 | what the owner's CH4 is like the next time |
+| **#579, our beats reach a CDJ with the sound, after every PLAY and on every model** | `pkg/webui/link_unit.go`, `pkg/webui/link_unit_test.go`, `pkg/webui/shadow.go`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/test_beat_place.py`, `tools/az01-packer/link-beat-check.py`, `tools/az01-packer/test_ui_mod.py` | 1359 | 8af6e05e2 | a unit's own sound card beside a CDJ's: the 11 ms (32-bit) and 4 ms (64-bit) between picture and sound are measured on the bench |
+| **#579, SYNC on a deck of ours follows a CDJ that is MASTER** | `pkg/prolink/follow.go`, `pkg/prolink/follow_test.go`, `pkg/prolink/export.go`, `pkg/webui/link_follow.go`, `pkg/webui/link_follow_test.go`, `pkg/webui/link_unit.go`, `pkg/webui/shadow.go`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/test_link_follow.py`, `tools/az01-packer/link-beat-check.py` | 1360, 1361 | 8a9571ee3 | a CDJ on a table (its owner has not tried it); two units of ours together with a CDJ; Sync Mode Bar beside the player's own software (measured in the simulation only) |
+| **#579, beats of a CDJ that come all at once do not move a deck (test)** | `pkg/prolink/follow_test.go` | 1360 | b795b66e3 | nothing |
+| **#579, the answers in the test are those of a CDJ-3000's software, not of a player on a table (wording)** | `pkg/prolink/dbcategories.go`, `pkg/prolink/dbcategories_test.go`, `pkg/prolink/prolink_test.go`, `pkg/prolink/testdata/cdj3000-answers.json` | - | 274d2467e | nothing |
 
 ## 1b. Deferred to the next update
 

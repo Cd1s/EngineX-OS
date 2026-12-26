@@ -185,6 +185,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | Opening a folder waits for the internal memory after every song | measured 5.4.0 | 1180, #508 | `sqlite-tuning` | `folder_list_journal()`: the journal of that throw-away list is in RAM | `strace -f -e trace=ftruncate` on the official program: `fsm.db-journal` cut to 0 after each song | - |
 | Playlists of a big library open slowly | reported 5.0.1; read: the path of every playlist is worked out again each time | -, EOS-04 | runs when a drive is mounted | `pkg/dbhealer/chains.go`, `materialize()` | no check yet | - |
 | Dropbox songs stay locked without a network though the whole file is on the drive | reported; read 5.3.0 | 429, #336 | runs when a drive is mounted | `pkg/dbhealer/dropbox.go` | no check yet | - |
+| A song whose analysis was not finished when it was played stands in the history without BPM, key and waveform for good, though the library has them: the row is copied 30 s after the song has begun, and never again | seen 5.4.0, SC6000 and PRIME 4 G2 | @@HISTROW@@ | runs when a drive is mounted, and at Engine's start for the unit's own memory | `pkg/dbhealer/history_analysis.go`: the row gets the library's analysis | play a new song for 30 s before its analysis is through (a slow drive), look at the history | - |
 | The history file grows for ever and is never tidied up | read 5.3.0 | 426, #336 | runs when a drive is mounted | `pkg/dbhealer/history.go` | no check yet | - |
 | "Update rekordbox library" says yes, and the new songs are not there | reported 5.0.4 (21 of 21 tries, PRIME 4) | -, GL-011 | `rb-bridge` | the import of `pkg/bridge` takes its place | no check yet | - |
 | Songs whose folder name ends with a space or a dot do not play | reported 1.x | -, H019 | none | `pkg/compat/path.go` | no check yet | - |
@@ -251,6 +252,7 @@ Nothing in the last column yet means: never seen repaired up to 5.4.0.
 | A linked unit's drive is missing in the sources when both units were switched on at the same moment | seen once on two SC5000, 5.3.0; not tried with the official software alone. Restart the unit that misses it | - |
 | Covers can disappear after songs were removed from a drive: the software deletes the picture files that one of the drive's databases no longer needs, though the library, the history and two more share the folder | read 5.3.0, the same statement is in 5.4.0; never seen happening | #584 |
 | A LOAD that is pressed in the very moment in which the song before it is put on the deck is ignored; press it again | seen 5.4.0 on a test bench, SC6000 | - |
+| An MP3 without a head that says its length (no Xing, Info or VBRI frame) is taken for as long as its size and its first bit rate make it: with a large picture at its end it goes on in silence, and one that begins at 320 kbit/s and goes on with less ends early (34 of 60 s) | measured 5.4.0, SC6000 and PRIME 4 G2 | - |
 
 ## Repairs without a check of the official software
 
