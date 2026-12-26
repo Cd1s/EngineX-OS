@@ -46,6 +46,10 @@
 #define DVS_CHUNK_MAX 512
 #define DVS_LOUD_FORGET_MS 1000u        /* silent for so long: another record may come, and it may be a quiet one */
 #define DVS_CURVE_LOOK_MS 120u          /* a record that plays is looked at for this long: which way does its tone turn more evenly? */
+#define DVS_CURVE_OTHER_MS 600.0        /* one that turns evenly at an odd speed for so long, and has not been read since the needle came down, is another maker's */
+#define DVS_CURVE_SURE_MS 50.0          /* and one that was placed for so long is none */
+#define DVS_CURVE_SLIPS_MS 3000.0       /* and one that loses its place again and again in this time, */
+#define DVS_CURVE_SLIPS 12.0            /* so often, may have a cable that is turned round and in the other socket as well */
 #define DVS_CURVE_AFTER_MS 500.0        /* a record that turns and is not recognised for this long is listened to another way: one plug turned round, without the curve, both */
 
 typedef struct {
@@ -98,12 +102,16 @@ struct dvs_decoder {
     bool curve;             /* the curve of a phono preamp is put on here */
     bool turned;            /* one of the two plugs has its wires exchanged, which is easily done with XLR: the right channel is turned round here */
     double curve_ms;        /* a signal, and no record known, since that was last changed */
-    double even_ms;         /* the platter turns evenly for this long, */
-    unsigned int slips;     /* and so often its place could not be read meanwhile */
-    bool placed;
+    double even_ms, even_at; /* the platter turns evenly for this long, at this speed, */
+    double pace;            /* and now at this one, without what a block or two do */
+    double still_ms;        /* no record turns for this long */
+    double placed_ms;       /* its place is read for this long */
+    double slips;           /* and lost so often in the last seconds */
+    bool doubted;           /* the other way was tried for that */
+    bool tried;             /* the last change was a guess, and no place since */
+    bool seen;              /* since that the curve was put on or taken off because the tone turns more evenly so */
     bool right;             /* its place was read since the needle came down or the platter started: the cables are as they should be */
     bool cut_off;           /* the last block was louder than the input takes */
-    bool doubted;           /* the other way was tried for that */
     struct dvs_curve riaa;
     struct dvs_motion_coef even;     /* is that right? The record's tone turns evenly without it, or with it: */
     struct dvs_motion turns[2];
@@ -774,8 +782,8 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->size = 0.0f;
     dec->curve = dec->phono; /* first as a cartridge gives it; what has been through a preamp is mostly read this way as well */
     dec->curve_ms = dec->even_ms = 0.0;
-    dec->slips = 0;
-    dec->doubted = dec->right = false;
+    dec->placed_ms = dec->slips = dec->pace = dec->even_at = dec->still_ms = 0.0;
+    dec->right = dec->tried = dec->seen = dec->doubted = false;
     dec->turned = false;
     dec->riaa.rate = 0;
     look_again(dec);
@@ -973,8 +981,10 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
         dec->room[i * 2] = dec->curve ? cl : l;
         dec->room[i * 2 + 1] = dec->curve ? cr : r;
     }
-    if (look && (dec->looked += (unsigned int)nframes) >= dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS && wrong_way(dec))
+    if (look && (dec->looked += (unsigned int)nframes) >= dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS && wrong_way(dec)) {
         dec->state.curve = dec->curve = !dec->curve; /* from the next block on: it is read either way */
+        dec->seen = true;
+    }
     for (size_t i = 0; i < nframes * 2; i++)
         peak = fmaxf(peak, fabsf(dec->room[i]));
     if (peak * dec->size > 32767.0f)
@@ -987,51 +997,86 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
     return out;
 }
 
-/* A record turns, and nobody knows it: with the curve, or without it, or with one channel turned round, it may. Exchanged plugs of which one is turned as well
- * are a quarter of a wave: the record is known, and its place is lost every second. */
+/* A record turns, and nobody knows it: with the curve, or without it, or with one channel turned round, it may. Whatever was believed until now, one after the
+ * other is tried until a place is read: nothing in here may wait for something that a wrong belief keeps from happening. Exchanged plugs of which one is turned
+ * as well are a quarter of a wave: the record is known, and its place is lost six times a second. Dust makes a record lose it once in a while, and that says
+ * nothing about the cables. */
 static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
 {
     if (!dec->phono)
         return;
     const double speed = dec->tempo.block * 1000.0 / dt_ms;
-    const bool placed = dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0;
-    if (dec->silent_samples > dec->sample_rate)
+    const bool placed = dec->state.signal_present && dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0; /* in silence the last place stays */
+    /* Another record comes only after a second without one: in silence, or with the hum of a lead whose needle is up. (Or this one was held.) */
+    dec->still_ms = dec->state.signal_present && (!dec->had_lock || fabs(speed) > 0.25) ? 0.0 : dec->still_ms + dt_ms; /* no speed without a known record */
+    if (dec->still_ms > 1000.0) {
         dec->doubted = dec->right = false;
-    if (placed)
-        dec->right = true;
-    dec->even_ms = dec->had_lock && fabs(speed - 1.0) < 0.03 ? dec->even_ms + dt_ms : 0.0;
-    if (dec->even_ms > 10000.0) {
-        dec->even_ms = 300.0;
-        dec->slips = 0;
-    }
-    if (dec->even_ms > 300.0 && dec->placed && !placed)
-        dec->slips++;
-    dec->placed = placed;
-    if (dec->slips >= 3u && !dec->doubted) {
-        dec->doubted = true;
-        dec->curve_ms = DVS_CURVE_AFTER_MS;
-    } else if (placed) {
         dec->curve_ms = 0.0;
+    }
+    /* Evenly is what a platter does that turns: within 3 % of one speed all the while. Not a hand, nor one that starts or runs down, however slowly. */
+    dec->pace += 0.2 * (speed - dec->pace);
+    dec->even_ms += dt_ms;
+    if (!dec->had_lock || fabs(dec->pace - dec->even_at) > 0.03 * fabs(dec->even_at)) {
+        dec->even_ms = 0.0;
+        dec->even_at = dec->pace;
+    }
+    dec->slips *= 1.0 - dt_ms / DVS_CURVE_SLIPS_MS;
+    if (dec->placed_ms > 0.0 && !placed && !dec->cut_off && dec->even_ms > 300.0 && speed > 0.6 && speed < 1.6)
+        dec->slips += 1.0;
+    dec->placed_ms = placed ? dec->placed_ms + dt_ms : 0.0;
+    const bool doubt = dec->slips > DVS_CURVE_SLIPS && !dec->doubted;
+    if (placed && !doubt) {
+        dec->curve_ms = 0.0;
+        if (dec->placed_ms > DVS_CURVE_SURE_MS) { /* not only what was left of the record before */
+            dec->right = true;
+            dec->tried = false;
+        }
         return;
     }
-    if (!dec->state.signal_present || (dec->had_lock && (fabs(speed) < 0.6 || fabs(speed) > 1.6)))
-        return; /* the needle is up, or a hand is on the record */
-    /* Nor does it say anything about the cables that a known record cannot be placed which is far too loud, or which runs backwards and was placed before. A
-     * second-generation Traktor record is only ever placed forwards. */
-    const bool backwards = dec->had_lock && speed < 0.0;
-    if ((dec->had_lock && dec->cut_off) || (backwards && (dec->right || (dec->active_def->flags & TIMECODER_TRAKTOR_MK2))))
+    /* The second guess in a row: then nothing of the last record holds. As long as that one counts, the ears for another begin later, and the next guess may
+     * come before they have heard enough. */
+    bool forget = dec->tried;
+    if (doubt) {
+        dec->doubted = true;
+        dec->turned = !dec->turned;
+    } else if (!dec->state.signal_present) {
         return;
-    dec->curve_ms += backwards ? dt_ms / 16 : dt_ms; /* backwards from the start: by hand for a while, or for good because somebody has changed a cable */
-    if (dec->curve_ms < DVS_CURVE_AFTER_MS)
-        return;
-    dec->curve_ms = dec->even_ms = 0.0;
-    dec->slips = 0;
-    dec->turned = !dec->turned;
-    dec->right = false;
+    } else if (dec->had_lock && (fabs(speed) < 0.6 || fabs(speed) > 1.6)) {
+        /* A hand is on the record, or its platter runs down. But what goes on evenly at such a speed, and has not been read since the needle came down, is
+         * another maker's, whose tone of 1000 to 3000 Hz is still counted as the last one's. That one could be read as well with the curve as without it, or
+         * this one would be read by now. Unevenly it takes eight seconds, as below. */
+        if (dec->right || fabs(speed) < 0.25 || fabs(speed) > 3.3)
+            return;
+        if (dec->even_ms < DVS_CURVE_OTHER_MS && (dec->curve_ms += dt_ms / 16) < DVS_CURVE_AFTER_MS)
+            return;
+        dec->state.curve = dec->curve = !dec->curve;
+        forget = true;
+    } else {
+        /* Nor does it say anything about the cables that a known record cannot be placed which is far too loud, or which runs backwards: never while the needle
+         * stays in the groove, and after a lift not for eight seconds: by hand for a while, or for good because somebody has changed a cable. But a way that
+         * is only being tried is wrong then. */
+        const bool odd = dec->had_lock && (dec->cut_off || speed < 0.0);
+        if (odd && dec->right)
+            return;
+        dec->curve_ms += odd && !dec->tried ? dt_ms / 16 : dt_ms;
+        if (dec->curve_ms < DVS_CURVE_AFTER_MS)
+            return;
+        dec->turned = !dec->turned;
+        if (!dec->turned && !dec->seen) /* the curve was only just seen to be right: then it is the wires alone */
+            dec->state.curve = dec->curve = !dec->curve;
+    }
+    if (forget && dec->had_lock) { /* from here on it is as after the switch-on: every way in turn, until a record is recognised */
+        release_active_tc(dec, true); /* its table takes up to 60 MB */
+        dec->had_lock = false;
+        dec->listen_at = 0;
+        dec->state.carrier_hz = 0;
+        dvs_tempo_forget(&dec->tempo);
+    }
+    dec->curve_ms = dec->even_ms = dec->placed_ms = dec->slips = 0.0;
+    dec->right = dec->seen = false;
+    dec->tried = true;
     dec->cable = 0; /* learned from the other one */
     dec->steady_samples = 0.0;
-    if (!dec->turned)
-        dec->state.curve = dec->curve = !dec->curve;
     look_again(dec);
     sniffer_reset(dec);
     preroll_reset(dec);
