@@ -12,11 +12,12 @@ What the recording does not show is a player that leaves a question open. --rule
            never answers the questions about its decks when they come while it still starts
   answers  all 13
   open     nothing: it answers anybody at once
-It remembers a player it knows, by its id, as long as it is on: in #583 the channels lasted over a restart of the players and were lost with the mixer's.
+As long as it is on it remembers a player by its place on the cable (its address), not by its id: Engine takes a new id at every start, and in #583 the channels
+lasted over a restart of the players all the same, and were lost with the mixer's.
 The player number is written about a second after the call, whatever the rule (in the recording 0.14 s after the count).
 
     x1850_standin.py --ip 169.254.58.19 --log <file> [--rule colours|answers|open]      in the network namespace of the mixer
-Commands, one a line on stdin: connect (the Engine Connect button is held), release, fader <channel> <0..1>, state. Log: one JSON object a line.
+Commands, one a line on stdin: connect (the Engine Connect button is held), release, fader <channel> <0..1>, again (it hangs up and calls anew), state. Log: one JSON object a line.
 """
 import argparse
 import json
@@ -43,9 +44,9 @@ NEEDS = {"colours": ASKS[2:4], "answers": ASKS, "open": []}[a.rule]
 SET, ASK, TELL = 0x7D1, 0x7D2, 0
 lock = threading.RLock()
 units = {}  # ip -> Unit, in the order they came
-known = {}  # id -> the answers a player has given since this mixer was switched on
-numbers = {}  # id -> its player number
-assignment = {n: ",1" for n in range(1, a.channels + 1)}
+known = {}  # address -> the answers a player has given since this mixer was switched on
+numbers = {}  # address -> its player number
+assignment = {n: ("", 1) for n in range(1, a.channels + 1)}  # channel -> (address of the player, its layer: 1 = A, 2 = B)
 faders = {n: 0.0 for n in range(1, a.channels + 1)}
 began = time.time()
 logfile = open(a.log, "a", buffering=1)
@@ -81,7 +82,9 @@ class Unit:
     def __init__(self, ip, port, token, name):
         self.ip, self.port, self.token, self.name = ip, port, token, name
         self.called = time.time()
-        self.answers, self.wanted, self.sm, self.alive, self.answered_at, self.introduced = known.setdefault(token, {}), [], None, True, None, False
+        self.answers, self.wanted, self.sm, self.alive, self.answered_at, self.introduced = known.setdefault(ip, {}), [], None, True, None, False
+        self.beat = None  # the line of BeatInfo
+        self.beats = []  # [moves, tempo] of every entry of the last BeatInfo message
         self.send_lock = threading.Lock()
 
     def run(self):
@@ -112,7 +115,8 @@ class Unit:
             beat.sendall(struct.pack(">I", 0) + TOKEN + text("BeatInfo") + struct.pack(">H", 50012) + bytes.fromhex("0000000400000000"))
             sm.settimeout(None)  # an idle player says nothing for a long time
             beat.settimeout(None)
-            threading.Thread(target=self.swallow, args=(beat,), daemon=True).start()
+            self.beat = beat
+            threading.Thread(target=self.listen, args=(beat,), daemon=True).start()
             self.sm = sm
             threading.Thread(target=self.ask_all, daemon=True).start()
             while True:
@@ -136,19 +140,28 @@ class Unit:
         except (OSError, ConnectionError):
             self.close()
 
-    def swallow(self, s):
+    def listen(self, s):
+        """BeatInfo, about 30 times a second: tempo and place in the beat, one entry for each layer. The first two are what the mixer takes for Layers A and B."""
+        places = []
         try:
-            while s.recv(65536):
-                pass
-        except OSError:
+            while True:
+                b = exact(s, struct.unpack(">I", exact(s, 4))[0])
+                kind, _at, n = struct.unpack(">IqI", b[:16])
+                if kind != 2:
+                    continue
+                now = [struct.unpack(">ddd", b[16 + 24 * i:40 + 24 * i]) for i in range(n)]
+                places = (places + [[x[0] for x in now]])[-6:]  # 0.2 s
+                self.beats = [[len({p[i] for p in places if len(p) > i}) > 1, round(x[2], 1)] for i, x in enumerate(now)]
+        except (OSError, ConnectionError, struct.error):
             pass
 
     def close(self):
         self.alive = False
-        try:
-            self.sm and self.sm.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+        for line in (self.sm, self.beat):  # both: as long as the old one stands, a player sends BeatInfo there and not on the new one
+            try:
+                line and line.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def send(self, kind, path, value=None):
         b = b"smaa" + struct.pack(">I", kind) + text(path) + (struct.pack(">I", 100) if value is None else text(json.dumps(value, separators=(",", ":"))))
@@ -164,9 +177,9 @@ class Unit:
             time.sleep(0.2)
             with lock:
                 self.check()
-                numbers.setdefault(self.token, next(n for n in range(1, 9) if n not in numbers.values()))
-                self.send(SET, "/Client/Preferences/Player", {"string": str(numbers[self.token]), "type": 4})
-                log("numbered", unit=self.ip, number=numbers[self.token])
+                numbers.setdefault(self.ip, next(n for n in range(1, 9) if n not in numbers.values()))
+                self.send(SET, "/Client/Preferences/Player", {"string": str(numbers[self.ip]), "type": 4})
+                log("numbered", unit=self.ip, number=numbers[self.ip])
         except OSError:
             pass
 
@@ -189,7 +202,8 @@ class Unit:
                 value = json.loads(rest[4:].decode("utf-16-be"))
                 if path.startswith("/Mixer/ChannelAssignment"):
                     log("assigned", unit=self.ip, path=path, value=value)
-                    assignment[int(path[-1])] = value.get("string", "")
+                    who, _, layer = value.get("string", "").partition(",")
+                    assignment[int(path[-1])] = (next((u.ip for u in units.values() if uuid(u.token) == who), ""), int(layer or 1))
                     everybody(path)
 
     def check(self):
@@ -202,7 +216,7 @@ class Unit:
         if path == "/Mixer/NumberOfChannels":
             self.send(TELL, path, {"type": 10, "value": a.channels})
         elif path.startswith("/Mixer/ChannelAssignment") and int(path[-1]) in assignment:
-            self.send(TELL, path, {"string": assignment[int(path[-1])], "type": 8})
+            self.send(TELL, path, {"string": owner(int(path[-1])), "type": 8})
         elif path.startswith("/Mixer/CH"):
             self.send(TELL, path, {"type": 0, "value": faders[int(path[9])]})
         else:
@@ -214,28 +228,35 @@ class Unit:
         with lock:
             self.introduced = True
             try:
-                me = uuid(self.token)
-                if not any(v.startswith(me) for v in assignment.values()):  # Auto: the layers A meet in the middle
+                if not any(ip == self.ip for ip, _ in assignment.values()):  # Auto: the layers A meet in the middle
                     for first, second in ((2, 1), (3, 4)):
-                        if first in assignment and assignment[first] == assignment.get(second) == ",1":
-                            assignment[first], assignment[second] = me + ",1", me + ",2"
+                        if first in assignment and not assignment[first][0] and not assignment.get(second, ("",))[0]:
+                            assignment[first], assignment[second] = (self.ip, 1), (self.ip, 2)
                             break
                 for x in list(dict.fromkeys(self.wanted)):
                     self.tell(x)
+                for n, (ip, _) in assignment.items():  # the others hear its new id
+                    if ip == self.ip:
+                        everybody("/Mixer/ChannelAssignment%d" % n, self)
                 self.volumes()
             except OSError:
                 pass
 
     def volumes(self):
-        me = uuid(self.token)
-        for ch, v in assignment.items():
-            if v.startswith(me + ","):
-                self.send(SET, "/Engine/Deck%s/ExternalMixerVolume" % v[-1], {"type": 0, "value": faders[ch]})
+        for ch, (ip, layer) in assignment.items():
+            if ip == self.ip:
+                self.send(SET, "/Engine/Deck%d/ExternalMixerVolume" % layer, {"type": 0, "value": faders[ch]})
 
 
-def everybody(path):
+def owner(channel):
+    """Who has a channel, as the mixer says it: "<id>,<layer>"."""
+    ip, layer = assignment[channel]
+    return (uuid(units[ip].token) if ip in units else "") + ",%d" % layer
+
+
+def everybody(path, but=None):
     for u in list(units.values()):
-        if path in u.wanted and u.introduced:
+        if u is not but and path in u.wanted and u.introduced:
             try:
                 u.tell(path)
             except OSError:
@@ -280,8 +301,8 @@ def hear(sock):
 
 
 def state():
-    return {"assignment": assignment, "units": {ip: {"number": numbers.get(u.token), "id": uuid(u.token), "open": [x for x in ASKS if x not in u.answers],
-                                                     "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
+    return {"assignment": {n: owner(n) for n in assignment}, "units": {ip: {"number": numbers.get(ip), "id": uuid(u.token), "open": [x for x in ASKS if x not in u.answers],
+                                                     "answers": u.answers, "beats": u.beats, "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
 
 
 def main():
@@ -308,6 +329,11 @@ def main():
                 for u in list(units.values()):
                     if u.introduced:
                         u.volumes()
+                print("{}", flush=True)
+            elif w[:1] == ["again"]:  # hangs up; it calls again with the next greeting and asks everything anew
+                for u in list(units.values()):
+                    u.close()
+                known.clear()
                 print("{}", flush=True)
             elif w[:1] == ["state"]:
                 print(json.dumps(state()), flush=True)
