@@ -289,6 +289,7 @@ type trackGainFound struct {
 	key   trackGainKey            // the library row, when there is one
 	file  string                  // the row's local file, when the loudness-only analysis may read it
 	need  bool                    // loud is not a valid sidecar reading: measure file
+	check bool                    // loud was found by the file alone (track_gain_refind.go): measure file all the same
 	waits bool                    // a streamed track whose stream-overview pass will bring the reading (track_gain_stream.go)
 }
 
@@ -324,24 +325,28 @@ func (s *Server) trackGainTrackFile(libDir, p string) string {
 
 // trackGainReading says whether the sidecar holds a reading for the track that still stands for its file.
 func trackGainReading(key trackGainKey, file string) (*analyzer.TrackLoudness, bool) {
-	e, ok := analyzer.LookupLoudnessEntry(key.uuid, key.id)
-	if !ok {
-		return nil, false
+	if e, ok := trackGainEntry(key, file); ok {
+		return &e.TrackLoudness, true
 	}
-	if file != "" {
+	return nil, false
+}
+
+func trackGainEntry(key trackGainKey, file string) (analyzer.LoudnessEntry, bool) {
+	e, ok := analyzer.LookupLoudnessEntry(key.uuid, key.id)
+	if ok && file != "" {
 		if fi, err := os.Stat(file); err == nil && !e.ValidFor(fi) {
-			return nil, false // the file is not the one that was measured
+			ok = false // the file is not the one that was measured
 		}
 	}
-	return &e.TrackLoudness, true
+	return e, ok
 }
 
 // trackGainResolve finds what is known about a track's level: the sidecar first, then the overview of the row.
 // need is set when a loudness-only measurement of the row's file is worth queuing.
 func (s *Server) trackGainResolve(ctx context.Context, db *sql.DB, lib string, key trackGainKey, file string) trackGainFound {
 	f := trackGainFound{key: key, file: file}
-	if l, ok := trackGainReading(key, file); ok {
-		f.loud = l
+	if e, ok := trackGainEntry(key, file); ok {
+		f.loud, f.check = &e.TrackLoudness, e.Guess && file != ""
 		return f
 	}
 	// A streamed row whose audio stream-sync decoded for its overview gets that pass's loudness reading (the overview
@@ -738,8 +743,8 @@ func (s *Server) trackGainPost(w http.ResponseWriter, r *http.Request) {
 	log.Printf("track-gain: deck=%d line=%v src=%q known=%v source=%s lufs=%.2f net=%q uri=%q tid=%q", deck, line, src, reply.Known, reply.Source, reply.LUFS,
 		trackGainTrunc(q.Get("net")), trackGainTrunc(q.Get("uri")), trackGainTrunc(q.Get("tid")))
 	// After the deck's state is recorded: a measurement that finishes at once finds the deck's track.
-	if fresh && found.need {
-		s.trackGainQueue().enqueue(&trackGainJob{key: found.key, file: found.file})
+	if fresh && (found.need || found.check) {
+		s.trackGainQueue().enqueue(&trackGainJob{key: found.key, file: found.file, check: found.check})
 	}
 	respond(w, reply)
 }

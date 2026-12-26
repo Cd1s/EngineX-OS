@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"log"
+	"math"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -385,6 +388,163 @@ func TestTrackGainBackfillEndsWhenTheCardIsPulled(t *testing.T) {
 	for i, n := range names {
 		if !d.has(t, vol, rfUUID, int64(i+1), n) {
 			t.Errorf("%s has no reading", n)
+		}
+	}
+}
+
+// put is a LOAD on deck 1 as the screen reports it: what the deck is told at once. After it the queue has come to rest.
+func (d *rfDeck) put(t *testing.T, base, vol, name string) trackGainReply {
+	t.Helper()
+	p := filepath.Join(vol, "Engine Library", "Music", name+".mp3")
+	code, r := tgPost(t, base, "deck=1&play=0&uri="+url.QueryEscape("file://"+p))
+	if code != 200 {
+		t.Fatalf("load of %s: %d", name, code)
+	}
+	d.rest(t)
+	return r
+}
+
+func rfNear(a, b float64) bool { return math.Abs(a-b) < 0.005 }
+
+// serve gives the deck's service a door for put, and puts the feed into a folder of the test's own. A measurement takes three seconds there: a deck
+// that was stopped so long takes a new gain.
+func (d *rfDeck) serve(t *testing.T) string {
+	t.Helper()
+	feed, now, quick, clock := trackGainFeedPath, trackGainNow, d.q.measure, &tgClock{t: time.Unix(1_800_000_000, 0)}
+	trackGainFeedPath, trackGainNow = filepath.Join(t.TempDir(), "track-gain"), clock.now
+	d.q.measure = func(p string, tk analyzer.Ticker) (analyzer.FileLoudness, error) {
+		clock.add(3 * time.Second)
+		return quick(p, tk)
+	}
+	tgResetState()
+	srv := httptest.NewServer(d.s)
+	t.Cleanup(func() { srv.Close(); trackGainFeedPath, trackGainNow = feed, now; tgResetState() })
+	return srv.URL
+}
+
+// at sets the time of a song's file.
+func (d *rfDeck) at(t *testing.T, vol, name string, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(filepath.Join(vol, "Engine Library", "Music", name+".mp3"), at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two loops of one length, written one second apart, and only one was ever heard: after a new export the other one does not get its reading.
+func TestTrackGainReadingIsNotGivenToATwin(t *testing.T) {
+	then := time.Date(2026, 11, 2, 14, 3, 20, 0, time.UTC)
+	for _, apart := range []time.Duration{0, time.Second, 45 * time.Minute, 30 * 24 * time.Hour} {
+		t.Run(apart.String(), func(t *testing.T) {
+			media := t.TempDir()
+			vol := filepath.Join(media, "CARD")
+			names := []string{"loop-a", "loop-b", "other"}
+			songs := map[string][]byte{"loop-a": rfSong("loop-a", 7000), "loop-b": rfSong("loop-b", 7000), "other": rfSong("other", 7100)}
+			card := func(uuid string) {
+				rfCard(t, vol, uuid, 1, then, names, songs)
+			}
+			card(rfUUID)
+			d := newRfDeck(t, media)
+			d.at(t, vol, "loop-a", then)
+			d.at(t, vol, "loop-b", then.Add(apart))
+			d.load(t, vol, rfUUID, 1, "loop-a")
+			card(rfUUID2)
+			d.at(t, vol, "loop-a", then)
+			d.at(t, vol, "loop-b", then.Add(apart))
+			d.load(t, vol, rfUUID2, 1, "loop-a")
+			if e, ok := analyzer.LookupLoudnessEntry(rfUUID2, 2); ok {
+				t.Errorf("loop-b was never heard and has a reading: %.2f, its own sound is %.2f", e.LUFS, rfLUFS(songs["loop-b"]))
+			}
+		})
+	}
+}
+
+// A master that was bounced again is as long as the old one. Where the other files of the card kept their times it is a new song. On a card that was
+// copied anew nobody can tell: it gets the old reading, and its first LOAD measures it. So do the songs whose reading was right; after that all is quiet.
+func TestTrackGainReadingFoundByTheFileIsMeasuredAtTheFirstLoad(t *testing.T) {
+	then := time.Date(2026, 11, 2, 14, 3, 20, 0, time.UTC)
+	for _, copied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("copied anew %v", copied), func(t *testing.T) {
+			media := t.TempDir()
+			vol := filepath.Join(media, "CARD")
+			names, songs := rfSongs(12)
+			rfCard(t, vol, rfUUID, 1, then, names, songs)
+			d := newRfDeck(t, media)
+			d.s.startBackfill(d.q)
+			d.rest(t)
+			base := d.serve(t)
+			before := rfLUFS(songs["song07"])
+			songs["song07"] = rfSong("louder", len(songs["song07"]))
+			now := rfLUFS(songs["song07"])
+			at := then
+			if copied {
+				at = then.Add(30*24*time.Hour + 5*time.Minute)
+			}
+			rfCard(t, vol, rfUUID2, 101, at, names, songs)
+			for i, n := range names { // rfCard dates the files seven seconds apart
+				d.at(t, vol, n, at.Add(time.Duration(i)*7*time.Second))
+			}
+			d.at(t, vol, "song07", then.Add(40*24*time.Hour+400*time.Second))
+			d.forget()
+			for i := 0; i < 3; i++ {
+				d.put(t, base, vol, names[i])
+			}
+			e, ok := analyzer.LookupLoudnessEntry(rfUUID2, 108)
+			if ok != copied || ok && (!e.Guess || !rfNear(e.LUFS, before)) {
+				t.Fatalf("the new bounce after the pass: reading %v, %+v", ok, e)
+			}
+			if e, ok := analyzer.LookupLoudnessEntry(rfUUID2, 106); !ok || !e.Guess || !rfNear(e.LUFS, rfLUFS(songs["song05"])) {
+				t.Fatalf("song05 after the pass: %v %+v", ok, e)
+			}
+			n := d.measured()
+			if r := d.put(t, base, vol, "song05"); !r.Known || !rfNear(r.LUFS, rfLUFS(songs["song05"])) {
+				t.Fatalf("the deck was told %+v for song05", r)
+			}
+			if r := d.put(t, base, vol, "song07"); r.Known != copied || copied && !rfNear(r.LUFS, before) {
+				t.Fatalf("the deck was told %+v for the new bounce", r)
+			}
+			if got := d.measured() - n; got != 2 {
+				t.Fatalf("%d songs measured at their first load, want 2", got)
+			}
+			if _, _, lufs, _ := tgFeed(t, 0); !rfNear(float64(lufs), now) {
+				t.Errorf("the deck has %.2f after the measurement, the new bounce is %.2f", lufs, now)
+			}
+			for id, want := range map[int64]float64{106: rfLUFS(songs["song05"]), 108: now} {
+				if e, ok := analyzer.LookupLoudnessEntry(rfUUID2, id); !ok || e.Guess || !rfNear(e.LUFS, want) {
+					t.Errorf("%d after its first load: %v %+v, want %.2f", id, ok, e, want)
+				}
+			}
+			for _, name := range []string{"song05", "song07"} {
+				if r := d.put(t, base, vol, name); !r.Known || !rfNear(r.LUFS, rfLUFS(songs[name])) {
+					t.Errorf("the second load of %s: %+v", name, r)
+				}
+			}
+			if got := d.measured() - n; got != 2 {
+				t.Errorf("%d songs measured after their second loads, want 2", got)
+			}
+		})
+	}
+}
+
+// The pass looks readings up while the queue adds what it measures (the race detector watches).
+func TestTrackGainRefindPassBesideTheQueue(t *testing.T) {
+	media := t.TempDir()
+	vol := filepath.Join(media, "CARD")
+	names, songs := rfSongs(200)
+	rfCard(t, vol, rfUUID, 1, time.Date(2026, 11, 2, 14, 3, 20, 0, time.UTC), names, songs)
+	d := newRfDeck(t, media)
+	d.s.trackGainRefind(&trackGainJob{key: trackGainKey{rfUUID, 5000}}, analyzer.FileStamp{Size: 123456, MTime: 1})
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		d.s.trackGainRefindPass(t.Context(), func() bool { return true }, rfUUID)
+	}()
+	for i := 0; ; i++ {
+		select {
+		case <-over:
+			return
+		default:
+			st := analyzer.FileStamp{Size: int64(4000 + 37*(i%200)), MTime: int64(i)}
+			d.s.trackGainRefind(&trackGainJob{key: trackGainKey{rfUUID, 6000}}, st)(analyzer.FileLoudness{LUFS: -9, PeakDB: -1})
 		}
 	}
 }

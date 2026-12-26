@@ -48,6 +48,11 @@ func sameFileTime(a, b int64) bool {
 	return d <= loudnessTimeZoneMax+2 && (r <= 2 || r >= 898)
 }
 
+// SameFile says whether two stamps can be of one file: its size, and times that mean the same moment.
+func (a FileStamp) SameFile(b FileStamp) bool {
+	return a.Size == b.Size && sameFileTime(a.MTime, b.MTime)
+}
+
 // SameSound says whether two readings are of the same sound. The same file gives the same numbers each time.
 func SameSound(a, b TrackLoudness) bool {
 	return math.Abs(a.LUFS-b.LUFS) <= 0.05 && math.Abs(a.PeakDB-b.PeakDB) <= 0.05
@@ -90,9 +95,9 @@ func LoadLoudnessFiles(drives ...string) *LoudnessFiles {
 	return f
 }
 
-// Add takes a reading in, unless it says nothing about a file of the DJ's or is there already.
+// Add takes a reading in, unless it says nothing about a file of the DJ's, was only found by its file or is there already.
 func (f *LoudnessFiles) Add(e LoudnessEntry) {
-	if e.Stamp.Size <= 0 || e.Own || !loudnessFinite(e) {
+	if e.Stamp.Size <= 0 || e.Own || e.Guess || !loudnessFinite(e) {
 		return
 	}
 	for i, o := range f.bySize[e.Stamp.Size] {
@@ -156,7 +161,7 @@ func keepGone(lines []sidecarLine) error {
 	slices.SortFunc(lines, func(a, b sidecarLine) int { return cmp.Compare(a.When, b.When) })
 	var buf bytes.Buffer
 	for _, l := range lines {
-		if l.Size <= 0 || l.Own || there[keyOf(l)] {
+		if l.Size <= 0 || l.Own || l.Guess || there[keyOf(l)] {
 			continue
 		}
 		there[keyOf(l)] = true
