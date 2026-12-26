@@ -1057,14 +1057,20 @@ static void test_arrow(void) {
     both(s_arrow);
     CHECK(same(0, heard.n), "off%s: an arrow has an echo", how);
     stem_fx_settings(1);
-    /* the Stems are there in time on slow storage, as for a pad (#513): asked for once a part is out, and not when all are back */
-    engine_starts();
-    stems_wanted = 0;
-    press(1, ARM, 1); press(1, ARM, 0);
-    CHECK(stems_wanted == 2, "Shift + an arrow does not ask for the Stems");
-    stems_wanted = 0;
-    press(1, ARM, 1); press(1, ARM, 0);
-    CHECK(!stems_wanted && parts_on[1] == 0x01010101u, "all parts are back, and the Stems are asked for");
+    /* the Stems are there in time on slow storage, as for a pad (#513): asked for once a part is out, and not when all are back. With Shift, without,
+     * and while Stems FX Pads are off */
+    for (int way = 0; way < 3; way++) {
+        if (way == 2) stem_fx_settings(0);
+        engine_starts();
+        stems_wanted = 0;
+        if (!way) press(1, ARM, 1);
+        press(1, ARM, 0);
+        CHECK(stems_wanted == 2, "an arrow (%d) does not ask for the Stems", way);
+        stems_wanted = 0;
+        press(1, ARM, 0);
+        CHECK(!stems_wanted && parts_on[1] == 0x01010101u, "all parts are back (%d), and the Stems are asked for", way);
+    }
+    stem_fx_settings(1);
     printf("Shift + an arrow%s: one echo of all that goes out, the same as three FX pads\n", how);
 }
 

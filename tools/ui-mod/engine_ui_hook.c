@@ -8383,8 +8383,7 @@ static void sfx_pad(unsigned k, void *pads, int with_fx) {
  * leaves its echo. One that the rule for knobs past 12 o'clock keeps silent (#541) was not heard, though its switch is on. */
 static void sfx_arrow(unsigned slot, void *pads) {
     struct sfx_deck *d = sfx_pad_deck(pads);
-    const int echo = sfx_armed(d);
-    const void *sas = echo ? __atomic_load_n(&ls_hook_decks[d - sfx_decks].sas, __ATOMIC_ACQUIRE) : NULL;
+    const void *sas = sfx_armed(d) ? __atomic_load_n(&ls_hook_decks[d - sfx_decks].sas, __ATOMIC_ACQUIRE) : NULL;
     if (sas) {
         const uint32_t playing = sfx_state(pads);
         unsigned want = 0;
@@ -8397,7 +8396,7 @@ static void sfx_arrow(unsigned slot, void *pads) {
     unsigned back = 0;
     for (unsigned k = 0; k < SC_SFX_PARTS; k++) if (on >> (8 * k) & 0xffu) back |= SFX_WANT(k);
     if (d && back) __atomic_fetch_and(&d->want, ~back, __ATOMIC_ACQ_REL);
-    if (echo && back != (SFX_WANT(0) | SFX_WANT(1) | SFX_WANT(2) | SFX_WANT(3))) stems_want(pads);
+    if (back != (SFX_WANT(0) | SFX_WANT(1) | SFX_WANT(2) | SFX_WANT(3))) stems_want(pads);
 }
 static void hook_sfx_vocal(void *pads, int with_fx) { sfx_pad(0, pads, with_fx); }
 static void hook_sfx_bass(void *pads, int with_fx) { sfx_pad(1, pads, with_fx); }
