@@ -267,6 +267,21 @@ static int of_two_makers(const char *const names[4], int changes, uint32_t seed)
     }
     printf("%s %s and %s %s: %d of %d changes not known within 1.5 s (%d of them not at all), the others within %.2f s; Traktor read without the curve %d times\n",
            names[0], names[1], names[2], names[3], lost, changes, stays, longest, without);
+    /* A quick hand: the needle is up for a third of a second only, or little more. */
+    int quick = 0;
+    longest = 0.0;
+    for (int n = 0; n < changes / 3; n++) {
+        const struct record *now = &r[(n & 1) * 2 + (chance() < 0.5)];
+        const double plays = 2.0 + 2.0 * chance();
+        const int first = (int)((PLAYS - plays - 0.1) * chance() * sec);
+        const double when = hear(dec, &st, now, &now->plays, first, (int)(plays * sec), first);
+        if (n && (when < 0.0 || when > 1.5)) {
+            quick++;
+            if (says) printf("  quick change %d, %s: %.2f s (curve %d turned %d swapped %d)\n", n, now->name, when, st.curve, st.turned, st.swapped_lr);
+        } else if (n && when > longest) longest = when;
+        silence(dec, &st, 0.3 + 0.3 * chance());
+    }
+    printf("%s and %s, the needle up for 0.3 to 0.6 s: %d of %d not known within 1.5 s, the others within %.2f s\n", names[0], names[2], quick, changes / 3, longest);
     int late = 0, all = 0;
     without = 0;
     double worst[HANDS] = {0}, sum = 0.0;
@@ -299,7 +314,7 @@ static int of_two_makers(const char *const names[4], int changes, uint32_t seed)
     printf("%s and %s held by a hand: %d of %d late (%d without the curve), %.3f s on average, at most let go %.2f, drawn back %.2f, slowly %.2f, pushed %.2f, spun back %.2f s\n",
            names[0], names[2], late, all, without, sum / all, worst[0], worst[1], worst[2], worst[3], worst[4]);
     fflush(stdout);
-    return lost || late || bad;
+    return lost || quick || late || bad;
 }
 
 int main(int argc, char **argv) {
