@@ -1078,7 +1078,7 @@
         { k: "h", id: "cdj", x: L("与 CDJ-3000 / XDJ-AZ 联机", "與 CDJ-3000 / XDJ-AZ 連線", "Link with CDJ-3000 & XDJ-AZ") },
         { k: "steps", items: [
           {
-            t: L("用网线把碟机与 CDJ、XDJ-AZ 或开启 `LINK` 的电脑 rekordbox 连到同一局域网。SC LIVE 2、SC LIVE 4 等没有网口的机型，请在 USB 口插一个网卡。", "用網路線把播放機與 CDJ、XDJ-AZ 或開啟 `LINK` 的電腦 rekordbox 連到同一區域網路。SC LIVE 2、SC LIVE 4 等沒有網路孔的機型，請在 USB 埠插一個網路卡。", "Connect your deck and CDJ, XDJ-AZ, or rekordbox (Export mode with `LINK`) over Ethernet. SC LIVE 2, SC LIVE 4 and other models without a network socket take a network adapter in a USB socket."),
+            t: L("用网线把碟机与 CDJ、XDJ-AZ 或开启 `LINK` 的电脑 rekordbox 连到同一局域网。SC LIVE 2、SC LIVE 4 等没有网口的机型，请在 USB 口插一个网卡。带网口的普通 USB 集线器也可以：一款 10/100 的（QinHeng 芯片）已在真机 SC LIVE 2 上与电脑 rekordbox 联机成功。", "用網路線把播放機與 CDJ、XDJ-AZ 或開啟 `LINK` 的電腦 rekordbox 連到同一區域網路。SC LIVE 2、SC LIVE 4 等沒有網路孔的機型，請在 USB 埠插一個網路卡。帶網路孔的普通 USB 集線器也可以：一款 10/100 的（QinHeng 晶片）已在實機 SC LIVE 2 上與電腦 rekordbox 連線成功。", "Connect your deck and CDJ, XDJ-AZ, or rekordbox (Export mode with `LINK`) over Ethernet. SC LIVE 2, SC LIVE 4 and other models without a network socket take a network adapter in a USB socket. A plain USB hub with a network socket works, too: one with a 10/100 QinHeng chip links a real SC LIVE 2 with rekordbox on a computer."),
           },
           {
             t: L("打开 **设置 → 服务 → Pro DJ Link**，即可互相浏览 U 盘/SD 曲库、同步 MASTER 并在屏幕看到对方波形。", "開啟 **設定 → 服務 → Pro DJ Link**，即可互相瀏覽隨身碟/SD 曲庫、同步 MASTER 並在螢幕看到對方波形。", "Turn on **Settings → Services → Pro DJ Link** to share drives, hand over MASTER, and view linked waveforms."),
