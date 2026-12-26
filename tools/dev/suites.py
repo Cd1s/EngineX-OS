@@ -190,6 +190,9 @@ def c_tests(tree):
     return tests
 
 
+GO_CMDS = ("go:vet", "mods:packages")  # commands that build Go programs: one at a time, as the rest of them
+
+
 def catalog(tree):
     """Every unit of work in a tree: {id, kind, needs, est, alone, group} plus what its kind needs to run."""
     tree = Path(tree)
@@ -203,6 +206,8 @@ def catalog(tree):
     unit_times = times.get("unit", {})
     add("go:fmt", "cmd", unit_times.get("go:fmt", 3), ["go"], command='test -z "$(gofmt -l . | tee /dev/stderr)"')
     add("go:vet", "cmd", unit_times.get("go:vet", 60), ["go"], command="go vet ./...")
+    if (tree / "tools/mods/build_official_mods.py").is_file():  # a change to code that the Mods' helper programs share makes their published packages stale
+        add("mods:packages", "cmd", unit_times.get("mods:packages", 60), ["go"], command="python3 tools/mods/build_official_mods.py --check")
 
     packages = collections.defaultdict(list)
     for f in files:
@@ -398,7 +403,7 @@ class Runner:
         unit = self.units[item["id"]]
         if unit["kind"] == "gobin":
             return not self.binary(self.trees[item.get("tree", "head")], unit).exists()
-        return unit["kind"] == "gotest" or unit["id"] == "go:vet"
+        return unit["kind"] == "gotest" or unit["id"] in GO_CMDS
 
     @contextlib.contextmanager
     def one_build(self, item):
@@ -465,7 +470,7 @@ class Runner:
         command = ["bash", "-c", unit["command"]]
         if unit["alone"] and os.nice(0) > 0 and os.geteuid() == 0:
             command = ["nice", "-n", str(-os.nice(0))] + command   # it measures time: not behind everybody else
-        with self.one_build(item) if unit["id"] == "go:vet" else contextlib.nullcontext():
+        with self.one_build(item) if unit["id"] in GO_CMDS else contextlib.nullcontext():
             rc = self.call(command, tree, env, log)
         if rc:
             result["failed"].append(["(exit %d)" % rc, self.tail(log)])
@@ -1008,7 +1013,7 @@ class Drive:
 
     def builds(self, item, host):
         u = self.units[item["id"]]
-        return u["kind"] == "gotest" or u["id"] == "go:vet" or bool(
+        return u["kind"] == "gotest" or u["id"] in GO_CMDS or bool(
             u["group"] and (item["tree"], u["group"]) not in host.built)
 
     def score(self, item, host, ready):
