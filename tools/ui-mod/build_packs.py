@@ -12602,6 +12602,33 @@ USB_PREPARING_BANNER = """
 				font.family: root.robotoMediumFontLoader.name
 			}
 		}
+		// Auto Mix tells the DJ only when there is a short, actionable reason. It is passive,
+		// ignores taps, disappears by itself, and stays out of any running dialogue.
+		Rectangle {
+			objectName: "EngineX_AutoMixWhyBanner"
+			enabled: false
+			visible: root.scAmWhyShown && root.scAutoMixOn && root.scAmWhy !== "" && !root.messageBoxOpen
+			z: 900
+			anchors.horizontalCenter: parent.horizontalCenter
+			y: root.scDvsMissingShown ? 126 : 70
+			height: scAmWhyLabel.implicitHeight + 24
+			width: Math.min(parent.width - 32, 760)
+			radius: 8
+			color: Style.surface03Color
+			border.width: 1
+			border.color: Style.active01Color
+			Text {
+				id: scAmWhyLabel
+				anchors.centerIn: parent
+				width: parent.width - 32
+				horizontalAlignment: Text.AlignHCenter
+				wrapMode: Text.WordWrap
+				text: root.scAmWhy
+				color: Style.font02Color
+				font.pixelSize: 20
+				font.family: root.robotoMediumFontLoader.name
+			}
+		}
 		Rectangle {
 			objectName: "EngineX_UsbPreparingBanner"
 			enabled: false
