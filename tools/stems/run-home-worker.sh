@@ -35,6 +35,7 @@ drive=
 drive_better=
 drive_quality=
 drive_part=
+drive_playlists=
 drive_join=
 drive_list=
 given=$#
@@ -47,9 +48,9 @@ while [ "$#" -gt 0 ]; do
     --with-tunnel|--tunnel) with_tunnel=1 ;;
     --switch) switch_mode=1 ;;
     --high-quality) high_quality=1 ;;
-    --drive|--quality|--part|--join)
+    --drive|--quality|--part|--playlists|--join)
       [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }
-      case "$arg" in --drive) drive=$1 ;; --quality) drive_quality=$1 ;; --part) drive_part=$1 ;; --join) drive_join=$1 ;; esac
+      case "$arg" in --drive) drive=$1 ;; --quality) drive_quality=$1 ;; --part) drive_part=$1 ;; --playlists) drive_playlists=$1 ;; --join) drive_join=$1 ;; esac
       shift ;;
     --better) drive_better=1 ;;
     --list) drive_list=1 ;;
@@ -71,13 +72,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ -z "$drive" ] && [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given" = 1 ] && [ "$switch_mode" = 1 ]; }; }; then
-  # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always? Two lines or three: --drive, its
-  # path, --better. Nothing without such a drive, or when nobody answers.
+  # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always? A line each: --drive, its path,
+  # --better, --playlists and their numbers. Nothing without such a drive, or when nobody answers.
   asked=$(python3 "$here/drive_stems.py" --offer) || asked=
   case $asked in
     --drive*)
       drive=$(printf '%s\n' "$asked" | sed -n 2p)
-      case $asked in *--better) drive_better=1 ;; esac
+      drive_playlists=$(printf '%s\n' "$asked" | sed -n '3,$ {/^--playlists$/ {n;p;};}')
+      [ -z "$(printf '%s\n' "$asked" | sed -n '3,$ {/^--better$/p;}')" ] || drive_better=1
       switch_mode=0 ;;
   esac
 fi
@@ -87,8 +89,8 @@ if [ -n "$drive" ]; then
     *) echo "Stems for a drive are made with demucs, not with $backend" >&2; exit 2 ;;
   esac
   with_tunnel=0
-elif [ -n "$drive_better$drive_quality$drive_part$drive_join$drive_list" ]; then
-  echo "--better, --quality, --part, --join and --list need --drive" >&2; exit 2
+elif [ -n "$drive_better$drive_quality$drive_part$drive_playlists$drive_join$drive_list" ]; then
+  echo "--better, --quality, --part, --playlists, --join and --list need --drive" >&2; exit 2
 fi
 backend=${backend:-${ENGINEX_STEMS_BACKEND:-demucs}}
 [ "$backend" = official ] && backend=engine
@@ -363,6 +365,7 @@ if [ -n "$drive" ]; then # #576: this computer alone, for the drive; the decks a
   [ -z "$drive_better" ] || set -- "$@" --better
   [ -z "$drive_quality" ] || set -- "$@" --quality "$drive_quality"
   [ -z "$drive_part" ] || set -- "$@" --part "$drive_part"
+  [ -z "$drive_playlists" ] || set -- "$@" --playlists "$drive_playlists"
   [ -z "$drive_join" ] || set -- "$@" --join "$drive_join"
   [ -z "$drive_list" ] || set -- "$@" --list
   exec "$@"
