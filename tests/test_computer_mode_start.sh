@@ -152,7 +152,7 @@ want 'nothing asked, nothing done' no test -e "$T_CALLS.amidi"
 # guarded and leave /run untouched when service/launch run normally.
 want 'no-choice listener stop is guarded' grep -q '\[ -e "\$cm_listener_pid_file" \] || return 0' "$GUARD"
 want 'no-choice listener discard is guarded' grep -q 'computer-mode-panel.pid}" \] || return 0' "$GUARD"
-want 'no-choice cleanup leaves no panel files' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
+want 'no-choice cleanup leaves no panel files' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
 echo 'PASS off by default'
 
 # next: once, taken back before anything else
@@ -300,7 +300,7 @@ want 'the early listener saw VIEW' test -e "$R/enginex/computer-mode-panel-hit"
 start; want 'an early VIEW enters Computer Mode' in_computer_mode
 want 'the early listener port is closed' no pgrep -f "$B/amidi" > /dev/null
 want 'the early listener timing is logged' grep -q 'listened from second .* to second .* after power-on; VIEW heard at second ' "$W/log"
-want 'the early listener files are gone' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
+want 'the early listener files are gone' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
 over; rm -f "$W/reason"
 echo 'PASS early listener'
 # A busy panel port must not shorten the ordinary three-second listener. The
@@ -319,7 +319,7 @@ board NH10; boot; : > "$W/snd/platform-ff190000.serial"; : > "$T_PANEL"
 ENGINEX_COMPUTER_MODE_PANEL_MAX=1 sh "$GUARD" panel-listen >> "$W/log" 2>&1 & timeout_pid=$!; pids+=("$timeout_pid")
 for _ in {1..30}; do ! kill -0 "$timeout_pid" 2>/dev/null && break; sleep .1; done
 want 'listener expires without pre' sh -c '! kill -0 "$1" 2>/dev/null' sh "$timeout_pid"
-want 'expired listener leaves no files' test -z "$(find "$R/enginex" -maxdepth 1 -name 'computer-mode-panel*' -print -quit)"
+want 'expired listener leaves no files' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
 echo 'PASS listener timeout'
 # a panel whose port hangs holds nothing up, neither the button's three seconds nor the way in
 : > "$W/snd/platform-ff190000.serial"
