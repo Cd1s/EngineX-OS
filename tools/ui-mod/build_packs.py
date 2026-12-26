@@ -4018,6 +4018,36 @@ SERVICES_MAIN = """
 		if (!p || !p.translator) return
 		p.translator.value = (scLiveStemsMask & 15) / 16.0
 	}
+	// The beat at a place of the song. Engine's BeatNumber is mostly one sound block older than the TrackPosition beside it (9.4 ms on a player, 5.8 ms
+	// on the others), and one time in six it is not: beats for a CDJ that were made of the two came now 10 ms earlier, now later. How far the count of
+	// the beats is ahead of the place is the same all along a song of one tempo, so the newest pair of the last forty to eighty reads counts.
+	// raw: TrackPosition as it is read, at: the place that is meant, both in ms.
+	property var scBeatPairs: ({})
+	function scBeatAt(d, net, beat, bpm, raw, at, now) {
+		let c = scBeatPairs[d]
+		if (!c) c = scBeatPairs[d] = {net: "", bpm: 0, ahead: 0, next: 0, count: 0, agreed: 0, sure: false, raw: 0, now: 0, from: 0}
+		// Just after PLAY or a jump one of the two can be from before it.
+		if (Math.abs(raw - c.raw - (now - c.now)) > 100 + 0.5 * (now - c.now) || now - c.now > 5000) c.from = now
+		c.raw = raw; c.now = now
+		const ahead = beat - raw * bpm / 60000, ms = v => (v - 4 * Math.round(v / 4)) * 60000 / bpm
+		const fresh = c.net !== net || Math.abs(c.bpm - bpm) > 0.005
+		if (fresh || now - c.from >= 200) {
+			if (fresh || Math.abs(ms(ahead - c.ahead)) > 15) { // another song, or another part of its grid
+				c.net = net; c.bpm = bpm; c.ahead = c.next = ahead; c.count = c.agreed = 0; c.sure = false
+			} else {
+				c.agreed++ // without a grid the count stands still, and no two reads agree
+				if (ms(ahead - c.ahead) > 0) c.ahead = ahead
+				if (ms(ahead - c.next) > 0) c.next = ahead
+				if (++c.count >= 40) { c.ahead = c.next; c.next = ahead; c.count = 0; c.sure = true }
+			}
+		}
+		return (((c.ahead + at * bpm / 60000) % 4) + 4) % 4
+	}
+	// Whether the beat is to be read now: until it is sure at every look, then now and then.
+	function scBeatWanted(d, net, bpm, now) {
+		const c = scBeatPairs[d]
+		return !c || !c.sure || c.net !== net || Math.abs(c.bpm - bpm) > 0.005 || now - c.now >= 400
+	}
 	function scApplyLiveStemsReply(text) {
 		try {
 			const v = JSON.parse(text)
@@ -4190,6 +4220,16 @@ SERVICES_MAIN = """
 			const trackFrame = loaded ? Math.round(g.position.unnormalized || 0) : 0
 			o.deck = d; o.playing = playing; o.cue = cue; o.scratch = scratch; o.loading = loading; o.master = master; o.lead = master
 			o.bpm = bpm; o.currentBpm = currentBpm; o.beat = beat; o.positionMs = posMs; o.at = now
+			// Engine moves TrackPosition in steps of up to 40 ms, and after one PLAY in twelve all of it lies 14 ms further behind the sound than after the
+			// others: a CDJ on the link got beats up to 19 ms late. The deck's waveform has a line of its own that keeps its distance to the sound
+			// within 2 ms (measured on three models), and that is where the deck is while it plays.
+			if (ps && !scratch && !loading && sr > 0 && typeof scWaveformPositionOf === "function") {
+				const wave = scWaveformPositionOf(d), at = wave ? wave.currentPosition / sr * 1000 : NaN
+				if (Math.abs(at - posMs) <= 80 * Math.max(1, bpm > 0 ? currentBpm / bpm : 1)) {
+					o.positionMs = at
+					if (beat >= 0 && bpm > 0 && typeof scBeatAt === "function") o.beat = scBeatAt(d, trackLen, beat, bpm, posMs, at, now)
+				}
+			}
 			o.masterPress = typeof scMasterPresses === "function" ? scMasterPresses(d, g.request) : 0 // a CDJ on the link is asked for MASTER only when it was pressed here
 			o.net = typeof scDeckClockTrackNet === "function" ? scDeckClockTrackNet(d, loaded, trackLen) : ""
 			const path = !loaded || typeof scDeckClockNetCache === "undefined" ? null : scDeckClockNetCache[d]
@@ -5097,6 +5137,15 @@ SERVICES_MAIN = """
 					}
 				}
 			}
+			// Which beat belongs to which place takes some reads (scBeatAt), and a post is too rare for that.
+			if (s.ps && !s.scratch && s.bpm > 0 && sr > 0 && typeof scBeatWanted === "function" && scBeatWanted(d, s.net, s.bpm, now)) {
+				const count = g.beat.unnormalized, raw = (g.position.unnormalized || 0) / sr * 1000
+				if (count >= 0) {
+					scBeatAt(d, s.net, count, s.bpm, raw, raw, now)
+					const told = scShadowSent[n] // the beat that went out was one block beside its place: it is put right at once
+					if (told && told.deck === d && told.net === s.net && told.playing && told.ahead !== undefined && scBeatPairs[d].agreed > 2 && Math.abs(scBeatPairs[d].ahead - told.ahead) > 0.007) edge = true
+				}
+			}
 			s.wfLive = isFinite(drawMs)
 			s.lineMs = s.wfLive ? drawMs : (s.ps ? s.env + speed * now : s.posMs)
 			// A song put on its first beat or its cue while its position says the start (scShadowPost): told at once, not at the next heartbeat.
@@ -5106,8 +5155,13 @@ SERVICES_MAIN = """
 			// A jog nudge moves the line off the one the peer carries on: post it at once,
 			// not at the next heartbeat (25 Hz for 2 s, so the peer follows the nudge).
 			const sent = scShadowSent[n]
+			// What goes out in the moment of PLAY or a jump is up to 30 ms beside where the deck turns out to be, and nothing under 15 ms was put right
+			// afterwards: a CDJ on the link got all beats 12 ms early after one PLAY in four. So the place is looked at once more when it has settled.
+			s.settleAt = !p || p.net !== s.net || s.jumps !== p.jumps || s.playing !== p.playing ? now + 500 : p.settleAt || 0
+			const settled = s.settleAt > 0 && now >= s.settleAt
+			if (settled) s.settleAt = 0
 			if (s.ps && !s.scratch && sent && sent.playing && !sent.scratch && sent.deck === d && sent.net === s.net && sent.pitch === s.pitch && sent.jumps === s.jumps &&
-				Math.abs(s.lineMs - sent.positionMs - (now - sent.at) * speed) > 15) edge = true
+				Math.abs(s.lineMs - sent.positionMs - (now - sent.at) * speed) > (settled ? 2 : 15)) edge = true
 			if ((s.scratch || (sent && sent.scratch)) && sent && sent.deck === d && sent.net === s.net &&
 				(s.scratch !== !!sent.scratch || Math.abs(s.lineMs - sent.positionMs) > 6)) edge = true
 			const pm = typeof scPhaseMeterOf === "function" ? scPhaseMeterOf(d) : null
@@ -5222,7 +5276,7 @@ SERVICES_MAIN = """
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
 			// The beat counter is as old as the position read beside it, up to a whole picture behind the line that is sent: a CDJ on the link
 			// got single beats 130 ms late from it. It goes with the line.
-			if (s.ps && !s.scratch && o.beat >= 0 && s.bpm > 0 && o.sampleRate > 0) o.beat = (((o.beat + (s.lineMs - o.frame / o.sampleRate * 1000) * s.bpm / 60000) % 4) + 4) % 4
+			if (s.ps && !s.scratch && o.beat >= 0 && s.bpm > 0 && o.sampleRate > 0 && typeof scBeatAt === "function") o.beat = scBeatAt(d, s.net, o.beat, s.bpm, o.frame / o.sampleRate * 1000, s.lineMs, now)
 			// Engine puts a song on its first beat when its analysis is done, or on its cue when it is loaded, and draws it there; the
 			// property goes on saying the start of the file until the deck is moved. The line on the cue point is the truth then.
 			if (!s.ps && !s.scratch && s.net && s.posMs <= 0 && o.sampleRate > 0) {
@@ -5291,6 +5345,7 @@ SERVICES_MAIN = """
 		for (let n = 0; n < own.length; n++) {
 			const o = own[n], sent = scShadowSent[n]
 			sent.deck = o.deck; sent.net = o.net; sent.playing = o.playing; sent.cue = o.cue; sent.scratch = o.scratch; sent.jumps = o.jumps; sent.pitch = o.pitch
+			sent.ahead = o.playing && typeof scBeatPairs === "object" && scBeatPairs[o.deck] && scBeatPairs[o.deck].net === o.net ? scBeatPairs[o.deck].ahead : undefined
 			sent.master = o.master; sent.masterPress = o.masterPress; sent.lead = o.lead; sent.sync = o.sync; sent.cuePos = o.cuePos; sent.title = o.title; sent.artist = o.artist; sent.keyName = o.keyName; sent.durationMs = o.durationMs
 			sent.link = o.link; sent.bpm = o.bpm; sent.currentBpm = o.currentBpm; sent.range = o.range; sent.keylock = o.keylock; sent.service = o.service; sent.loop = o.loop; sent.loopStatus = o.loopStatus; sent.loopIndex = o.loopIndex; sent.loopIn = o.loopIn; sent.loopOut = o.loopOut; sent.keyOffset = o.keyOffset; sent.stems = o.stems; sent.slip = o.slip; sent.cuesRev = scShadowCueCache[o.deck].rev; sent.positionMs = o.positionMs; sent.at = o.at; sent.active = o.active
 			sent.aligned = o.aligned; sent.phaseActive = o.phaseActive; sent.phaseMeter = o.phaseMeter; sent.phase = o.phase

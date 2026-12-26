@@ -10,6 +10,7 @@ LINK_SONGS=128,90,150: the tempos. LINK_ONLY=first: only the first beats after a
 LINK_SETTINGS=four_deck_waveform=1,four_deck_role=13: more lines for settings.conf, here a player with the four-deck layout (SBX_BOARD=JP13).
 LINK_ONLY=loads: our deck plays on while the CDJ opens the lists of a music server in its network (a small WebDAV server, 2 MB a second, one list of LINK_MANY=3000 songs) on the
 card of our player and loads songs that are not on the unit: the beats and the sound go on, the song comes at once, waveform and grid a little after it. SBX_BG=1 with it is closer to a unit.
+LINK_ONLY=plays: twelve times PLAY: the beats are beside the sound after each of them.
 With --cdj it is that player (it is started by the check).
 """
 import json
@@ -430,6 +431,10 @@ def run(ask):
     first = 1
     if os.environ.get("LINK_ONLY") == "loads":
         loads(ask, play, span, tell, heard); return finish(ask, player, moves, heard, told)
+    if os.environ.get("LINK_ONLY") == "plays":
+        for i in range(12):
+            play(1, False); time.sleep(0.8 + i * 0.013); play(1); span("PLAY %d" % (i + 1), 4, 1.5)
+        return finish(ask, player, moves, heard, told)
     play(first); time.sleep(4); ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first); time.sleep(2)
     cue = lambda: ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first)
     begin("a hot cue", cue); begin("a hot cue again", cue)
