@@ -191,7 +191,7 @@ class SiteIntroSyncTest(unittest.TestCase):
     def test_the_home_page_names_at_most_four_things_of_an_r_release(self):
         news = self.intro["news"]
         if "before" in news:
-            self.assertRegex(news["title"]["e"], r" r\d+$")
+            self.assertRegex(news["title"]["e"], r" (r\d+|\{v\})$", "a release -rN, or a new version above the list of the one before")
             self.assertLessEqual(len(news["items"]), 4)
 
     def test_model_table_says_what_the_code_does(self):

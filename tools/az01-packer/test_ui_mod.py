@@ -25895,8 +25895,8 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 self.assertIn("http://127.0.0.1:8080/v1/enginex/offline/prepare", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem)", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath, wasPlaying)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying)", text)
                 self.assertIn("root.scTidalLoggedIn", text)
                 self.assertIn('root.scT("TIDAL (Engine)")', text)
                 # Zero background polling timers (only one-shot toast/confirm timers with repeat: false).
@@ -30205,6 +30205,148 @@ assert.deepEqual(loaded, [], 'no deck is free: a row tap names no deck, so none 
 set(true); tapRow([1, 2]); answer();
 assert.deepEqual(loaded.map(l => l[0]), ['1']);
 """)
+
+
+class ADeckStartedBeforeALoadLandsTest(unittest.TestCase):
+    """Follow-up of #536: Engine imports a file before it gives it to the deck, 10 ms to seconds. A song the DJ started in that time was thrown
+    out, with Lock Playing Deck on too. The shipped functions of every place that loads run here; land() is the hook's part
+    (deck_keeps_its_song in engine_ui_hook.c), tested against the three Engines in test_stems_import_only.c."""
+
+    NAMES = ("scLoadMark", "scLoadPlays", "scLoadMarkTap", "scLoadHint", "scLoadAsked", "scRemoteLock", "scRemoteKept", "scRemoteExecute", "scRemoteReport",
+             "scSwapStemmed", "scSwapOfficial", "scLineKeepLoad", "scLineKeepUrl", "scLineKeepDrop", "scLineKeepAbort", "scLineKeepLog",
+             "scLineKeepLoadOut", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepGet")
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+globalThis.root = globalThis;
+String.prototype.arg = function(v) { return this.replace('%1', v); };
+const props = {}, commands = [], later = [], xhrs = [];
+for (let d = 1; d <= 4; d++) {
+    for (const p of ['/PlayState', '/NeedleDropSafetyHint', '/Track/SongLoaded', '/Track/SongLoading', '/Track/TrackUri']) props['/Engine/Deck' + d + p] = {state: false, string: ''};
+    props['/Client/Librarian/AddToDatabaseAndLoadToDeck' + d] = {set url(u) { commands.push([d, u]) }};
+}
+const lock = props['/Client/Preferences/Profile/Application/LockPlayingDeck'] = {string: 'On'};
+const plays = d => props['/Engine/Deck' + d + '/PlayState'], hint = d => props['/Engine/Deck' + d + '/NeedleDropSafetyHint'];
+const controller = {name: '', get objectName() { return this.name }, set objectName(v) { this.name = v; if (typeof scLoadAsked === 'function') scLoadAsked(this) }};
+Object.assign(globalThis, {
+    scTr: p => props[p] || null, Planck: {getProperty: p => props[p] ? {translator: props[p]} : null}, Qt: {callLater: f => later.push(f)}, scT: s => s,
+    scOff: name => off === name, scLoadsOut: {}, scLoadCount: 0, scLoadHintTimer: {restart() { this.runs = true }}, scLoadSeq: {}, scScope: 'deezer', scTidalLoggedIn: false,
+    scFourDeckRole: 'x', scNoteService() {}, scServiceOf() { return '' }, scRemoteActive: null, scRemoteUpdates: [], scRemoteLocal: () => true, scRemoteHeld: () => '', scRemoteBusy: d => busy || plays(d).state,
+    dialogOpen: false, scLineKeepDeck: {}, scShadowEmptyObject: {},
+});
+let off = '', busy = false;
+globalThis.XMLHttpRequest = class {
+    constructor() { this.readyState = 0 } open(m, url) { this.url = url; this.readyState = 1 } setRequestHeader() {} abort() {}
+    send() { xhrs.push(this) } getResponseHeader() { return null }
+};
+function answer(body) { const x = xhrs.pop(); Object.assign(x, {readyState: 4, status: 200, responseText: JSON.stringify(body)}); x.onreadystatechange() }
+// Engine has imported the file and gives it to the deck: 'kept' or 'loaded'.
+function land() {
+    assert.equal(commands.length, 1, 'one command');
+    const [d, u] = commands.pop(), m = /#(.*)$/.exec(u);
+    assert.ok(!m || /^enginex-load=\d+$/.test(m[1]), u);
+    if (m) { controller.objectName = m[1]; const kept = controller.objectName.startsWith('enginex-kept='); controller.objectName = ''; for (const f of later.splice(0)) f(); if (kept) return 'kept' }
+    return 'loaded';
+}
+"""
+
+    def play(self, scenario):
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        functions = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in self.NAMES if "function " + n + "(" in main)
+        page = "\n".join(m.group(0) for m in re.finditer(r"^    function scOffline\w+\(.*?^    \}$", bp.OFFLINE_LIBRARY_OVERLAY, re.M | re.S))
+        done = subprocess.run(["node", "-e", self.HARNESS + functions + "\n" + page + "\n" + """
+let scOfflineToast = '', scOfflinePrepareXhr = null, scOfflineActive = true, scOfflineSelectedService = 'beatport';
+const scOfflineToastTimer = {restart() {}}, song = {path: '/data/enginex/Stream/New #1 Song.m4a', service: 'beatport', id: '7'};
+const tap = () => { hint(1).state = false; scOfflineToast = ''; scOfflineLoadToDeck(1, song); answer({path: song.path}) };
+""" + scenario], capture_output=True, text=True)
+        self.assertEqual(0, done.returncode, done.stderr[-1500:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_tap_in_the_downloads_and_play_before_the_song_is_there(self):
+        self.play(r"""
+for (lock.string of ['On', 'Off']) { // as between the tap and the command
+    plays(1).state = false; tap(); plays(1).state = true;
+    assert.equal(land(), 'kept', 'the song the DJ started stays, lock ' + lock.string);
+    assert.ok(hint(1).state && scLoadHintTimer.runs && !hint(2).state, 'the hint of the official software on that deck');
+    assert.equal(scOfflineToast, 'Pause playback to enable', 'and on the page, in place of "Loaded to Deck 1"');
+}
+lock.string = 'On'; plays(1).state = false; tap(); plays(2).state = true;
+assert.equal(land(), 'loaded', 'another deck was started');
+assert.ok(!hint(1).state && scOfflineToast === 'Loaded to Deck 1');
+tap(); plays(1).state = true; plays(1).state = false;
+assert.equal(land(), 'loaded', 'started and stopped again');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_button_does_what_load_does_on_a_deck_that_played_when_it_was_pressed(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; tap();
+assert.equal(land(), 'loaded', 'the lock is off and the deck played at the tap');
+assert.ok(!hint(1).state);
+tap(); lock.string = 'On';
+assert.equal(land(), 'kept', 'the lock was switched on since');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_page_may_be_gone_and_an_old_number_stops_nothing(self):
+        self.play(r"""
+tap(); plays(1).state = true; scOfflineShowHint = () => { throw new TypeError('the page is gone') };
+assert.equal(land(), 'kept');
+assert.ok(hint(1).state, 'the deck shows it all the same');
+plays(1).state = true;
+controller.objectName = 'enginex-load=999';
+assert.equal(controller.objectName, 'enginex-load=999', 'a number nobody knows (the screen was built anew): Engine loads');
+plays(1).state = false; off = 'gateway'; tap();
+assert.ok(!/#/.test(commands[0][1]), 'without the hook\'s part no number: ' + commands[0][1]);
+assert.equal(land(), 'loaded');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_remote_load_is_told_that_the_deck_plays(self):
+        self.play(r"""
+const ask = id => { scRemoteUpdates = []; scRemoteExecute({id, deck: 2, file: '/media/USB/a#b.wav', path: 'a#b.wav'}) };
+ask('r1'); assert.equal(scRemoteActive.id, 'r1'); plays(2).state = true;
+assert.equal(land(), 'kept');
+assert.equal(scRemoteActive, null, 'the next request is not kept waiting');
+assert.deepEqual(scRemoteUpdates, [{id: 'r1', status: 'rejected', reason: 'deck playing'}]);
+plays(2).state = false; ask('r2'); busy = true; // CUE held, or the platter turned: PlayState says nothing
+assert.equal(land(), 'kept'); busy = false;
+ask('r3'); assert.equal(land(), 'loaded'); assert.equal(scRemoteActive.id, 'r3', 'confirmed by the deck, as before');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_copy_with_stems_never_takes_the_place_of_a_started_stream(self):
+        self.play(r"""
+for (const [uri, swap] of [['streaming://TIDAL/Track/7', scSwapStemmed], ['streaming://Apple Music/Track/i.8', scSwapStemmed]]) for (lock.string of ['On', 'Off']) {
+    props['/Engine/Deck3/Track/TrackUri'].string = uri; plays(3).state = false;
+    swap(3, uri); answer({ready: true, path: '/data/enginex/Stream/7.m4a'}); plays(3).state = true;
+    assert.equal(land(), 'kept', uri + ' plays on from the stream, lock ' + lock.string);
+    assert.ok(!hint(3).state, 'the DJ asked for nothing: no hint');
+    plays(3).state = false; swap(3, uri); answer({ready: true, path: '/data/enginex/Stream/7.m4a'});
+    assert.equal(land(), 'loaded', 'at rest it gets its Stems');
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_track_kept_over_a_line_switch_comes_back_only_to_a_deck_that_is_still_empty(self):
+        self.play(r"""
+const keep = () => { scLineKeepDeck[1] = {net: 'net://x/y/z.wav', path: '/media/USB/z.wav', phase: 'asking', load: null}; scLineKeepLoad(1, scLineKeepDeck[1], Date.now()) };
+keep(); assert.equal(land(), 'loaded');
+keep(); plays(1).state = true; assert.equal(land(), 'kept', 'the DJ loaded a song and plays it'); plays(1).state = false;
+keep(); scLineKeepDrop(1, 'the DJ was quicker'); assert.equal(land(), 'kept', 'the keeper has let go of the deck');
+""")
+
+    def test_the_screen_listens_to_the_name_the_hook_writes(self):
+        main, hook = bp.SERVICES_MAIN, (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
+        self.assertRegex(main, r"target: Planck\.librarianController \? Planck\.librarianController\.collectionController : null\n\t\tignoreUnknownSignals: true\n"
+                               r"\t\tfunction onObjectNameChanged\(\) \{ root\.scLoadAsked\(target\) \}")
+        for word in ("enginex-load", "enginex-kept"):
+            self.assertIn(f'"{word}"', hook)
+            self.assertIn(word + "=", main)
+        # Every place that loads through the import either carries a number, or says why not: the shadow copy is stopped first, an import touches no deck.
+        text = (REPO / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        self.assertEqual(4, text.count("root.scLoadMark ? root.scLoadMark("))
+        self.assertEqual(1, text.count("root.scLoadMarkTap ? root.scLoadMarkTap("))
+        self.assertEqual(7, len(re.findall(r"(?:getProperty|scTr)\(\"/Client/Librarian/AddToDatabaseAndLoadToDeck", text)))
 
 
 class AnalyzerChoiceDeckTest(unittest.TestCase):

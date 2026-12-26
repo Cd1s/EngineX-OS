@@ -48,6 +48,36 @@
 	property bool scAmQuick: false // a transition is near or runs, or a tempo glides
 	property var scAmOwed: ({}) // decks that shall come back to their full level, until the hook has said so: {at: asked for last, n: how often}
 	property real scAmNow: 0 // the time of the last look
+	property string scAmWhy: "" // one short, actionable reason for the current song
+	property string scAmWhySaid: "" // song|kind|deck: one line per song, even if the reason persists
+	property bool scAmWhyShown: false
+	property int scAmWhyDeck: 0 // whose fader it is about: the line goes as soon as that deck can be heard
+	property real scAmWhyAt: 0
+	function scAmWhyClosed(d) {
+		if (scIsPlayerBoard) return "" // the mixer beside a player is not visible to the player
+		const v = name => { const t = root.scTr("/Engine/Mixer/" + name); return t && typeof t.value === "number" ? t.value : -1 }
+		const on = name => { const t = root.scTr("/Engine/Mixer/" + name); return t ? !!t.state : null }
+		const level = v("Channel" + d + "/Volume/Level"), x = v("CrossfaderPosition")
+		if (level >= 0 && (on("Channel" + d + "/Volume/Reverse") ? 1 - level : level) < 0.25) return "fader"
+		if (x < 0 || on("EnableXfader") === false) return ""
+		const at = on("CrossfaderReverse") ? 1 - x : x
+		if ((at > 0.9 && on("Channel" + d + "/Crossfader/SendLeft")) || (at < 0.1 && on("Channel" + d + "/Crossfader/SendRight"))) return "crossfader"
+		return ""
+	}
+	function scAmWhyText(kind, d) {
+		const t = text => typeof root.scT === "function" ? root.scT(text) : text
+		if (kind === "fader") return String(t("Auto Mix: raise the fader of Deck %1")).replace("%1", d)
+		if (kind === "crossfader") return String(t("Auto Mix: move the crossfader toward Deck %1")).replace("%1", d)
+		return ""
+	}
+	function scAmWhyTell(kind, d) {
+		if (!scAutoMixOn || !scAm.song || !kind || scAmWhySaid.indexOf(scAm.song + "|") === 0) return
+		const text = scAmWhyText(kind, d), key = scAm.song + "|" + kind + "|" + d
+		if (!text) return
+		scAmWhy = text; scAmWhySaid = key; scAmWhyDeck = d; scAmWhyShown = true; scAmWhyAt = scAmNow
+		if (typeof scAmWhyTimer !== "undefined" && scAmWhyTimer) scAmWhyTimer.restart()
+	}
+	Timer { id: scAmWhyTimer; interval: 12000; onTriggered: root.scAmWhyShown = false }
 
 	readonly property int scAmLeadMs: 40000   // so long before the transition the next song is loaded: a stream has to come, a new song has to be analysed
 	readonly property int scAmArmMs: 1500     // and so long before it the free deck is set up, silent
@@ -271,6 +301,7 @@
 	function scAmTick(now) {
 		if (root.isQuitting) return
 		scAmNow = now
+		if (scAmWhyShown && (now - scAmWhyAt >= 12000 || (scAmWhyDeck && !scAmWhyClosed(scAmWhyDeck)))) scAmWhyShown = false
 		scAmFullAsk()
 		if (!scAutoMixOn) { scAmQuick = Object.keys(scAmOwed).length > 0; return } // switched off, and only that is still waited for
 		if (scDvsOn[scAm.out] || scDvsOn[scAm.into]) scAmSteered()
@@ -297,7 +328,7 @@
 		const d = on.length === 1 ? on[0] : 0
 		if (!d || !looks[d].loaded || !looks[d].song) { scAm.out = 0; scAm.song = ""; return }
 		const a = looks[d]
-		if (scAm.out !== d || scAm.song !== a.song) { scAm.out = d; scAm.song = a.song; scAm.plan = null; scAm.asked = false; scAm.none = false; scAm.why = ""; scAmTurn++ }
+		if (scAm.out !== d || scAm.song !== a.song) { scAm.out = d; scAm.song = a.song; scAm.plan = null; scAm.asked = false; scAm.none = false; scAm.why = ""; scAmWhy = ""; scAmWhySaid = ""; scAmWhyShown = false; scAmTurn++ }
 		if (scAm.none && a.pos < scAm.noneAt - 5000) scAm.none = false // the DJ has gone back: there is time again
 		if (scAm.none) return
 		scAm.noneAt = a.pos
@@ -328,6 +359,13 @@
 				root.scPress("/Engine/Deck" + o + "/Track/NextTrack")
 			})
 			return
+		}
+		for (const o of scAmOrder(d)) {
+			const b = looks[o]
+			if (!b || !scAmUsable(o) || b.plays || b.loading || (scAm.heard[o] && now - scAm.heard[o].touched < scAmHandsOffMs)) continue
+			if (b.loaded && scAm.played[o] !== b.song && scAm.ours[o] !== b.song) continue // a song the DJ loaded by hand stays theirs
+			const kind = scAmWhyClosed(o)
+			if (kind) { scAmWhyTell(kind, o); break }
 		}
 		scAm.why = "no free deck" // looked for again until it is too late, and then Continue does it
 	}
@@ -405,7 +443,7 @@
 		if (left === null) { scAmLeave("too late"); return }
 		scAm.soon = left < scAmArmMs + 1000
 		if (left > scAmArmMs) return
-		if (!scAmOpen(scAm.into)) { scAmLeave("the channel is shut"); return }
+		if (!scAmOpen(scAm.into)) { scAmWhyTell(scAmWhyClosed(scAm.into), scAm.into); scAmLeave("the channel is shut"); return }
 		scAm.inTime = scAmFits(a, b)
 		scAm.phase = "armed"; scAm.looks = 0; scAm.taken = false; scAm.set = false; scAm.at = now; scAm.unsync = false
 		scAmFade("d" + scAm.into + "=silent:1:15000", ok => { root.scAm.taken = ok; if (!ok) root.scAmLeave("the hook does not answer") })

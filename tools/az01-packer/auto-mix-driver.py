@@ -11,6 +11,7 @@ Cases (AM_CASES, default "list"):
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
   back    the way back to the song's own tempo over 4, 8 and 16 bars of the song that is heard
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
+  why     a fader or the crossfader keeps the next song from being heard: the screen says which one, in time, and it is mixed in once that is done
   open    a unit that mixes in Engine: what the page says about a deck (it can be heard) against what comes out, for faders, crossfader, sides, reverse
   emptied deck 2 was emptied while it played: Engine would start the next song there by itself. It is not heard before the transition
   fresh   a song that has never been played: it is analysed while it plays, and still goes out with its sound and its bars
@@ -84,7 +85,7 @@ pos:(g('Track/TrackPosition').unnormalized||0)/44100,len:(g('Track/TrackLength')
 beat:g('BeatNumber').unnormalized||0,sync:String(g('SyncMode').string||''),master:!!g('DeckIsMaster').state,speed:g('Speed').value,soft:g('Speed').softValue,
 loading:!!g('Track/SongLoading').state,analyzed:!!g('Track/SongAnalyzed').state}};
 const am=root.scAm||{};return {now:Date.now(),decks:[%s].map(d),phase:String(am.phase||''),out:am.out||0,into:am.into||0,why:String(am.why||''),inTime:!!am.inTime,glide:!!am.glide,
-plan:am.plan||null,next:am.next||null,mode:root.scContinueMode}})()""" % ",".join(map(str, DECKS))
+plan:am.plan||null,next:am.next||null,mode:root.scContinueMode,said:root.scAmWhyShown?String(root.scAmWhy):""}})()""" % ",".join(map(str, DECKS))
 
 
 class Watch(threading.Thread):
@@ -622,6 +623,80 @@ def case_shut(names, ends):
     console()
 
 
+def case_why(names, ends):
+    """A closed fader is named on the screen in time, for ten seconds or until it is up, and then the next song is mixed in after all."""
+    check(mode(2), "Auto Mix is chosen")
+    ui("autoMixBars=2")
+
+    def shown():
+        return js("find(o=>o.objectName==='EngineX_AutoMixWhyBanner'&&o.visible).length")
+
+    def story():
+        """What happened, one line for every change: seconds, phase, why, what is said, the decks."""
+        out, was, t0 = [], None, w.looks[0]["now"] if w.looks else 0
+        for q in w.looks:
+            k = (q["phase"], q["why"], q["said"], q["into"], tuple((d["song"][:8], d["plays"]) for d in q["decks"]))
+            if k != was:
+                out.append("%.1f %s" % ((q["now"] - t0) / 1000, [q["phase"], q["why"], q["said"][:22], q["into"], ["%s%s@%.0f" % (d["song"][3:8], "+" if d["plays"] else "", d["pos"]) for d in q["decks"]]]))
+                was = k
+        return out
+
+    def play_to(name, left):
+        begin(name, 1)
+        time.sleep(1)
+        tr("/Engine/Deck1/Track/SetSongPosition", 1 - left / w.last()["decks"][0]["len"], "value")
+    if PLAYER:  # it knows nothing of the mixer beside it, and has nothing to say about it
+        quiet_decks()
+        w = Watch()
+        w.start()
+        play_to(names[2], 45)
+        v = w.wait(lambda v: v["phase"] == "mix", 60)
+        w.stop = True
+        check(v, "a player mixes", (w.last() or {}).get("why"))
+        check(not any(q["said"] for q in w.looks), "a player says nothing about faders", next((q["said"] for q in w.looks if q["said"]), ""))
+        quiet_decks()
+        return
+    sends = [(d, k, bool(tr("/Engine/Mixer/Channel%d/Crossfader/%s" % (d, k)))) for d in DECKS for k in ("SendLeft", "SendRight")]
+    for what, words in (("fader", "Auto Mix: raise the fader of Deck 2"), ("crossfader", "Auto Mix: move the crossfader toward Deck 2")):
+        quiet_decks()
+        console()
+        for d in DECKS[1:]:
+            if what == "fader":
+                tr("/Engine/Mixer/Channel%d/Volume/Level" % d, 0.0, "value")
+            else:
+                tr("/Engine/Mixer/Channel%d/Crossfader/SendLeft" % d, False)
+                tr("/Engine/Mixer/Channel%d/Crossfader/SendRight" % d, True)
+        if what == "crossfader":
+            tr("/Engine/Mixer/CrossfaderPosition", 0.0, "value")
+        time.sleep(9)
+        w = Watch()
+        w.start()
+        play_to(names[2], 45)
+        v = w.wait(lambda v: v["said"], 25)
+        left = v and v["plan"] and (v["plan"]["fromMs"] / 1000 - v["decks"][0]["pos"])
+        if check(v and v["said"] == words and left and left > 20, "%s: the DJ is told in time" % what, v and [v["said"], left and "%.0f s before the transition" % left, v["why"]] or sorted({(q["phase"], q["why"]) for q in w.looks})):
+            seen_now = until(shown, bool, 3, 0.2)
+            check(seen_now, "%s: the line stands on the screen" % what, js("[root.scAmWhyShown, root.scAutoMixOn, String(root.scAmWhy), root.messageBoxOpen, find(o=>o.objectName==='EngineX_AutoMixWhyBanner').length].join()"))
+            if os.environ.get("AM_PICTURES"):  # drawn by the processor on a build host: that holds everything up for seconds, and the song ends meanwhile
+                js("shot('why-%s'); 1" % what)
+            time.sleep(1.5)
+            if what == "fader":
+                tr("/Engine/Mixer/Channel2/Volume/Level", 1.0, "value")
+            else:
+                tr("/Engine/Mixer/CrossfaderPosition", 0.5, "value")
+            check(w.wait(lambda v: not v["said"], 2), "%s: the line goes when it is done" % what)
+            v = w.wait(lambda v: v["phase"] == "mix", 45)
+            check(v and v["into"] == 2, "%s: the next song is mixed in on deck 2" % what, v and [d["song"] for d in v["decks"]] or "")
+            if not v:
+                for line in story():
+                    say("INFO", what, line)
+        w.stop = True
+        for d, k, on in sends:
+            tr("/Engine/Mixer/Channel%d/Crossfader/%s" % (d, k), on)
+    quiet_decks()
+    console()
+
+
 def case_open(names, ends):
     if PLAYER:
         return
@@ -893,6 +968,7 @@ if a.board == "RMZ2":
     for d_ in DECKS:
         tr("/Engine/Deck%d/ExternalPlatterMotorOn" % d_, False)
 console()
+until(lambda: os.path.exists(PCM), bool, 60, 0.5)  # the sound card's recording begins with Engine's first block, on a busy host after its screen
 n0, t_ = frames(), time.time()
 time.sleep(2)
 RATE = min((44100, 48000), key=lambda r: abs(r - (frames() - n0) / (time.time() - t_)))

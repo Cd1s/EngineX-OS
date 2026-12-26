@@ -217,6 +217,62 @@ u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [1, 
 u = make({player: true, list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.starts.length === 1); assert.equal(u.starts[0][3], "mix")
 """)
 
+    def test_auto_mix_explains_a_closed_fader_once_and_not_on_players(self):
+        self.sim(self.LIST + """
+// A mixer unit can fix the reason while the plan is still waiting. The line is short,
+// temporary, names the deck that matters, and is not repeated for the same song.
+let u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", 0.02); u.begin(1, 0)
+u.until(s => s.root.scAmWhyShown)
+assert.equal(u.root.scAmWhy, "Auto Mix: raise the fader of Deck 2")
+assert.equal(u.root.scAmWhySaid, u.root.scAm.song + "|fader|2")
+u.run(16000)
+assert.equal(u.root.scAmWhyShown, false, "the line goes away by itself")
+const said = u.root.scAmWhySaid; u.run(30000)
+assert.equal(u.root.scAmWhySaid, said, "one line for the song")
+
+// Done as told: the line goes with the next look, and the song that was waited for is mixed in.
+u = make({decks: 2, list}); u.touchMixer(2, "Volume/Level", 0); u.begin(1, 0); u.until(s => s.root.scAmWhyShown); u.run(2000)
+u.touchMixer(2, "Volume/Level", 1); u.run(300); assert.equal(u.root.scAmWhyShown, false, "the fader is up: nothing more to say")
+u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [2, 2, "mix"]); assert.equal(u.root.scAmWhyShown, false)
+
+// The same line names a crossfader that sends this deck to the shut side.
+u = make({decks: 2, list}); u.touchMixer(0, "x", 0.02); u.mixer["2Crossfader/SendRight"] = true; u.begin(1, 0)
+u.until(s => s.root.scAmWhyShown)
+assert.equal(u.root.scAmWhy, "Auto Mix: move the crossfader toward Deck 2")
+
+// A song loaded by hand is deliberately left alone: it is the DJ's next song,
+// so Auto Mix must not nag them to eject it.
+u = make({decks: 2, list, others: [song(77, 120, 90000)]}); u.deck[2].song = u.deck[2].song || null; u.begin(1, 0)
+u.deck[2].song = song(77, 120, 90000); u.touchMixer(2, "Volume/Level", 0.02); u.run(50000)
+assert.equal(u.root.scAmWhyShown, false)
+
+// If the deck becomes unusable after Auto Mix has loaded it, the reason is
+// still explained at the point where the plan gives up.
+u = make({list}); u.begin(1, 0); u.until(s => s.root.scAm.phase === "ready"); u.touchMixer(2, "Volume/Level", 0.02)
+u.until(s => s.root.scAmWhyShown)
+assert.equal(u.root.scAmWhy, "Auto Mix: raise the fader of Deck 2")
+
+// A player has no knowledge of the mixer beside it, so it must not tell the DJ
+// to move a fader that is not on this unit.
+u = make({player: true, list}); u.touchMixer(2, "Volume/Level", 0.02); u.begin(1, 0)
+u.until(s => s.starts.length === 1)
+assert.equal(u.root.scAmWhyShown, false)
+assert.equal(u.root.scAmWhy, "")
+""")
+
+    def test_auto_mix_why_has_a_passive_translated_banner(self):
+        banner = bp.USB_PREPARING_BANNER
+        self.assertIn('objectName: "EngineX_AutoMixWhyBanner"', banner)
+        self.assertIn('enabled: false', banner)
+        self.assertIn('visible: root.scAmWhyShown && root.scAutoMixOn && root.scAmWhy !== "" && !root.messageBoxOpen', banner)
+        self.assertIn('text: root.scAmWhy', banner)
+        # The song on the deck ends in half a minute: its time and its tempo, from y = 80 on, stay in sight on every wide screen.
+        self.assertIn('y: parent.width > parent.height ? 18 :', banner)
+        rows = {line.split("\t")[0]: line.rstrip("\n").split("\t") for line in (HERE.parent / "ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        for text in ("Auto Mix: raise the fader of Deck %1", "Auto Mix: move the crossfader toward Deck %1"):
+            self.assertEqual(len(rows[text]), 4, text)
+            self.assertEqual(len(set(rows[text])), 4, text)
+
     def test_a_dj_who_scrolls_is_not_pulled_away(self):
         self.sim(self.LIST + """
 // NextTrack moves the browser's row. Between 45 and 25 s before the transition the DJ goes through the list: the song is loaded when the row rests
