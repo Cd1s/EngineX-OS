@@ -1497,11 +1497,23 @@ static int sc_rbb_cover_statx(sc_rbb_statx_fn real, int dirfd, const char *path,
 }
 #endif
 
+// A file for a write that is taken and thrown away: it is in memory only and gone at the close.
+static int sc_rbb_open_discard(int flags) {
+#ifdef __NR_memfd_create
+    int fd = (int)syscall(__NR_memfd_create, "rb_cover_write", (flags & O_CLOEXEC) ? (unsigned int)MFD_CLOEXEC : 0u);
+    if (fd >= 0) return fd;
+#endif
+    errno = EROFS;
+    return -1;
+}
+
 // An open of a cover name (SC_RBB_K_ART). A read-only one goes to Engine's file first and gets the picture only when
 // there is none. A write intent: Engine's own file passes through; for a mapped cover the stick does not have,
 // nothing is ever created or truncated (review Finding 1): the read-write open Engine's library thread serves Link
-// from (O_RDWR|O_CREAT, twin 2026-11-29) gets the picture read-only, and any other, or one that cannot be served,
-// fails closed.
+// from (O_RDWR|O_CREAT, twin 2026-11-29) gets the picture read-only. A whole new file (O_WRONLY|O_CREAT|O_TRUNC) is what
+// Engine saves when it copies a song's row with its cover, into History for one; refused, that job fails and the entry is
+// lost. It is taken into memory and thrown away: rekordbox's picture is what every later read gets. Any other write, and
+// a read-write one that cannot be served, fails closed.
 typedef int (*sc_rbb_openat_fn)(int, const char *, int, ...);
 static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path, int flags, mode_t mode) {
     int acc = flags & O_ACCMODE;
@@ -1519,6 +1531,8 @@ static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path,
     if (faccessat(AT_FDCWD, path, F_OK, 0) == 0 || errno != ENOENT) return real(dirfd, path, flags, mode);
     if (found == 1 && acc == O_RDWR && !(flags & (O_TRUNC | O_APPEND | O_EXCL | O_DIRECTORY)))
         return sc_rbb_open_cover_at(full, &ref, flags);
+    if (acc == O_WRONLY && (flags & (O_CREAT | O_TRUNC)) == (O_CREAT | O_TRUNC) && !(flags & (O_APPEND | O_EXCL | O_DIRECTORY)))
+        return sc_rbb_open_discard(flags);
     errno = found == 2 ? ENOENT : EROFS; // refused: there is no picture; any other write: the stick is not ours to write
     return -1;
 }
