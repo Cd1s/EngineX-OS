@@ -70,7 +70,8 @@
     X(SYNC_PHASE, "sync-phase") \
     X(MOD_SOUND, "mod-sound") \
     X(FLUSH_ZERO, "flush-zero") \
-    X(ON_AIR, "on-air")
+    X(ON_AIR, "on-air") \
+    X(LEAN_MIX, "lean-mix")
 
 enum {
     HF_ALWAYS = 0,

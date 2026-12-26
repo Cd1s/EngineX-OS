@@ -116,6 +116,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "song_guard.h"
 #include "sound_gap.h"
 #include "flush_zero.h"
+#include "lean_mix.h"
 #include "stem_fx.h"
 #include "sync_phase.h"
 #include "stem_solo.h"
@@ -5051,6 +5052,8 @@ struct engine_build {
     // On Air Mode: the channel's level from which on the platter takes the deck's colour (32 bit: the number behind the function's code; 64 bit: the two instructions
     // that make it). 0: not verified, not installed.
     uint32_t on_air_at;
+    // lean_mix.h; 0: not verified, not installed. air::SideChainDsp's process; what a sound thread asks a parameter in every block, for the two kinds they have (ThreadNotified).
+    uint32_t sends_fn, ask_fn[2];
     uint32_t double_fn; // what a deck does with the event of an Instant Double (InstantDoubleModifier): it jumps to the place the event names
     // Key Lock (keylock_curve.h): the vtable of the time stretcher Engine uses, CElastiqueProV3Direct; those of the objects that do its work, for each of
     // Engine's three qualities (timeStretchAlgorithm); and what stands in their slot 9, the curve. 0: not verified, not installed.
@@ -5534,6 +5537,7 @@ static void patch_pointer(int feature, uintptr_t *slot, uintptr_t value, size_t 
 }
 
 static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
+static int install_lean_mix(uintptr_t base, size_t page);
 
 // The paused shadow deck's waveform line (HF_SHADOW_PAUSED_FOLLOW). 1: installed. 0: off, or
 // this Engine has no verified site; then nothing was changed and the feature is reported
@@ -10527,6 +10531,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x19c5d4c, .sync_on_jump_site = 0x185ecd8,
+     .sends_fn = 0x184d768, .ask_fn = {0xf91824, 0xf92c78},
      .sync_step_slot = 0x2c8ba38, .sync_step_fn = 0xed9ccc, .sync_reset_fn = 0xece39c, .sync_ask_fn = 0xf0469c, .sync_ask_own_fn = 0xf0c4a8, .sync_near_at = 0x18657c0, .double_fn = 0x184a904, .on_air_at = 0xda0688,
      .keylock_vtable = 0x2cb25e8, .keylock_core_vtable = {0x2d0c4cc, 0x2d0c284, 0x2d0c5cc}, .keylock_curve_fn = {0x1fbd955, 0x1fb5979, 0x1fbe925},
      .keylock_reader_vtable = 0x2c8c75c, .keylock_begin_fn = 0x184f034, .keylock_tempo_fn = 0x184fab8, .keylock_read_fn = 0x184fc3c, .keylock_resampler_vtable = 0x2ca2560, .keylock_anew_fn = 0x18bd458,
@@ -10603,6 +10608,7 @@ static const struct engine_build engine_builds[] = {
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
      .loop_mult_div_site = 0x1a1ca3c, .sync_on_jump_site = 0x18ad510,
+     .sends_fn = 0x18bf444, .ask_fn = {0xfa2904, 0xfa3d58},
      .sync_step_slot = 0x2d0d148, .sync_step_fn = 0xee9f54, .sync_reset_fn = 0xede634, .sync_ask_fn = 0xf0f950, .sync_ask_own_fn = 0xf1cc88, .sync_near_at = 0x18b86c8, .double_fn = 0x18b8b30, .on_air_at = 0xdaa128,
      .keylock_vtable = 0x2d33ee8, .keylock_core_vtable = {0x2d8e488, 0x2d8e240, 0x2d8e588}, .keylock_curve_fn = {0x202c1f5, 0x2024219, 0x202d1c5},
      .keylock_reader_vtable = 0x2d0de48, .keylock_begin_fn = 0x189b21c, .keylock_tempo_fn = 0x189b09c, .keylock_read_fn = 0x189b754, .keylock_resampler_vtable = 0x2d2416c, .keylock_anew_fn = 0x1941d60,
@@ -12247,6 +12253,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (!install_shadow_position_hooks(base, page)) hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     /* Off for the QML row too (hf_publish) wherever the sites or the board are not verified. */
     if (install_track_gain(base, page) == TG_NOT_AVAILABLE) hf_runtime_off(HF_TRACK_GAIN);
+    if (!install_lean_mix(base, page)) hf_runtime_off(HF_LEAN_MIX);
     hf_publish();
     /* Resolve RT ALSA entry points even when DSP guards are disabled. The
      * interposed callbacks remain present in every feature mask, so a late
@@ -14800,7 +14807,8 @@ static uintptr_t oa_dyn_ptr(uintptr_t val, uintptr_t base, uintptr_t map_start, 
 }
 
 struct oa_got_lookup {
-    void *target;
+    const char *name;
+    void *target; // what stands there now; NULL: whatever does
     uintptr_t *slot;
 };
 
@@ -14854,11 +14862,11 @@ static int oa_got_cb(struct dl_phdr_info *info, size_t size, void *data) {
             sym_idx = (size_t)OA_R_SYM(r->r_info);
         }
         const char *name = strtab + symtab[sym_idx].st_name;
-        if (!strcmp(name, "_ZN11QMetaObject8activateEP7QObjectPKS_iPPv")) {
+        if (!strcmp(name, q->name)) {
             uintptr_t addr = base + r_off;
             if (addr >= map_start && addr + sizeof(uintptr_t) <= map_end) {
                 uintptr_t *slot = (uintptr_t *)addr;
-                if (*slot == (uintptr_t)q->target) q->slot = slot;
+                if (!q->target || *slot == (uintptr_t)q->target) q->slot = slot;
             }
             break;
         }
@@ -14867,10 +14875,87 @@ static int oa_got_cb(struct dl_phdr_info *info, size_t size, void *data) {
 }
 
 static uintptr_t *oa_find_activate_got(void *target) {
-    struct oa_got_lookup q = {target, NULL};
+    struct oa_got_lookup q = {"_ZN11QMetaObject8activateEP7QObjectPKS_iPPv", target, NULL};
     dl_iterate_phdr(oa_got_cb, &q);
     return q.slot;
 }
+
+/* lean_mix.h in Engine (32 bit): the same sound with less work. */
+#if !defined(__aarch64__)
+typedef void (*sends_fn)(struct sc_sends *, unsigned, const float *const *, unsigned, float *const *, int);
+static sends_fn sends_original;
+static struct { const void *sends; int frames; } sends_seen[4]; // the output's thread alone
+static unsigned sends_lean; // how many blocks went this way (test_lean_mix.c)
+
+/* The first block of a mixer, and the first of another length, is done as it always was: that clears whatever stands behind the block. */
+static int sends_steady(const void *sends, int frames) {
+    unsigned at = 0;
+    while (at < sizeof sends_seen / sizeof *sends_seen && sends_seen[at].sends && sends_seen[at].sends != sends) at++;
+    if (at == sizeof sends_seen / sizeof *sends_seen) return 0;
+    if (sends_seen[at].sends == sends && sends_seen[at].frames == frames) return 1;
+    sends_seen[at].sends = sends;
+    sends_seen[at].frames = frames;
+    return 0;
+}
+
+static void hook_sends(struct sc_sends *sends, unsigned ins, const float *const *in, unsigned outs, float *const *out, int frames) {
+    if (ins == 2 && outs == 2 && sends_steady(sends, frames) && sc_sends_usual(sends, frames)) {
+        sc_sends_mix(sends, in, out, frames);
+        sends_lean++;
+        return;
+    }
+    sends_original(sends, ins, in, outs, out, frames);
+}
+
+/* The first instructions of an official function, but for the addresses in its calls: the same in both programs. */
+static uint32_t lean_sum(const uint32_t *code, int count) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < count; i++) h = (h ^ ((code[i] >> 24) == 0xebu ? 0xeb000000u : code[i])) * 16777619u;
+    return h;
+}
+
+static int lean_import(struct dl_phdr_info *engine, size_t page) { // Engine's own list of what it takes from libraries: its conversions come to ours, everybody else's stay
+    struct oa_got_lookup q = {"__aeabi_l2d", NULL, NULL};
+    if (engine) oa_got_cb(engine, sizeof *engine, &q);
+    else dl_iterate_phdr(oa_got_cb, &q);
+    if (q.slot) patch_pointer(HF_LEAN_MIX, q.slot, (uintptr_t)sc_l2d, page);
+    return q.slot != NULL;
+}
+
+static int lean_sends(uintptr_t base, size_t page) {
+    const uintptr_t at = base + build->sends_fn;
+    const uint32_t *p = (const uint32_t *)at;
+    if (lean_sum(p, 116) != 0xd7a72135u) return 0;
+    const uint32_t code[4] = {p[0], p[1], 0xe51ff004u /* ldr pc, [pc, #-4] */, (uint32_t)(at + 8)}, jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)hook_sends};
+    sends_original = (sends_fn)rx_code(code, sizeof code, page);
+    return try_patch_bytes(HF_LEAN_MIX, at, jump, sizeof jump, page);
+}
+
+/* Where a parameter of each kind keeps its reader and the mark of something new, and the 46 instructions up to where it looks at the mark. */
+static const struct { uint16_t thread, box; uint32_t sum; } lean_asks[2] = {{124, 136, 0x52685f5cu}, {108, 120, 0x5707416au}};
+
+static int lean_ask(uintptr_t base, int kind, size_t page) {
+    const uintptr_t at = base + build->ask_fn[kind];
+    const uint32_t *p = (const uint32_t *)at;
+    if (lean_sum(p, 46) != lean_asks[kind].sum) return 0;
+    uint32_t code[SC_ASK_WORDS], numbers[2], self;
+    __asm__("mrc p15, 0, %0, c13, c0, 3" : "=r"(self));
+    for (int i = 0; i < 2; i++) memcpy(&numbers[i], (const char *)&p[i] + 8 + (p[i] & 0xfffu), 4); /* ldr r2 and r3, [pc, #n] */
+    sc_ask_code(code, lean_asks[kind].thread, lean_asks[kind].box, (uint32_t)pthread_self() - self, numbers, (uint32_t)(at + 8));
+    const uint32_t jump[2] = {0xe51ff004u, (uint32_t)(uintptr_t)rx_code(code, sizeof code, page)};
+    return try_patch_bytes(HF_LEAN_MIX, at, jump, sizeof jump, page);
+}
+
+static int install_lean_mix(uintptr_t base, size_t page) {
+    if (!build || !build->sends_fn) return 0;
+    if (!hf_on(HF_LEAN_MIX)) return 1;
+    const int sends = lean_sends(base, page), place = lean_import(NULL, page), asks = lean_ask(base, 0, page) + lean_ask(base, 1, page);
+    if (sends || place || asks) fprintf(stderr, "engine-ui-hook: less work for the same sound:%s%s%s\n", sends ? " the mixer's sends" : "", place ? " the place in the song" : "", asks == 2 ? " the effects' parameters" : "");
+    return sends || place || asks;
+}
+#else
+static int install_lean_mix(uintptr_t base, size_t page) { (void)base; (void)page; return 0; }
+#endif
 
 static int oa_emit_raw_ov(void *sender, const void *meta, const uchar *data, size_t len) {
     struct oa_bytes b = {0, 0, 0};
