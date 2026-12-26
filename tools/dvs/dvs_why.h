@@ -81,8 +81,8 @@ static inline int dvs_why_hear(struct dvs_why *w, const int16_t *pcm, uint32_t f
     } else {
         const uint8_t alone = w->pr <= 0.03f * w->pl ? DVS_WHY_LEFT : w->pl <= 0.03f * w->pr ? DVS_WHY_RIGHT : DVS_WHY_NOTHING; /* 15 dB */
         w->quiet = 0u;
-        w->db[0] = 10.0f * log10f((float)(w->ql / w->frames / (32768.0 * 32768.0)) + 1e-9f);
-        w->db[1] = 10.0f * log10f((float)(w->qr / w->frames / (32768.0 * 32768.0)) + 1e-9f);
+        w->db[0] = 4.3429448f * logf((float)(w->ql / w->frames / (32768.0 * 32768.0)) + 1e-9f); /* decibels, 10 log10; not log10f: a new glibc has a new one, */
+        w->db[1] = 4.3429448f * logf((float)(w->qr / w->frames / (32768.0 * 32768.0)) + 1e-9f); /* which the units' older glibc does not know */
         if (alone) {
             w->both = w->steady = 0u;
             w->one = alone == w->side && w->one ? (uint8_t)(w->one + (w->one < 255u)) : 1u;
