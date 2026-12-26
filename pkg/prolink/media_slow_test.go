@@ -1,6 +1,7 @@
 package prolink
 
 import (
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -18,9 +19,9 @@ type slowPlayer struct {
 	reads map[uint32]int // offset -> how often it was read
 }
 
-func newSlowPlayer(t *testing.T, pdb []byte, pause time.Duration) *slowPlayer {
+func newSlowPlayer(t *testing.T, at *net.UDPAddr, pdb []byte, pause time.Duration) *slowPlayer {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	c, err := net.ListenUDP("udp4", at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestALargeLibraryOfASlowPlayerIsReadOnce(t *testing.T) {
 	defer func() { mediaFetch = old }()
 	pdb := append(testfixture.PDB(), make([]byte, 1<<20)...) // free pages behind it, as a large library has
 	pdb = pdb[:len(pdb)/4096*4096]
-	p := newSlowPlayer(t, pdb, 8*time.Millisecond) // about a second for all of it
+	p := newSlowPlayer(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, pdb, 8*time.Millisecond) // about a second for all of it
 	m := &MediaCache{Dir: t.TempDir(), Portmap: p.c.LocalAddr().(*net.UDPAddr).Port}
 	dev := Device{Number: 1, SourcePlayer: 1, SourceSlot: slotUSB, TrackID: 1}
 	host, title, rounds := net.IPv4(127, 0, 0, 1), "", 0
@@ -116,5 +117,47 @@ func TestALargeLibraryOfASlowPlayerIsReadOnce(t *testing.T) {
 	}
 	if rounds < 3 || twice > rounds*nfsReadWindow {
 		t.Fatalf("%d rounds, %d reads for %d pieces, %d of them again", rounds, reads, len(p.reads), twice)
+	}
+}
+
+// Two of them play, and are asked in turn: each library comes to its end. Beyond four at once the one that was not asked longest begins anew.
+func TestTheLibrariesOfTwoSlowPlayersComeInTurn(t *testing.T) {
+	old := mediaFetch
+	mediaFetch = 300 * time.Millisecond
+	defer func() { mediaFetch = old }()
+	pdb := append(testfixture.PDB(), make([]byte, 1<<20)...)
+	pdb = pdb[:len(pdb)/4096*4096]
+	first := newSlowPlayer(t, &net.UDPAddr{IP: net.IPv4(127, 63, 90, 1)}, pdb, 8*time.Millisecond)
+	port := first.c.LocalAddr().(*net.UDPAddr).Port
+	newSlowPlayer(t, &net.UDPAddr{IP: net.IPv4(127, 63, 90, 2), Port: port}, pdb, 8*time.Millisecond)
+	m := &MediaCache{Dir: t.TempDir(), Portmap: port}
+	titles := [2]string{}
+	for round := 0; round < 12 && (titles[0] == "" || titles[1] == ""); round++ {
+		for i := range titles {
+			if titles[i] == "" {
+				_, titles[i], _ = m.resolve(Device{Number: byte(i + 1), SourcePlayer: byte(i + 1), SourceSlot: slotUSB, TrackID: 1}, net.IPv4(127, 63, 90, byte(i+1)))
+			}
+		}
+	}
+	if titles[0] == "" || titles[1] == "" {
+		t.Fatalf("titles after 12 rounds each: %q", titles)
+	}
+	if len(m.begun) != 0 {
+		t.Fatalf("%d pieces kept of libraries that are here", len(m.begun))
+	}
+	for i := range 9 {
+		m.goOn(fmt.Sprint(i), "a").data = []byte{1}
+	}
+	if len(m.begun) != mediaBegunMost || m.goOn("8", "a").data == nil || m.goOn("5", "a").data == nil || m.goOn("0", "a").data != nil {
+		t.Fatalf("%d kept", len(m.begun))
+	}
+	if m.goOn("8", "b").data != nil {
+		t.Fatal("a piece of another library")
+	}
+	for _, b := range m.begun {
+		b.at = b.at.Add(-2 * mediaBegunKept)
+	}
+	if m.goOn("9", "a"); len(m.begun) != 1 {
+		t.Fatalf("%d kept of players that nobody asks any more", len(m.begun))
 	}
 }

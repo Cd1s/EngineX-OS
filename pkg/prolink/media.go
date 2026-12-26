@@ -56,15 +56,47 @@ type MediaCache struct {
 	libraries map[string]mediaLibrary
 	resolved  map[string]mediaResolved
 	probes    map[string]mediaProbe
-	begun     mediaBegun
+	begun     map[string]*mediaBegun // by root
 	parses    atomic.Uint64
 }
 
 // mediaBegun is a library that did not come in one round. The next one reads on from there: from the start again, a large library on a slow
 // player would never be here, and the player would be read for as long as it plays.
 type mediaBegun struct {
-	root, stamp string
-	data        []byte
+	stamp string
+	data  []byte
+	at    time.Time
+}
+
+const (
+	mediaBegunMost = 4 // players that are read in turn; the one that waits longest gives way
+	mediaBegunKept = time.Minute
+)
+
+// goOn is what is here of the library of root, nothing when it is another one by now. Caller holds m.mu.
+func (m *MediaCache) goOn(root, stamp string) *mediaBegun {
+	now := time.Now()
+	b := m.begun[root]
+	if b == nil || b.stamp != stamp {
+		b = &mediaBegun{stamp: stamp}
+	}
+	b.at = now
+	if m.begun == nil {
+		m.begun = map[string]*mediaBegun{}
+	}
+	m.begun[root] = b
+	oldest := root
+	for r, other := range m.begun {
+		if now.Sub(other.at) > mediaBegunKept {
+			delete(m.begun, r)
+		} else if other.at.Before(m.begun[oldest].at) {
+			oldest = r
+		}
+	}
+	if len(m.begun) > mediaBegunMost {
+		delete(m.begun, oldest)
+	}
+	return b
 }
 
 func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, string, string) {
@@ -131,11 +163,9 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 	var data []byte
 	var lib *rekordbox.Library
 	if changed {
-		if m.begun.root != root || m.begun.stamp != stamp {
-			m.begun = mediaBegun{root: root, stamp: stamp}
-		}
-		data, err = c.FetchOn(ctx, export, "/"+remotePDB, m.begun.data, maxPDB)
-		m.begun.data = data
+		begun := m.goOn(root, stamp)
+		data, err = c.FetchOn(ctx, export, "/"+remotePDB, begun.data, maxPDB)
+		begun.data = data
 		if err != nil {
 			return nil, "", ""
 		}
@@ -203,7 +233,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			clear(m.libraries)
 		}
 		m.libraries[root] = mediaLibrary{version, lib}
-		m.begun = mediaBegun{}
+		delete(m.begun, root)
 	}
 	var analysis *rekordbox.Analysis
 	var title, artist string
