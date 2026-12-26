@@ -33,9 +33,10 @@ static struct value_link { char key[96]; uint32_t head[12]; struct engine_string
 static char got[96];
 static unsigned made_links, freed, looked_up;
 static const char *asker_path;
-static int real_property, properties_mark, asker_mark[8];
+static int real_property, properties_mark, properties_second, asker_mark[8];
+static void *properties_now = &properties_mark; // what the made links and the question belong to
 static void question_make(void **link, void *map, const struct engine_string *path) {
-    assert(map == &properties_mark && path->size == strlen(path->text) && made_links < 8);
+    assert(map == properties_now && path->size == strlen(path->text) && made_links < 8);
     struct value_link *l = &value_links[made_links++];
     snprintf(l->key, sizeof l->key, "%s", path->text);
     l->says = (struct engine_string){strdup(path->text), path->size, ""};
@@ -47,7 +48,7 @@ static void question_lead(void *link, const struct engine_string *path) {
     snprintf(l->leads, sizeof l->leads, "%s", path->text);
 }
 static void question_get(void **property, void *map, const struct engine_string *path) {
-    assert(map == &properties_mark && path->size == strlen(path->text));
+    assert(map == (void *)(uintptr_t)asker_mark[0] && path->size == strlen(path->text));
     looked_up++;
     snprintf(got, sizeof got, "%s", path->text);
     *property = &real_property;
@@ -92,7 +93,7 @@ static void questions(uchar *image, size_t page) {
     assert(!mprotect(image + site / page * page, page, PROT_READ | PROT_EXEC));
     __builtin___clear_cache((char *)image + site, (char *)image + site + 20);
 
-    static const char mixer[] = "/RemoteState/{00000000-0000-0000-8000-0595041400aa}", player[] = "/RemoteState/{8fba5ced-9381-4d5c-b334-5bf935b8e49e}";
+    static const char mixer[] = "/RemoteState/{00000000-0000-0000-8000-00059504141c}", player[] = "/RemoteState/{8fba5ced-9381-4d5c-b334-5bf935b8e49e}";
     static const char *const values[] = {"Track/CurrentBPM", "DeckIsMaster", "PlayState", "Track/LoopEnableState"};
     static const char *const others[] = {"/Engine/Deck3/PlayState", "/Engine/Deck12/PlayState", "/Engine/Deck2/Track/SongName", "/Engine/Deck1/PlayStat", "/Engine/Deck2/PlayStatePath", "/Engine/DeckCount", "/Engine/Deck1", "/Engine/Deck", "/Client/Preferences/PlayerJogColorA",
                                          "/Engine/Master/MasterTempo", "/Engine/Sync/Network/MasterStatus"};
@@ -103,7 +104,7 @@ static void questions(uchar *image, size_t page) {
     for (unsigned r = 0; r < sizeof roles / sizeof *roles; r++) {
         four_deck_route[0] = roles[r].a, four_deck_route[1] = roles[r].b;
         // Before anybody can ask, once: a link for each value of a layer that is not Engine's own deck of that number.
-        memset(layer_links, 0, sizeof layer_links), memset(value_links, 0, sizeof value_links), made_links = 0;
+        layer_links_of = NULL, memset(value_links, 0, sizeof value_links), made_links = 0;
         layer_links_make(&properties_mark);
         assert(made_links == 4 * (unsigned)((roles[r].first != '1') + (roles[r].second != '2')));
         const unsigned links = made_links;
@@ -136,6 +137,35 @@ static void questions(uchar *image, size_t page) {
             checks++;
         }
     }
+    // The preferences made a second time (Engine does not do that today). With other properties: until our links are made there too, a question gets Engine's
+    // own answer, not a name that nobody has; then the new links. Back in the first ones Engine's own answer again. With the same properties nothing is made twice.
+    four_deck_route[0] = 1, four_deck_route[1] = 3; // player 2: both layers have links
+    layer_links_of = NULL, memset(value_links, 0, sizeof value_links), made_links = 0;
+    static const char name[] = "/Engine/Deck1/PlayState";
+    const struct engine_string path = {name, sizeof name - 1, ""};
+    void *const maps[] = {&properties_mark, &properties_second};
+    layer_links_make(maps[0]);
+    layer_links_make(maps[0]);
+    assert(made_links == 8);
+    for (int second = 0; second < 2; second++) {
+        if (second) {
+            made_links = 0, memset(value_links, 0, sizeof value_links), properties_now = maps[1];
+            layer_links_make(maps[1]);
+            assert(made_links == 8 && layer_links_of == maps[1]);
+        }
+        for (int m = 0; m < 2; m++) {
+            asker_mark[0] = (int)(uintptr_t)maps[m];
+            got[0] = 0;
+            ask(image + site, &path, &frame[127], asker_mark);
+            if (m == second) assert((void *)(uintptr_t)frame[127 - 51] != &real_property && !strcmp(got, "/engine/Deck1/PlayState"));
+            else assert((void *)(uintptr_t)frame[127 - 51] == &real_property && !strcmp(got, name));
+            checks++;
+        }
+    }
+    asker_path = "/RemoteState/{0000"; // cut short: nobody we know
+    ask(image + site, &path, &frame[127], asker_mark);
+    assert((void *)(uintptr_t)frame[127 - 51] == &real_property && !strcmp(got, name));
+    checks++;
     printf("a mixer's questions about the two layers (#583): %u of them; anchor guards PASS\n", checks);
 }
 
@@ -187,7 +217,7 @@ static void beat(uchar *image, size_t page) {
     struct beat_message *message = (void *)(frame + 16);
     struct beat_deck decks[4] = {{1, 10, 101, 1000}, {2, 20, 102, 2000}, {3, 30, 103, 3000}, {4, 40, 104, 4000}};
     char mixer_unit[36] = {0}, player_unit[36] = {0};
-    memcpy(mixer_unit + 28, "\x80\0\x05\x95\x04\x14\0\xaa", 8);
+    memcpy(mixer_unit + 28, "\x80\0\0\x05\x95\x04\x14\x1c", 8);
     memcpy(player_unit + 20, "\xed\x5c\xba\x8f\x81\x93\x5c\x4d\xb3\x34\x5b\xf9\x35\xb8\xe4\x9e", 16);
     char almost_unit[36] = {0};
     almost_unit[27] = 1; // zeros but for the last byte that counts

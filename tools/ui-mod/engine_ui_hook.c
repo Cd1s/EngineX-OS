@@ -9743,12 +9743,16 @@ static const struct { const char *asked, *own; } layer_values[] = {
     {"Track/CurrentBPM", "CurrentBPM"}, {"DeckIsMaster", "DeckIsMaster"}, {"PlayState", "PlayState"}, {"Track/LoopEnableState", "Track/LoopEnableState"}};
 #define LAYER_VALUES (int)(sizeof layer_values / sizeof *layer_values)
 static void *layer_links[2][sizeof layer_values / sizeof *layer_values]; // ours for good, a restart makes new ones
+static void *layer_links_of; // the properties they were made in: the names exist nowhere else (Engine makes its preferences once, at its start)
 
 // In our 4-deck layout Deck2 is the other player's silent copy on player 1, and on player 2 Deck1 is one and Deck2 is its own Layer A. So for each of these
 // values there is a link that leads to the player's own layer. Engine sends an answer under the property's own path, and a link has one of its own (+0x30):
 // it is kept as /engine/Deck2/..., a name nobody else has, and says /Engine/Deck2/... to the mixer (mixer_question). They are made here, before anybody can
 // ask: making one tells every connection of a new property, and at the question that connection still holds its lock (Engine stood still for good).
 static void layer_links_make(void *properties) {
+    if (layer_links_of == properties) return;
+    memset(layer_links, 0, sizeof layer_links);
+    layer_links_of = properties;
     for (int layer = 0; layer < 2; layer++) {
         const int deck = layer_deck(layer);
         if (deck == layer) continue; // Engine's own names are right for this layer
@@ -9778,7 +9782,7 @@ static void layer_colours(char *preferences) {
         engine_link_make(&links[i], *(void **)(preferences + 0xc), &name);
         if (links[i]) engine_link_lead(links[i], &colour);
     }
-    if (mixer_question_jump[1] && !layer_links[0][0] && !layer_links[1][0]) layer_links_make(*(void **)(preferences + 0xc));
+    if (mixer_question_jump[1]) layer_links_make(*(void **)(preferences + 0xc));
 }
 
 AZ04_EXEMPT("hardware N/A: player-only (standalone players); 32-bit consoles don't have the players' 4-deck layout either")
@@ -9802,8 +9806,11 @@ A32_ONLY static void prepare_layer_colours(uintptr_t base, size_t page) {
 }
 
 // #583: a question of another unit, at the one call that looks up the asked value. A mixer's question about Deck1 or Deck2 finds the link that was made for it
-// (layer_links_make) by its name with a small e; nothing else happens here: no lock, nothing made. Only for a mixer, whose id begins with zeros as no other
-// unit's does: the other player asks for the same names and wants the copies. What a mixer writes, the faders, does not come this way (scHandFaders).
+// (layer_links_make) by its name with a small e; nothing else happens here: no lock, nothing made. The other player asks for the same names and wants the
+// copies, so this is for a mixer alone. It is known by its id: the first 8 of the 16 bytes are zero. That is from a published recording of a real one
+// (00000000 0000 0000 8000 00059504141c, DN-X1800Prime, software JM08; github.com/chrisle/stagelinq-pcap, SC6000/sc6000_boot_2022-09-03_01.pcap); a player's
+// id is random. A program of somebody else with such an id would hear of this player's own two layers, as of a stock player, and of nothing worse.
+// What a mixer writes, the faders, does not come this way (scHandFaders).
 static void (*property_get)(void **property, void *properties, const struct engine_string *path); // 0x16f2238
 static void (*node_path)(struct engine_string *path, const void *node); // 0x1708690
 static void (*engine_string_end)(struct engine_string *text); // 0x3b2744
@@ -9813,7 +9820,7 @@ static void mixer_question(void **property, void *properties, const struct engin
     const size_t digit = sizeof deck - 1;
     char name[64];
     struct engine_string link_name = {name, path->size, ""};
-    if (path->size > digit + 2 && path->size < sizeof name && !memcmp(path->text, deck, digit) && path->text[digit + 1] == '/' &&
+    if (properties == layer_links_of && path->size > digit + 2 && path->size < sizeof name && !memcmp(path->text, deck, digit) && path->text[digit + 1] == '/' &&
         (path->text[digit] == '1' || path->text[digit] == '2')) {
         const int layer = path->text[digit] - '1';
         for (int v = 0; v < LAYER_VALUES; v++) {
@@ -9858,7 +9865,7 @@ A32_ONLY static void prepare_mixer_question(uintptr_t base, size_t page) {
 // #583: the second way such a mixer hears of a player's two layers, about 30 times a second: BeatInfo, tempo and place in the beat, one entry for each deck.
 // A stock player has two of them. In our 4-deck layout they are four, and the first two are not this player's Layers A and B: a mixer is told of these two
 // alone, in a message that Engine's own function packs. The other player gets all four, its silent copies follow them. This is the thread that sends it:
-// the id of a unit is a plain field, no lock is taken.
+// the id of a unit is a plain field of the listener, which Engine holds and reads here itself, no lock is taken.
 struct beat_deck { double beat, beats, tempo, place; };
 struct beat_message { int kind; int64_t at; int decks; char mark; struct beat_deck *deck, *end, *room; };
 struct engine_bytes { void *data; char *text; uint32_t size; }; // QByteArray
@@ -9867,7 +9874,7 @@ static void (*beat_out)(void *line, const struct engine_bytes *packed, int now);
 static void (*engine_bytes_end)(struct engine_bytes *bytes); // 0x3b4e94
 
 static void mixer_beat(void *line, const struct engine_bytes *packed, const struct beat_message *all, const char *listener) {
-    static const char mixer[8]; // an id that begins with zeros, as in mixer_question
+    static const char mixer[8]; // the zeros its id begins with, as in mixer_question
     const char *unit = *(const char *const *)(listener + 8);
     if (!unit || memcmp(unit + 20, mixer, sizeof mixer) || all->kind != 2 || all->decks != 4 || all->end - all->deck != 4) {
         beat_out(line, packed, 1);
