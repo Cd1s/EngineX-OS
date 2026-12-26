@@ -86,9 +86,12 @@ static int plain_mix(unsigned d) { /* every part is on: Engine plays the track i
     PUT(sas[d], build->ls_sas_active_src_off, uint32_t, !all);
     return all;
 }
+static void fx_pad(unsigned d, unsigned k);
+static int press_inside; /* set: the FX pad comes while Engine reads the next block, and the other sound device has counted one of its own just before */
 static int engine_read(void *self, float *const *ch, uint32_t channels, int64_t start, uint32_t n) {
     unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
     (void)channels;
+    if (press_inside) { press_inside = 0; sfx_ticks++; fx_pad(d, VOCAL); }
     static float in[8][MIX];
     int64_t pos = start - track_at;
     if (plain_mix(d)) {
@@ -333,6 +336,7 @@ static float match(unsigned k, uint32_t from, uint32_t n, int64_t first, float *
 enum { P = 50 * READ }; /* and where in it the pad is pressed */
 static unsigned the_part = VOCAL;
 static void s_press(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, the_part); play(d, s, 14 * BEAT, READ); }
+static void s_press_inside(unsigned d, struct song *s) { play(d, s, P, READ); press_inside = 1; play(d, s, 3 * BEAT, READ); }
 static void s_plain(unsigned d, struct song *s) { play(d, s, P, READ); press(d, the_part, 0); play(d, s, 3 * BEAT, READ); press(d, the_part, 0); play(d, s, BEAT, READ); }
 static void s_back(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); fx_pad(d, 0); play(d, s, BEAT, READ); press(d, BASS, 0); play(d, s, BEAT, READ); }
 static void s_back_plain_pad(unsigned d, struct song *s) { play(d, s, P, READ); press(d, DRUMS, 0); fx_pad(d, 0); play(d, s, 40 * READ, READ); press(d, 0, 0); play(d, s, BEAT, READ); }
@@ -429,6 +433,9 @@ static void test_press(void) {
         only(-1);
     }
     the_part = VOCAL;
+    both(s_press_inside);
+    float g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "a press while the deck reads a block, after another block was counted: first repeat %.4f, %.4f left over", g, rest);
     puts("press: 12 repeats one beat apart, the others bit for bit the same, no step at the edges");
 }
 

@@ -8434,7 +8434,8 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
 static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now, float *l, float *r, uint32_t frames) {
     const unsigned cuts = __atomic_load_n(&d->cuts, __ATOMIC_ACQUIRE);
     unsigned want = __atomic_load_n(&d->want, __ATOMIC_ACQUIRE);
-    if (want && d->ticks - __atomic_load_n(&d->want_tick, __ATOMIC_RELAXED) > 2 * SFX_STOOD_STILL) { // that press never took the part out
+    // Below 0: the press came after this block had begun, and another block was counted in between (a second sound device has a thread of its own).
+    if (want && (int)(d->ticks - __atomic_load_n(&d->want_tick, __ATOMIC_RELAXED)) > 2 * SFX_STOOD_STILL) { // that press never took the part out
         __atomic_fetch_and(&d->want, ~want, __ATOMIC_ACQ_REL);
         want = 0;
     }
