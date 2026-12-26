@@ -39,6 +39,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#590, Auto Mix: a deck whose song was played before is free; SYNC lit by the DJ; one line in the log** | `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `tools/az01-packer/auto-mix-driver.py` | 1394–1396 | e32afa06b, 6ff9ba7f2 | its reporter's Mixstream Pro Go |
 | **A drive that is missing from Source, a song without its cues after a load while the drive was out (found while hunting)** | `tools/ui-mod/engine_ui_hook.c`, `tools/az01-packer/*-sandbox.sh` | 1397 | 52f34f0d2, f18d81db3 | none reported by an owner |
 | **Loudness values found again by the file: only for their own songs, and measured at the first LOAD (discussion 554; found by the last reading)** | `pkg/webui/track_gain_refind.go`, `track_gain_queue.go`, `pkg/analyzer/loudness_*.go` | 1398–1399 | 234be1a9c | none reported by an owner |
+| **A damaged beat grid or overview no longer takes the unit down** | `tools/ui-mod/field_guard.h`, `engine_ui_hook.c` | 1400 | 897b372e8, ac1ba65c8, bc8ca4985, f994199d0, 097ceede4 | none reported by an owner |
 
 ## 1b. Deferred to the next update
 
