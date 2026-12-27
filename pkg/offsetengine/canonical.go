@@ -33,6 +33,7 @@ var (
 	ErrNotExact        = errors.New("offsetengine: automatic transfer requires exact timelines")
 	ErrDifferentRate   = errors.New("offsetengine: timelines have different sample rates")
 	ErrDifferentStream = errors.New("offsetengine: timelines refer to different streams")
+	ErrGap             = errors.New("offsetengine: the timeline has a gap or a jump in this stretch")
 )
 
 // What the samples of a stream are. One file has several streams: the rule tables of this package count in the raw decode, the analyzer in
@@ -247,6 +248,48 @@ func (t CanonicalTimeline) MapAt(p int64) (int64, bool) {
 		return 0, false
 	}
 	return stream, true
+}
+
+// ShiftBetween returns the one shift (stream minus program) that holds for every position from first to last, both included. The beats
+// between two anchors of a grid are counted evenly, so a gap or another shift between them is refused although both ends have a place.
+func (t CanonicalTimeline) ShiftBetween(first, last int64) (int64, error) {
+	if t.Status != StatusExact {
+		return 0, ErrNotExact
+	}
+	if err := t.Validate(); err != nil {
+		return 0, err
+	}
+	if first > last {
+		first, last = last, first
+	}
+	stream, ok := t.MapAt(first)
+	if _, end := t.MapAt(last); !ok || !end {
+		return 0, ErrOutsideTimeline
+	}
+	shift, ok := subInt64(stream, first)
+	if !ok {
+		return 0, ErrOutsideTimeline
+	}
+	next := first
+	for _, s := range t.Segments {
+		end, _ := addInt64(s.ProgramStart, s.Length)
+		if end <= next {
+			continue
+		}
+		if d, ok := subInt64(s.StreamStart, s.ProgramStart); s.ProgramStart > next || !ok || d != shift {
+			return 0, ErrGap
+		}
+		if last < end {
+			return shift, nil
+		}
+		next = end
+	}
+	return 0, ErrGap
+}
+
+func subInt64(a, b int64) (int64, bool) {
+	d := a - b
+	return d, (d <= a) == (b >= 0)
 }
 
 // Inverse returns the stream-to-program map. It preserves both coordinate
