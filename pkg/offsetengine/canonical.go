@@ -35,6 +35,23 @@ var (
 	ErrDifferentStream = errors.New("offsetengine: timelines refer to different streams")
 )
 
+// What the samples of a stream are. One file has several streams: the rule tables of this package count in the raw decode, the analyzer in
+// what FFmpeg hands out. Named after the file alone the two were one stream for Transfer, and a rekordbox position of an ordinary LAME MP3
+// came out 2257 samples off, as an exact answer.
+const (
+	RawDecode    = "raw-decode"    // every frame, the tag frame included, nothing trimmed
+	FFmpegDecode = "ffmpeg-decode" // after FFmpeg's own trims (4.4.3 or later)
+)
+
+// StreamOf names the samples that one decode of a file gives. file identifies the file itself, best by a hash of its content; without it
+// there is no identity, and no map is built.
+func StreamOf(file, decode string) string {
+	if file == "" {
+		return ""
+	}
+	return file + "#" + decode
+}
+
 // Segment maps ProgramStart+t to StreamStart+t for 0 <= t < Length.
 // Coordinates are sample frames, not interleaved channel-sample indices.
 type Segment struct {

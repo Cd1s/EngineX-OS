@@ -37,7 +37,8 @@ type TimelineInfo struct {
 // results become OUT_OF_MODEL and are intentionally not auto-transferable.
 // streamSamples must be the measured raw-decoder length for this file; a
 // header probe alone cannot invent it. The adapter subtracts the measured
-// leading trim to obtain the program window length.
+// leading trim to obtain the program window length. streamID names the file;
+// the map's own identity adds that its stream is FFmpeg's decode of it.
 func (t TimelineInfo) CanonicalTimeline(streamID string, streamSamples int64) (offsetengine.CanonicalTimeline, error) {
 	if streamID == "" {
 		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: empty stream identity")
@@ -58,7 +59,7 @@ func (t TimelineInfo) CanonicalTimeline(streamID string, streamSamples int64) (o
 		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: trim %d consumes stream length %d", trim, streamSamples)
 	}
 	return offsetengine.NewStaticCanonicalTimeline(
-		streamID,
+		offsetengine.StreamOf(streamID, offsetengine.FFmpegDecode),
 		t.SampleRate,
 		programSamples,
 		trim,
