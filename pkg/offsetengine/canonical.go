@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"sort"
+	"strings"
 )
 
 // CanonicalSchema identifies the strict JSON representation of a canonical map.
@@ -311,6 +313,9 @@ func (t *CanonicalTimeline) UnmarshalJSON(data []byte) error {
 	if err := rejectDuplicateJSON(data); err != nil {
 		return err
 	}
+	if err := rejectForeignNames(data); err != nil {
+		return fmt.Errorf("%w: JSON: %v", ErrInvalidTimeline, err)
+	}
 	type segmentWire struct {
 		ProgramStart *int64 `json:"program_start"`
 		StreamStart  *int64 `json:"stream_start"`
@@ -382,6 +387,46 @@ func (t *CanonicalTimeline) UnmarshalJSON(data []byte) error {
 	}
 	*t = value
 	return nil
+}
+
+// rejectForeignNames compares every field name letter by letter. encoding/json, with DisallowUnknownFields too, takes a name that is
+// written in another case for the same field, and the last one wins: beside "status":"AMBIGUOUS" a second "STATUS":"EXACT" turned an
+// uncertain map into one that is applied by itself.
+func rejectForeignNames(data []byte) error {
+	fields, err := namedFields(data, reflect.TypeOf(CanonicalTimeline{}))
+	if err != nil {
+		return err
+	}
+	var segments []json.RawMessage
+	if raw, ok := fields["segments"]; ok {
+		if err := json.Unmarshal(raw, &segments); err != nil {
+			return err
+		}
+	}
+	for i, s := range segments {
+		if _, err := namedFields(s, reflect.TypeOf(Segment{})); err != nil {
+			return fmt.Errorf("segment %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func namedFields(data []byte, of reflect.Type) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for i := 0; i < of.NumField(); i++ {
+		name, _, _ := strings.Cut(of.Field(i).Tag.Get("json"), ",")
+		known[name] = true
+	}
+	for name := range fields {
+		if !known[name] {
+			return nil, fmt.Errorf("unknown field %q", name)
+		}
+	}
+	return fields, nil
 }
 
 func ensureEOF(dec *json.Decoder) error {
