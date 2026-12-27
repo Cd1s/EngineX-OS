@@ -1,8 +1,12 @@
 // Package offsetengine converts time positions between the audio timelines of different decoders of the same file.
 //
-// A decoder's timeline differs from another's only by how many leading samples each one drops or inserts, so every
-// timeline here is one number per file: the trim, in samples, that a decoder takes off the raw decode of all frames
-// (tag frames included, no gapless handling). The trim is a sum of structural atoms that the file header states:
+// The legacy decoder-rule tables below still describe the measured leading trim as one number per file. New code that
+// needs a position-preserving contract should use CanonicalTimeline, which carries stream identity, sample rate,
+// coordinate windows and piecewise segments. A canonical map can represent a discontinuity in the middle of a track;
+// it refuses to invent a position for a gap.
+//
+// The legacy trim is the number of leading samples a decoder takes off the raw decode of all frames (tag frames
+// included, no gapless handling). The trim is a sum of structural atoms that the file header states:
 //
 //	F  the leading Xing/Info/VBRI tag frame (1152 or 576 samples)
 //	D  the encoder delay from a LAME/Lavf/Lavc extension
