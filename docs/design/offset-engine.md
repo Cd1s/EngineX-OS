@@ -42,6 +42,11 @@ does not replace the legacy rules yet; it is the safe foundation for future full
 empty segment list; an `EXACT` or `BOUNDED` map may not, so no producer needs to invent a fake position for an unmeasured
 case.
 
+A stream identity names one sequence of samples, not one file. The rule tables count in the raw decode of all frames, the
+analyzer in what FFmpeg hands out after its own trims, so each producer adds its kind of decode to the file's identity
+(`StreamOf`) and `Transfer` refuses to mix them. Field names in the JSON count letter by letter. `ShiftBetween` gives the
+one shift of a whole stretch, or refuses it.
+
 Which atoms a decoder drops depends on the header *class*: tag kind, extension family, CRC protection, and for MP4
 which priming sources are present and in what box order (`Facts.Class`). A `Timeline` is an ordered list of
 `Rule{Class, Trim, Status, Evidence}`:
