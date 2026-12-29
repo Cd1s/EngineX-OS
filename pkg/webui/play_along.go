@@ -213,7 +213,7 @@ func (a *alongSongs) playing(path string) *alongSong {
 	var over, current *alongSong // prefer the newest live download when names overlap
 	for _, x := range a.songs {
 		x.mu.Lock()
-		it, lost := slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
+		it, lost := !x.whole && slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
 		x.mu.Unlock()
 		if it && !lost && (current == nil || x.asked.After(current.asked)) {
 			current = x

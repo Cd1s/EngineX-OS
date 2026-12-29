@@ -143,6 +143,7 @@ func (s *Server) carryPrepared(ctx context.Context, uris []string, official stri
 	if mine != nil {
 		note.remember(mine)
 		note.Base.Copy = prepDigest(*mine)
+		note.rememberAnalysis(mine)
 	}
 	note.compared(*source, copyPath, sound.shift)
 	if err := handOver(copyPath, note, stemsCarryKeys(copyPath), statements); err != nil {
@@ -154,10 +155,12 @@ func (s *Server) carryPrepared(ctx context.Context, uris []string, official stri
 
 // carryOn is a load of a pair that was noted: what the DJ has set on the streamed row since goes to the copy, if the copy is as it was.
 func (s *Server) carryOn(ctx context.Context, note *stemsPair, row, mine *perfRow, copies []perfRow, copyPath string, streams []string) {
+	fresh := note.analysisChanged(mine)
 	note.settle(copyPath, row, mine)
 	theirs, held := prepDigest(*row), prepDigest(*mine)
 	was := note.Base.Copy
-	note.freshBanks(held)
+	note.freshBanks(held, fresh)
+	note.rememberAnalysis(mine)
 	switch {
 	case !workChanged(theirs, note.Base.Stream) || !analysed(row):
 	case workChanged(held, note.Base.Copy):
@@ -730,8 +733,8 @@ func stemsCarrySQL(source perfRow, copies []perfRow, sound stemsSound) (statemen
 			regrid, after.beat = true, beat
 			set = append(set, "beatData="+sqlBlob(beat))
 		}
-		fmt.Fprintf(&out, "UPDATE PerformanceData SET %s WHERE trackId=@ID AND trackId=%d AND (SELECT uuid FROM Information)=%s AND quickCues IS %s AND loops IS %s",
-			strings.Join(set, ", "), c.id, sqlText(c.uuid), sqlBlob(c.cues), sqlBlob(c.loops))
+		fmt.Fprintf(&out, "UPDATE PerformanceData SET %s WHERE trackId=@ID AND trackId=%d AND (SELECT uuid FROM Information)=%s AND trackData IS %s AND quickCues IS %s AND loops IS %s",
+			strings.Join(set, ", "), c.id, sqlText(c.uuid), sqlBlob(c.track), sqlBlob(c.cues), sqlBlob(c.loops))
 		if loopBlob != nil {
 			fmt.Fprintf(&out, " AND activeOnLoadLoops IS %s", sqlNumber(c.activeLoops))
 		}

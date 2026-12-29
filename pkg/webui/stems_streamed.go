@@ -39,6 +39,14 @@ func (g *tidalGateway) streamedCopy(uri string, deck bool) string {
 			ref, own = g.ownRow(id)
 		}
 		if own {
+			if id < idFirst && g.hasRealAuth() {
+				rows := g.libraryRows(context.Background(), id)
+				if slices.ContainsFunc(rows, func(row providers.Track) bool {
+					return !alike(ref.track, row) || !sameLength(ref.track, row)
+				}) {
+					return ""
+				}
+			}
 			return g.s.stemmedPathAt(ref.track, ref.gen)
 		}
 	}

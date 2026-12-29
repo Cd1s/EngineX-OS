@@ -222,7 +222,7 @@ func (r alongReader) next(p []byte) (int, error) {
 			}
 			a.proved = turn
 		}
-		if err != nil {
+		if errors.Is(err, errAlongOther) {
 			return 0, err
 		}
 		if size > 0 && a.at == size {
@@ -241,6 +241,9 @@ func (r alongReader) next(p []byte) (int, error) {
 			if e != nil && e != io.EOF {
 				return 0, e // the card or the memory, not the line
 			}
+		}
+		if err != nil {
+			return 0, err
 		}
 		if err := alongPause(r.ctx, moved, alongLook); err != nil {
 			return 0, err

@@ -141,6 +141,9 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	if v.StemsComputers != stemsComputersAll { // and for #548
 		delete(all, "stemsComputers")
 	}
+	if !v.PlaylistButtons { // r10 does not know this post-r10 setting; its default must stay absent
+		delete(all, "playlistButtons")
+	}
 	if v.ShowStemsSource { // and for #594
 		delete(all, "showStemsSource")
 	}

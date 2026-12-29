@@ -303,3 +303,35 @@ func TestStemsCarryStreamKey(t *testing.T) {
 		t.Fatalf("key %s", got)
 	}
 }
+
+func TestStemsCarryFreshAnalysisDoesNotDeleteBanks(t *testing.T) {
+	p := &stemsPair{}
+	p.Base.Copy.Hot[0], p.Base.Copy.Hot[1] = "old-1", "old-2"
+	p.Base.Copy.Loops[0] = "old-loop"
+	p.freshBanks(stemsWork{Hot: [8]string{"new-1"}, Loops: [8]string{"new-loop"}}, true)
+	if p.Base.Copy.Hot != [8]string{} || p.Base.Copy.Loops != [8]string{} || p.Base.Copy.Active != 0 {
+		t.Fatalf("fresh analysis retained old banks: %+v", p.Base.Copy)
+	}
+}
+
+func TestStemsCarryFreshAnalysisDoesNotDeleteUnchangedPads(t *testing.T) {
+	d := newCarryDeck(t, carrySong(carryLen))
+	d.loadCopy(t)
+	d.carry() // settle the first hand-over and record the original analysis
+	freshTrack := carryTrackData(t, carryLen+1)
+	freshBeat := carryBeats(t, carryLen+1, 0)
+	d.exec(t, d.own, "UPDATE PerformanceData SET trackData=?, beatData=?, quickCues=?, loops=? WHERE trackId=1",
+		freshTrack, freshBeat, carryCues(t, map[int]float64{5: 80000}, 0, false), carryLoops(nil))
+	d.s.carryBack(d.copyPath)
+	if d.streamStatements() == "" {
+		t.Fatal("fresh analysis did not hand the new pad back")
+	}
+	got := d.loadStream(t)
+	hot, _, loops, _ := prepared(t, got)
+	if hot[5] != 80000 || hot[1] != carryHot[1] || hot[2] != carryHot[2] || hot[8] != carryHot[8] {
+		t.Fatalf("fresh analysis deleted pads: %v", hot)
+	}
+	if len(loops) != len(carryLoop) {
+		t.Fatalf("fresh analysis deleted loops: %v", loops)
+	}
+}

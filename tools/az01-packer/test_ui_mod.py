@@ -5421,6 +5421,18 @@ says([[3, 3000]], 50, {id: 'net://a/STICK/other.wav'}); assert.equal(own[3], und
 assert.deepEqual(presses, []);
 """)
 
+    def test_name_and_colour_changes_reconcile_independently(self):
+        self.js(self.OWN_DECK + r"""
+cue(1, 1000);
+says([[1, 1000, 'Remote', '#00ff00']]);
+own[1].n = 'Local name';
+says([[1, 1000, 'Remote again', '#ff0000']]);
+assert.equal(own[1].n, 'Local name'); assert.equal(own[1].c, '#ff0000');
+own[1].n = 'Remote again'; own[1].c = '#0000ff';
+says([[1, 1000, 'Remote final', '#ffff00']]);
+assert.equal(own[1].n, 'Remote final'); assert.equal(own[1].c, '#0000ff');
+""")
+
     def test_a_copy_still_takes_the_other_players_cues_as_they_are(self):
         self.js(self.OWN_DECK + r"""
 cue(1, 1000); cue(3, 3000);

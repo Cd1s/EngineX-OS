@@ -51,8 +51,10 @@ type stemsPair struct {
 	CopyUUID string `json:"copyUuid"`
 	CopyID   int64  `json:"copyId"`
 	// Shift counts samples and is valid only for this stream analysis and copy.
-	Shift    int64  `json:"shift"`
-	SoundKey string `json:"soundKey,omitempty"`
+	Shift         int64  `json:"shift"`
+	SoundKey      string `json:"soundKey,omitempty"`
+	AnalysisTrack string `json:"analysisTrack,omitempty"`
+	AnalysisBeat  string `json:"analysisBeat,omitempty"`
 	// Base is what the rows held when last alike; Next what they will hold once the statements that wait for To have run.
 	Base stemsSides  `json:"base"`
 	Next *stemsSides `json:"next,omitempty"`
@@ -104,6 +106,22 @@ func (p *stemsPair) remember(mine *perfRow) {
 	if mine != nil {
 		p.CopyUUID, p.CopyID = mine.uuid, mine.id
 	}
+}
+
+func analysisDigest(data []byte) string {
+	sum := sha1.Sum(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *stemsPair) rememberAnalysis(mine *perfRow) {
+	if mine == nil {
+		return
+	}
+	p.AnalysisTrack, p.AnalysisBeat = analysisDigest(mine.track), analysisDigest(mine.beat)
+}
+
+func (p *stemsPair) analysisChanged(mine *perfRow) bool {
+	return mine != nil && p.AnalysisTrack != "" && (p.AnalysisTrack != analysisDigest(mine.track) || p.AnalysisBeat != analysisDigest(mine.beat))
 }
 
 func analysed(r *perfRow) bool { return r != nil && len(r.track) > 0 && len(r.beat) > 0 }
@@ -158,12 +176,12 @@ func (p *stemsPair) settle(copyPath string, stream, mine *perfRow) {
 
 // A fresh analysis can clear a whole bank. Start that bank over, so that
 // setting the next pad cannot turn the missing ones into deletions either.
-func (p *stemsPair) freshBanks(held stemsWork) {
-	if held.Hot == [8]string{} {
-		p.Base.Copy.Hot = held.Hot
+func (p *stemsPair) freshBanks(held stemsWork, fresh bool) {
+	if fresh || held.Hot == [8]string{} {
+		p.Base.Copy.Hot = [8]string{}
 	}
-	if held.Loops == [8]string{} {
-		p.Base.Copy.Loops, p.Base.Copy.Active = held.Loops, held.Active
+	if fresh || held.Loops == [8]string{} {
+		p.Base.Copy.Loops, p.Base.Copy.Active = [8]string{}, 0
 	}
 }
 
@@ -365,9 +383,11 @@ func (s *Server) carryBack(copyPath string) {
 		}
 		return
 	}
+	fresh := note.analysisChanged(mine)
 	note.remember(mine)
+	note.rememberAnalysis(mine)
 	was := note.Base.Copy
-	note.freshBanks(held)
+	note.freshBanks(held, fresh)
 	if !workChanged(held, note.Base.Copy) {
 		if was != note.Base.Copy {
 			if err := saveStemsPair(copyPath, note); err != nil {

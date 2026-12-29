@@ -113,7 +113,7 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         self.assertIn("id: scFourDeckRoleEntry", e)
         self.assertIn('objectName: "EngineX_FourDeckRole"', e)
         self.assertIn('text: "Deck Role"', e)
-        self.assertIn('(root.scRoleConflict & 10) === 8 ? "1" : "13", (root.scRoleConflict & 20) === 16 ? "2" : "24", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]', e)
+        self.assertIn('((root.scRoleOccupied || root.scRoleConflict) & 10) === 8 ? "1" : "13", ((root.scRoleOccupied || root.scRoleConflict) & 20) === 16 ? "2" : "24", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]', e)
         self.assertIn('root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]', e)
         self.assertIn('root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting', e)
         self.assertIn("currentValue: roleIdx >= 0 ? values[roleIdx] : \"\"", e)
@@ -545,9 +545,15 @@ const single1 = makeUnit(true, '1', '1', true, true);
 assert.equal(single1.roleRow().currentValue, '1');
 single1.roleRow().select(1);
 assert.deepEqual(single1.restarts, ['fourDeckRole=13']);
+// A peer on deck 3 must also be considered when the current role is 2+4 and the chosen role would be 1+3.
+const prospective = makeUnit(true, '24', '24', true, true);
+prospective.root.scRoleOccupied = 1 << 3;
+prospective.roleRow().select(1);
+assert.deepEqual(prospective.restarts, ['fourDeckRole=1']);
 // Four players, one deck each: the third one has deck 3, both are warned, and a tap on 1 leaves deck 3 to it.
 const four = makeUnit(true, '13', '13', true, true);
 four.root.scRoleConflict = four.root.scRoleConflictMask('13', [3], [{{ deck: 3, src: 3 }}]);
+four.root.scRoleOccupied = 1 << 3;
 assert.equal(four.root.scRoleConflictLabel, '3');
 four.roleRow().select(1);
 assert.deepEqual(four.restarts, ['fourDeckRole=1']);

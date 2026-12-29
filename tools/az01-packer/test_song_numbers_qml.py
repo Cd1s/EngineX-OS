@@ -250,7 +250,7 @@ const UUID = {usb: '11111111-2222-3333-4444-555555555555', sd: '66666666-7777-88
 let drives = {};  // library number -> {name, uuid, songs: Set of the drive's own numbers}
 const address = (library, song) => {
     const d = drives[library];
-    return d && d.songs.has(song) ? `file:///media/${d.name}/Music/${d.name}-${song}.mp3?databaseUuid=${d.uuid}&trackId=${song}%20${d.uuid}&uri=#` : '';
+    return d && d.songs.has(song) ? `file://${encodeURI(`/media/${d.name}/Music/${d.name}-${song}.mp3`).replace(/#/g, '%23')}?databaseUuid=${d.uuid}&trackId=${song}%20${d.uuid}&uri=#` : '';
 };
 const split = id => [Number(BigInt(id) / STRIDE), Number(BigInt(id) % STRIDE)];
 let selected = [], list = [], selectionFails = false, byNumber = 0, numbers = 0, answers = 0;
@@ -453,7 +453,10 @@ for (const library of [32, 40, 64, 200, 1000]) for (const song of [1, 2, 3, 8, 4
     assert.equal(hit.uid, want, `the Stems Manager's request at library ${library}`);
     assert.equal(hit.pin.uri, file(song));
 }
-// below 32 nothing is new, and no file is needed
+// A folder file on another drive skips a stale low-slot copy and finds the matching drive.
+world([[16, 'OLD', UUID.usb, [1, 2, 3]], [40, 'USB', UUID.usb, [1, 2, 3]]]);
+assert.equal(scStemRowId(UUID.usb, 3, '/media/USB/Music/USB-3.mp3').uid, exact(40, 3));
+// Unit storage has no /media mount and keeps the low-slot answer.
 world([[16, 'USB', UUID.usb, [1, 2, 3]]]);
 assert.equal(scStemRowId(UUID.usb, 3).uid, String(Number(exact(16, 3))));
 assert.equal(scMgrMaps(request(3)).uid, String(Number(exact(16, 3))));
@@ -469,6 +472,14 @@ world([[40, 'USB', UUID.usb, [1, 14, 4001]]]);
 assert.equal(scStemRowId(UUID.usb, 4001, file(4001)).uid, exact(40, 4001));
 world([[40, 'USB', UUID.usb, [1]]]);
 assert.equal(scStemRowId(UUID.usb, 1, file(1)), null);
+world([[40, 'MY STICK', UUID.usb, [1, 2, 3, 4]]]);
+assert.equal(scStemRowId(UUID.usb, 3, '/media/MY STICK/Music/MY STICK-3.mp3').uid, exact(40, 3));
+world([[40, 'Björk #1', UUID.usb, [1, 2, 3, 4]]]);
+assert.equal(scStemRowId(UUID.usb, 3, '/media/Björk #1/Music/Björk #1-3.mp3').uid, exact(40, 3));
+const nfd = 'Björk #1'.normalize('NFD');
+assert.equal(scStemRowId(UUID.usb, 3, `/media/${nfd}/Music/song.mp3`).uid, exact(40, 3));
+world([[16, 'az01-internal', UUID.usb, [1, 2, 3]]]);
+assert.equal(scStemRowId(UUID.usb, 3, '/media/az01-internal/Music/song.mp3').uid, exact(16, 3));
 world([[40, 'USB', UUID.usb, [1, 2, 3, 4]]]);
 assert.equal(scStemRowId(UUID.usb, 3, '/media/OTHER/Music/x.mp3'), null);
 assert.equal(scStemRowId(UUID.usb, 3, [{root: '/media/OTHER/Engine Library', uri: '/media/OTHER/x.mp3'}]), null);

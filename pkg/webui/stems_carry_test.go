@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net/http/httptest"
@@ -902,5 +903,30 @@ func TestStemsCarryNeverMixesSampleRates(t *testing.T) {
 	d.s.carryBack(d.copyPath)
 	if got := hotOf(t, d.loadStream(t)); !reflect.DeepEqual(got, carryHot) {
 		t.Fatalf("44.1 kHz cue written at 96 kHz: %v", got)
+	}
+}
+
+func TestStemsCarryCopyAnalysisGuard(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", changed), func(t *testing.T) {
+			d := newCarryDeck(t, carrySong(carryLen))
+			d.exec(t, d.own, "UPDATE PerformanceData SET trackData=?, beatData=? WHERE trackId=1", d.source.track, d.source.beat)
+			d.carry()
+			if d.statements() == "" {
+				t.Fatal("no initial carry statement")
+			}
+			if changed {
+				other := carryTrackData(t, carryLen+1)
+				d.exec(t, d.own, "UPDATE PerformanceData SET trackData=? WHERE trackId=1", other)
+			}
+			d.fill(t, d.own, stemsCarryKey(d.copyPath), "uuid-own", 1)
+			row := d.row(t, false)
+			if changed && len(row.cues) != 0 {
+				t.Fatal("analysis mismatch wrote cues")
+			}
+			if !changed && len(row.cues) == 0 {
+				t.Fatal("matching analysis did not write cues")
+			}
+		})
 	}
 }

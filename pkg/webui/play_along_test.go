@@ -1211,7 +1211,7 @@ func TestAlongNewSongOwnsNameAndID(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := &alongSong{names: []string{name}, ids: []int64{7}, lost: true}
-	newSong := &alongSong{names: []string{name}, ids: []int64{7}, whole: true, asked: time.Now()}
+	newSong := &alongSong{names: []string{name}, ids: []int64{7}, asked: time.Now()}
 	a := &alongSongs{songs: map[string]*alongSong{"old": old, "new": newSong}}
 	old.a, newSong.a = a, a
 	a.mu.Lock()
@@ -1251,5 +1251,45 @@ func TestAlongHasDeckOnlyWhileSongIsWanted(t *testing.T) {
 				t.Fatalf("hasDeck() = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestAlongWholeReplacementIsNotPlayedAsComing(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "same.mp3")
+	old := &alongSong{lost: true}
+	whole := &alongSong{names: []string{name}, whole: true}
+	a := &alongSongs{songs: map[string]*alongSong{"old": old, "whole": whole}}
+	if got := a.playing(name); got != nil {
+		t.Fatalf("whole replacement selected as coming song: %p", got)
+	}
+	if err := a.hold(t.Context(), name); err != nil {
+		t.Fatalf("whole replacement hold = %v", err)
+	}
+	whole.whole = false
+	if got := a.playing(name); got != whole {
+		t.Fatalf("coming replacement = %p, want %p", got, whole)
+	}
+}
+
+func TestAlongBrokenPartialDrainsBeforeError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "partial.mp3")
+	data := bytes.Repeat([]byte("a"), 200000)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newAlongSource()
+	a.comes(path, 300000)
+	r := a.reader(t.Context())
+	buf := make([]byte, 100000)
+	if n, err := r.Read(buf); n != len(buf) || err != nil {
+		t.Fatalf("first read %d %v", n, err)
+	}
+	a.end(errors.New("line stopped"))
+	if n, err := r.Read(buf); n != len(buf) || err != nil || !bytes.Equal(buf, data[100000:]) {
+		t.Fatalf("partial read %d %v", n, err)
+	}
+	if _, err := r.Read(buf); err == nil || err.Error() != "line stopped" {
+		t.Fatalf("terminal result %v", err)
 	}
 }
