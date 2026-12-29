@@ -30,6 +30,7 @@ const assert = require("node:assert/strict")
 const root = globalThis
 const scShadowEmptyObject = {}
 const deck = (o) => Object.assign({
+	"/Track/TrackNetworkPath": {string: "/media/Card/fixture.mp3"},
 	"/SyncMode": {string: "BeatOrBarSync"}, "/DeckIsMaster": {state: true}, "/PlayState": {state: true}, "/Track/SongLoading": {state: false},
 	"/Track/TrackLength": {unnormalized: 44100 * 200}, "/Track/SampleRate": {value: 44100}, "/Track/SetSongPosition": {value: 0},
 	"/SpeedRange": {i: 0, entries: ["8%", "16%", "50%"], get string() { return this.entries[this.i] }, set index(v) { this.i = v }, get index() { return this.i }},
@@ -45,7 +46,7 @@ function scSyncStemsEqChannel() {}
 const presses = []
 function scPress(path) { presses.push(path) }
 var scLinkFollowDeck = 0, scLinkLeads = "", scLinkFollowSpeed = -1, scLinkFollowTimer = {restart() {}}
-const follow = o => scLinkFollow(Object.assign({leads: "CDJ 1"}, o)) // as stream-sync says it while the CDJ is MASTER
+const follow = o => scLinkFollow(Object.assign({leads: "CDJ 1"}, o), [{deck: o.deck, net: "/media/Card/fixture.mp3"}]) // as stream-sync says it while the CDJ is MASTER
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a}, not ${b}`)
 """
 
@@ -103,6 +104,42 @@ follow({deck: 1, pitch: 5, jump: 2, positionMs: 199990, at: t - 40})
 assert.equal(set.value, 0.9, "not beyond the end")
 follow({deck: 1, pitch: 5, jump: 3, positionMs: -30, at: t})
 assert.equal(set.value, 0.9, "nor before the start")
+""")
+
+    def test_the_live_deck_can_veto_a_delayed_seek(self):
+        self.run_js(r"""
+const original = "/media/Card/Deck track.mp3"
+let tag = 10
+const unwanted = []
+for (const [key, value] of [
+    ["/Track/LoopEnableState", {state: true}],
+    ["/ExternalScratchWheelTouch", {state: true}],
+    ["/PlatterUserAction", {state: true}],
+    ["/SyncMode", {string: "TempoSync"}],
+    ["/Track/TrackNetworkPath", {string: "/media/Card/Another song.mp3"}],
+]) {
+    decks = {1: deck({"/Track/TrackNetworkPath": {string: original}}), 2: deck()}
+    const tracksAtPost = [{deck: 1, net: original}]
+    const reply = JSON.stringify({follow: {deck: 1, pitch: 3, leads: "CDJ 1", jump: ++tag, positionMs: 60000, at: Date.now()}})
+    const here = decks[1]["/Track/SetSongPosition"], previous = decks[1][key]
+    decks[1][key] = value // changed after the report went out, before its response
+    scApplyLiveStemsReply(reply, tracksAtPost)
+    if (here.value !== 0) unwanted.push(key + ": stale jump was applied")
+    if (key === "/SyncMode") near(decks[1]["/Speed"].value, 0.5 + 3 / 16, 1e-9, "the live tempo-only mode still takes the pitch")
+    here.value = 0
+    decks[1][key] = previous
+    scApplyLiveStemsReply(reply, tracksAtPost)
+    if (here.value !== 0) unwanted.push(key + ": skipped jump was replayed")
+}
+assert.deepEqual(unwanted, [])
+const fresh = {deck: 1, pitch: 3, leads: "CDJ 1", jump: ++tag, positionMs: 60000, at: Date.now()}
+scApplyLiveStemsReply(JSON.stringify({follow: fresh}), [{deck: 1, net: original}])
+near(decks[1]["/Track/SetSongPosition"].value, 0.3, 0.002, "an unchanged deck still takes a fresh seek")
+// A four-deck full post (and its heartbeats) put TrackUri before TrackNetworkPath.
+const uri = "streaming://fixture?trackId=1"
+decks[1]["/Track/TrackUri"] = {string: uri}
+scApplyLiveStemsReply(JSON.stringify({follow: {...fresh, jump: ++tag, positionMs: 70000, at: Date.now()}}), [{deck: 1, net: uri}], true)
+near(decks[1]["/Track/SetSongPosition"].value, 0.35, 0.002, "the matching streamed four-deck report still takes a seek")
 """)
 
     def test_the_last_word(self):

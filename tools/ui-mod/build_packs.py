@@ -4152,21 +4152,26 @@ SERVICES_MAIN = """
 		const pref = scSyncPref && scSyncPref.translator ? String(scSyncPref.translator.string || "") : ""
 		return /tempo/i.test(mode) || /tempo/i.test(pref) ? 1 : /bar/i.test(pref) ? 3 : 2
 	}
-	function scLinkFollow(f) {
+	function scLinkFollow(f, sent, shadow) {
 		const d = f.deck
 		if (!(d >= 1 && d <= 4) || !isFinite(f.pitch)) return
 		const g = p => root.scTr("/Engine/Deck" + d + p) || scShadowEmptyObject
 		const range = g("/SpeedRange"), speed = g("/Speed"), last = !f.leads
+		const sync = scSyncTo(g("/SyncMode")), jump = f.jump && f.jump !== scLinkFollowJump
+		if (jump) scLinkFollowJump = f.jump // a rejected order must not seek on a later reply
 		// The last word: the CDJ's tempo stays, without what was there to bring the beat back, unless the DJ (or the restored tempo of the song) moved it since.
 		if (last) { scLinkFollowDeck = 0; if (Math.abs(speed.value - scLinkFollowSpeed) > 1e-5) return }
-		if (!last && !scSyncTo(g("/SyncMode")) || !g("/DeckIsMaster").state || !g("/PlayState").state || g("/Track/SongLoading").state || scGlideOn[d] || scDvsOn[d]) return
+		if (!last && !sync || !g("/DeckIsMaster").state || !g("/PlayState").state || g("/Track/SongLoading").state || scGlideOn[d] || scDvsOn[d]) return
 		if (scSyncGuardPct > 0 && Math.abs(f.pitch) > scSyncGuardPct) return // Sync Guard, as for a deck of ours that leads
 		if (!last) { scLinkLeads = f.leads; scLinkFollowDeck = d; scLinkFollowTimer.restart() }
-		if (f.jump && f.jump !== scLinkFollowJump) {
-			scLinkFollowJump = f.jump
+		if (jump && !last && sync > 1 && !g("/Track/LoopEnableState").state && !g("/ExternalScratchWheelTouch").state && !g("/PlatterUserAction").state) {
+			const asked = sent && sent.find(o => o && o.deck === d)
+			const net = g("/Track/TrackNetworkPath").string || "", uri = g("/Track/TrackUri").string || ""
+			// Stock sends the path and URI separately; the four-deck report uses the URI first.
+			const same = asked && (shadow ? asked.net && asked.net === (uri || net) : (net || uri) && net === asked.net && uri === (asked.streamUri || ""))
 			const ms = g("/Track/TrackLength").unnormalized / g("/Track/SampleRate").value * 1000, set = g("/Track/SetSongPosition")
 			const to = f.positionMs + (Date.now() - f.at) * (1 + f.pitch / 100)
-			if (ms > 0 && to > 0 && to < ms) {
+			if (same && ms > 0 && to > 0 && to < ms) {
 				set.value = to / ms
 				// Moved like that Engine gives the lead to another deck that plays with SYNC, and this one keeps the tempo alone. Asked for it again it
 				// leads as before, and Engine puts the other one on its beat.
@@ -4187,10 +4192,10 @@ SERVICES_MAIN = """
 		if (most > 0 && Math.abs(speed.value - to) * 2 * most > 0.002) speed.value = Math.max(0, Math.min(1, to))
 		scLinkFollowSpeed = speed.value
 	}
-	function scApplyLiveStemsReply(text) {
+	function scApplyLiveStemsReply(text, sent, shadow) {
 		try {
 			const v = JSON.parse(text)
-			if (v && v.follow && typeof scLinkFollow === "function") scLinkFollow(v.follow)
+			if (v && v.follow && typeof scLinkFollow === "function") scLinkFollow(v.follow, sent, shadow)
 			if (v && v.liveStemsMask !== undefined) {
 				const next = v.liveStemsMask & 15
 				if (next !== scLiveStemsMask) {
@@ -4320,7 +4325,7 @@ SERVICES_MAIN = """
 			x = new XMLHttpRequest() // kept: one object for good
 			x.onreadystatechange = function() {
 				if (x.readyState === 4) {
-					if (x.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(x.responseText)
+					if (x.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(x.responseText, root.scDeckClockOut, false)
 					if (root.scDeckClockDirty) {
 						root.scDeckClockDirty = false
 						if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
@@ -5361,7 +5366,7 @@ SERVICES_MAIN = """
 			post.onreadystatechange = function() {
 				if (post.readyState !== 4) return
 				if (post.status === 409) root.scShadowPostFull = true
-				else if (post.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(post.responseText)
+				else if (post.status === 200 && typeof root.scApplyLiveStemsReply === "function") root.scApplyLiveStemsReply(post.responseText, root.scShadowSent, true)
 			}
 		}
 		if (post.readyState > 0 && post.readyState < 4) {

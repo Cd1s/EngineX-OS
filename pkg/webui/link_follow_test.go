@@ -215,6 +215,26 @@ func syncBesideACDJ(t *testing.T, four bool) {
 	if d := off(); math.Abs(d-want) > 15 {
 		t.Errorf("PLAY with SYNC on: %.1f ms beside the CDJ's beat, %.0f expected; told %+v", d, want, o)
 	}
+	// Keep the page's last applied order across two fresh stream-sync followers.
+	jumped = 0
+	for restart := range 2 {
+		time.Sleep(20 * time.Millisecond) // separate service starts on the clock
+		s.shadow.mu.Lock()
+		s.shadow.follow = linkFollow{}
+		s.shadow.mu.Unlock()
+		at0 = time.Now()
+		ms = (leadAt(at0) + .32) * 60000 / track
+		order := report(syncBeat, false)
+		if order == nil || order.Jump == 0 {
+			t.Fatalf("service run %d sent no first jump: %+v", restart, order)
+		}
+		last, n := jumped, jumps
+		obey(order)
+		obey(order) // a second copy of this actual order must not move the song again
+		if jumps != n+1 {
+			t.Fatalf("service run %d sent jump %d after the page last applied %d; applied %d times, want 1", restart, order.Jump, last, jumps-n)
+		}
+	}
 	// Without the CDJ's MASTER the deck is on its own again, at the CDJ's tempo.
 	ms -= 20
 	for until := time.Now().Add(3 * time.Second); time.Now().Before(until) && math.Abs(track*(1+pitch/100)-leadBPM) < 0.01; time.Sleep(100 * time.Millisecond) {

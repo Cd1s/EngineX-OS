@@ -31269,8 +31269,8 @@ assert.deepEqual([low(4).value, mode(4)], [0.5, 1], "a model without LINE");
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)
-        self.assertIn('root.scApplyLiveStemsReply(x.responseText)', m)
-        self.assertIn('root.scApplyLiveStemsReply(post.responseText)', m)
+        self.assertIn('root.scApplyLiveStemsReply(x.responseText, root.scDeckClockOut, false)', m)
+        self.assertIn('root.scApplyLiveStemsReply(post.responseText, root.scShadowSent, true)', m)
         self.assertIn('const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))', m)
 
         old_root = bp.ROOT

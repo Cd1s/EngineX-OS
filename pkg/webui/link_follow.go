@@ -27,7 +27,7 @@ type followOrder struct {
 	Deck  int     `json:"deck"`
 	Pitch float64 `json:"pitch"`           // percent, of the song's own tempo
 	Leads string  `json:"leads,omitempty"` // who is MASTER, for the header of the deck: "CDJ 1". Absent in the last one
-	// Jump counts the times the deck had to go somewhere else; with a new one it has to be at PositionMS (Engine's place in the song) at the
+	// Jump identifies a seek; with a new one the deck has to be at PositionMS (Engine's place in the song) at the
 	// time At, and goes on from there with the pitch above.
 	Jump       int     `json:"jump,omitempty"`
 	PositionMS float64 `json:"positionMs,omitempty"`
@@ -82,7 +82,12 @@ func (s *Server) followLink(decks []deckState, d *deckState, now time.Time) *fol
 	l.even = pitch - l.f.Pull()
 	o := &followOrder{Deck: d.Deck, Pitch: pitch, Leads: leadsAs(beside.Name, beside.Player)}
 	if jump != 0 && !d.Loop { // out of a loop it would not come back
-		l.jumps++
+		const maxJumpID = 1<<31 - 1 // the page stores the last applied ID in a signed QML int
+		if l.jumps == 0 {
+			// Engine can keep the last applied ID across a restart of stream-sync.
+			l.jumps = int(uint64(now.UnixMilli()) % maxJumpID)
+		}
+		l.jumps = l.jumps%maxJumpID + 1
 		l.moved = now
 		o.Jump, o.PositionMS, o.At = l.jumps, d.PositionMS+jump, d.At
 	}
