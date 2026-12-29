@@ -61,6 +61,7 @@ type dbSnapshotMeta struct {
 	MP3GridStamp     string `json:"mp3_grid_stamp,omitempty"`
 	MP3GridCursor    string `json:"mp3_grid_cursor,omitempty"`
 	SavedAt          string `json:"saved_at"`
+	SongsPartial     bool   `json:"songs_partial,omitempty"`
 }
 
 type dbSnapshotManifest struct {
@@ -2375,6 +2376,12 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		return
 	}
 	counted := countedLibrary{hdr: liveHdr, stats: stats}
+	var inRound bool
+	if r != nil && r.songsRoundKnown {
+		inRound = r.songsInRound
+	} else {
+		inRound = checkedInRound(mount, counted.stats.UUID)
+	}
 
 	if hasManifest && manifest.Current != nil {
 		prev := *manifest.Current
@@ -2398,6 +2405,18 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			} else if afterHdr != counted.hdr {
 				deferMount(r, "the library changed during snapshot check")
 				return
+			}
+			// The round can finish without changing the database. Allow the next
+			// round to use this generation as its anchor without copying it again.
+			if prev.SongsPartial && !inRound {
+				updated := manifest
+				updated.Current = cloneSnapshotMeta(manifest.Current)
+				updated.Current.SongsPartial = false
+				if updated.Populated != nil && updated.Populated.File == updated.Current.File {
+					updated.Populated = cloneSnapshotMeta(updated.Populated)
+					updated.Populated.SongsPartial = false
+				}
+				_ = writeSnapshotManifestAtomic(mount, updated)
 			}
 			return
 		}
@@ -2569,6 +2588,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		MP3GridStamp:     curStamp,
 		MP3GridCursor:    curCursor,
 		SavedAt:          snapshotNowFn().Format(time.RFC3339),
+		SongsPartial:     inRound,
 	}
 	newManifest := dbSnapshotManifest{
 		Version: 2,
@@ -2586,7 +2606,14 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		newManifest.DeletionFenceUUID = counted.stats.UUID
 	}
 	if hasManifest && manifest.Current != nil && manifest.Current.UUID == counted.stats.UUID && manifest.Current.File != newGen.File {
-		newManifest.Previous = cloneSnapshotMeta(manifest.Current)
+		// A copy made during the round can have damage in a row not yet checked.
+		// Rotate that copy out first, not the anchor that can repair the row.
+		prev := manifest.Current
+		if prev.SongsPartial && manifest.Previous != nil && manifest.Previous.UUID == counted.stats.UUID &&
+			manifest.Previous.File != newGen.File && snapshotGenFilePresent(mount, *manifest.Previous) {
+			prev = manifest.Previous
+		}
+		newManifest.Previous = cloneSnapshotMeta(prev)
 	}
 	if counted.stats.Tracks > 0 || counted.stats.Playlists > 0 {
 		newManifest.Populated = cloneSnapshotMeta(&newGen)

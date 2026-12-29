@@ -214,6 +214,161 @@ func TestAVeryLargeLibraryComesInTurns(t *testing.T) {
 	}
 }
 
+func TestCoverlessSlowLibraryAdvancesScanCursor(t *testing.T) {
+	coverless := func(t *testing.T, songs int) string {
+		t.Helper()
+		mount, path := checkedLibrary(t, songs)
+		db, err := OpenContext(context.Background(), path, false)
+		check(t, err)
+		mustExec(t, db, `UPDATE Track SET albumArtId=NULL`)
+		mustExec(t, db, `DELETE FROM AlbumArt WHERE id>1`)
+		check(t, db.Close())
+		return mount
+	}
+	defer func(a time.Duration) { songsShare = a }(songsShare)
+	songsShare = 1 // reproduce a page consuming the song budget, without relying on disk speed
+	t.Run("resume", func(t *testing.T) {
+		mount := coverless(t, 600)
+		for i, want := range []int64{250, 500, 0} {
+			r := insert(t, mount)
+			mem := readChecked(mount, "test-library-uuid")
+			t.Logf("insertion %d: songs left=%v, cursor=%d, known entries=%d", i+1, r.SongsLeft, mem.from, len(mem.known))
+			if mem.from != want || i < 2 && !r.SongsLeft {
+				t.Errorf("insertion %d: cursor=%d, songs left=%v; want cursor=%d", i+1, mem.from, r.SongsLeft, want)
+			}
+			if i == 2 && len(mem.known) != 600 {
+				t.Errorf("completed round knows %d songs, want 600", len(mem.known))
+			}
+		}
+	})
+	t.Run("small", func(t *testing.T) {
+		mount := coverless(t, 20)
+		insert(t, mount)
+		absent := func() {
+			t.Helper()
+			if _, err := os.Stat(checkedPath(mount)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a complete small scan should not keep a cache: %v", err)
+			}
+		}
+		absent()
+		readChecked(mount, "test-library-uuid").save(false, false)
+		if mem := readChecked(mount, "test-library-uuid"); !mem.behind {
+			t.Error("the deferred step was not recorded for a small library")
+		}
+		insert(t, mount)
+		absent()
+	})
+}
+
+func TestPartialScanKeepsBackupFromBeforeRound(t *testing.T) {
+	originalShare := songsShare
+	defer func() { songsShare = originalShare }()
+	manifest := func(t *testing.T, mount string) dbSnapshotManifest {
+		t.Helper()
+		m, ok, err := loadSnapshotManifest(mount)
+		if err != nil || !ok || m.Current == nil {
+			t.Fatalf("missing snapshot generation: ok=%v err=%v", ok, err)
+		}
+		files, err := filepath.Glob(filepath.Join(snapshotDir(mount), "m.db.gen-*"))
+		if err != nil || len(files) > 2 {
+			t.Fatalf("retained %d generation files, want at most two: %v", len(files), err)
+		}
+		return m
+	}
+	edit := func(t *testing.T, path, sql string) {
+		t.Helper()
+		db, err := Open(path, false)
+		check(t, err)
+		mustExec(t, db, sql)
+		check(t, db.Close())
+	}
+	cues := func(t *testing.T, path string) []byte {
+		t.Helper()
+		db, err := Open(path, true)
+		check(t, err)
+		defer db.Close()
+		var b []byte
+		check(t, db.QueryRow(`SELECT quickCues FROM PerformanceData WHERE trackId=600`).Scan(&b))
+		return b
+	}
+	for _, tc := range []struct {
+		name           string
+		deferSave, del bool
+	}{{name: "mount"}, {name: "guardian", deferSave: true}, {name: "intentional_deletion", del: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			songsShare = originalShare
+			mount, path := checkedLibrary(t, 700)
+			pass := func() Report {
+				if !tc.deferSave {
+					return insert(t, mount)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				r, err := HealMountWithOptions(ctx, mount, MountOptions{DataOnly: true, DeferSnapshot: true})
+				if err != nil || !r.Healthy || r.BaseHealDeferred {
+					t.Fatalf("guardian heal: %+v, %v", r, err)
+				}
+				PublishMountSnapshot(ctx, mount, &r)
+				return r
+			}
+			pass()
+			original := manifest(t, mount).Current.Generation
+			want := cues(t, path)
+			if len(want) <= 8 || !readable(want) {
+				t.Fatal("fixture has no readable cues for track 600")
+			}
+			songsShare = 1
+			editBlob(t, path, 600, "quickCues", []byte{0, 0, 0, 9, 1})
+			for i, cursor := range []int64{250, 500, 0} {
+				if i == 1 {
+					edit(t, path, `UPDATE Track SET title='edited' WHERE id=1`)
+					if tc.del {
+						edit(t, path, `DELETE FROM Track WHERE id=2`)
+					}
+				}
+				r := pass()
+				m := manifest(t, mount)
+				if m.Previous == nil {
+					t.Fatal("no previous generation")
+				}
+				t.Logf("insert %d: current=%d previous=%d restored=%d", i+1, m.Current.Generation, m.Previous.Generation, r.ValuesRestored)
+				if got := readChecked(mount, "test-library-uuid").from; got != cursor {
+					t.Fatalf("insert %d: cursor=%d, want %d", i+1, got, cursor)
+				}
+				if i < 2 && (m.Current.Generation != original+uint64(i)+1 || r.ValuesRestored != 0) {
+					t.Fatalf("insert %d did not publish before reaching the damaged row", i+1)
+				}
+				if tc.del && i == 1 && (m.MinAutoRestoreGen != m.Current.Generation || isAutoRestoreEligible(m, *m.Previous)) {
+					t.Fatalf("automatic restore could undo the intentional deletion: %+v", m)
+				}
+				if i == 2 && (r.ValuesRestored != 1 || !bytes.Equal(cues(t, path), want)) {
+					t.Fatal("track 600 did not recover its original cues")
+				}
+			}
+		})
+	}
+	t.Run("advance_after_unchanged_completion", func(t *testing.T) {
+		songsShare = originalShare
+		mount, path := checkedLibrary(t, 700)
+		insert(t, mount)
+		songsShare = 1
+		edit(t, path, `UPDATE Track SET title='first edit' WHERE id=1`)
+		insert(t, mount)
+		edit(t, path, `UPDATE Track SET title='second edit' WHERE id=1`)
+		insert(t, mount)
+		latest := manifest(t, mount).Current.Generation
+		insert(t, mount) // finishes the first round without copying the unchanged database
+		if got := manifest(t, mount).Current.Generation; got != latest {
+			t.Fatalf("unchanged completion made generation %d, had %d", got, latest)
+		}
+		edit(t, path, `UPDATE Track SET title='next round' WHERE id=1`)
+		insert(t, mount)
+		if got := manifest(t, mount).Previous; got == nil || got.Generation != latest {
+			t.Fatalf("next round should retain generation %d, got %+v", latest, got)
+		}
+	})
+}
+
 // The steps over the songs and the covers have a share of an insertion's time. What they do not get to is left to the next one,
 // which begins where they ended, and the upkeep behind them runs. Before, the whole time went to them, at every insertion, for nothing.
 func TestSongsAndCoversGoOnAtTheNextInsertion(t *testing.T) {

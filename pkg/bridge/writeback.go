@@ -118,8 +118,9 @@ type noted struct {
 }
 
 type recordUpdate struct {
-	hash string
-	tags bool
+	hash  string
+	tags  bool
+	stars bool
 }
 
 type recordHashes map[string]map[rbstate.LibraryKind]recordUpdate
@@ -130,8 +131,9 @@ func applyRecordHashes(snap *rbstate.Snapshot, hashes recordHashes) {
 			for i := range t.Refs {
 				if update, ok := byKind[t.Refs[i].Kind]; ok {
 					t.Refs[i].RecordHash = update.hash
-					if t.WriteBackPending != 0 && update.tags {
-						t.Refs[i].PartialTags = true
+					if t.WriteBackPending != 0 {
+						t.Refs[i].PartialTags = t.Refs[i].PartialTags || update.tags
+						t.Refs[i].PartialStars = t.Refs[i].PartialStars || update.stars
 					}
 				}
 			}
@@ -689,6 +691,7 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 				if targets == 0 {
 					for i := range t.Refs {
 						t.Refs[i].PartialTags = false
+						t.Refs[i].PartialStars = false
 					}
 				}
 			}

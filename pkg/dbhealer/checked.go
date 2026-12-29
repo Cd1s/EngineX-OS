@@ -90,6 +90,12 @@ func readChecked(root, uuid string) *checked {
 	return c
 }
 
+// checkedInRound reports whether a multi-insertion song scan is still underway.
+func checkedInRound(root, uuid string) bool {
+	c := readChecked(root, uuid)
+	return c.from > 0 || c.behind
+}
+
 // knows says whether this content was found in order before, and keeps that for the next time.
 func (c *checked) knows(key uint64) bool {
 	if c == nil {
@@ -134,9 +140,11 @@ func (c *checked) save(ended, whole bool) {
 	if slices.Equal(all, c.known) && c.from == c.was && c.behind == was {
 		return // as nearly always: nothing is written to the drive
 	}
-	if len(all) < checkedLeast {
-		if len(c.known) > 0 {
+	// A small cache can be skipped, but it must still carry unfinished scan progress.
+	if len(all) < checkedLeast && c.from == 0 && !c.behind {
+		if len(c.known) > 0 || c.was != 0 || was {
 			_ = os.Remove(checkedPath(c.root))
+			c.known, c.fine, c.was = nil, nil, 0
 		}
 		return
 	}

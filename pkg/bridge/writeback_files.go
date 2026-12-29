@@ -151,14 +151,14 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 	}
 
 	hashes := make(recordHashes, len(changes))
-	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags bool) {
+	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags, stars bool) {
 		if hash == "" {
 			return
 		}
 		if hashes[key] == nil {
 			hashes[key] = map[rbstate.LibraryKind]recordUpdate{}
 		}
-		hashes[key][kind] = recordUpdate{hash: hash, tags: tags}
+		hashes[key][kind] = recordUpdate{hash: hash, tags: tags, stars: stars}
 	}
 
 	var staged []*target
@@ -215,7 +215,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 						}
 						for _, ch := range changes {
 							if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && (ch.metadata[rbstate.DeviceLibrary] || ch.stars[rbstate.DeviceLibrary]) {
-								setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], true)
+								setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], ch.metadata[rbstate.DeviceLibrary], ch.stars[rbstate.DeviceLibrary])
 							}
 						}
 					}
@@ -279,7 +279,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 						updated = true
 					}
 					if updated {
-						setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta || wroteStars)
+						setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta, wroteStars)
 					}
 				}
 				if st, err := os.Stat(tmp); err == nil {

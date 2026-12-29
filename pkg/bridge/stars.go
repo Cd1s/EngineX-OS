@@ -30,7 +30,7 @@ func starChanges(row dbCandidate, refs map[rbstate.LibraryKind]rekordbox.Track) 
 		if !ok || tr.ID != ref.ID || row.track.Rating < 0 || tr.Rating == row.stars {
 			continue
 		}
-		if row.starsEdit || row.track.WriteBackPending != 0 && ref.PartialTags && ref.RecordHash != "" && ref.RecordHash == tr.RecordHash {
+		if row.starsEdit || row.track.WriteBackPending != 0 && ref.PartialStars && ref.RecordHash != "" && ref.RecordHash == tr.RecordHash {
 			out[ref.Kind] = true
 		}
 	}

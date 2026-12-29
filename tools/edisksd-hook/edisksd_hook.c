@@ -488,22 +488,26 @@ static int kept_library(const char *root,char out[PATH_MAX]);
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
-// stick whose view is up. Count whole generations only until we cover the
-// deficit. Continue comparing dates for the LRU, within the same seed budget.
+// stick whose view is up, and never the library kept for a full drive.
+// Count whole generations only until we cover the deficit. Continue comparing
+// dates for the LRU, within the same seed budget.
 static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
                              char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
     struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;
+    char root[PATH_MAX],kept[PATH_MAX];
     while((e=readdir(d))) {
         if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
         struct owned_view *live=find_view(NULL,e->d_name);if(live){free(live);continue;}
         int id=openat(dirfd(d),e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(id<0)continue;
+        const char *keep=NULL;
+        if(!path_join(root,sizeof root,cache,e->d_name)&&!kept_library(root,kept))keep=strrchr(kept,'/')+1;
         DIR *g=fdopendir(id);if(!g){close(id);continue;}struct dirent *l;
         while((l=readdir(g))) {
             if(budget(deadline))break;
             struct stat st;char path[PATH_MAX];
-            if(!seeded_ok(l->d_name)||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
+            if(!seeded_ok(l->d_name)||(keep&&!strcmp(l->d_name,keep))||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
             if(snprintf(path,sizeof path,"%s/%s/%s",cache,e->d_name,l->d_name)>=(int)sizeof path)continue;
             if(total&&*total<deficit) {
                 int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);

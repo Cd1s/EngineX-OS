@@ -458,6 +458,94 @@ func TestStarsWriteBackThroughAPull_567(t *testing.T) {
 	}
 }
 
+func TestPartialStarsWriteKeepsIndependentTags(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		undo, tags bool
+	}{
+		{name: "stars_keep_classic_comment"},
+		{name: "undo_partial_stars_keeps_classic_comment", undo: true},
+		{name: "tags_keep_classic_stars", tags: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := stick(t)
+			classic, one := [5]byte{3, 0, 0, 0, 0}, [5]byte{3, 0, 0, 0, 0}
+			if tc.tags {
+				classic[0] = 4
+			}
+			starsExport(t, m, classic, 0)
+			starsOneLibrary(t, m, one, 0)
+			pdb := filepath.Join(m, starsPDB)
+			if !tc.tags {
+				raw, err := rekordbox.RewritePDBMetadata(mustReadFile(t, pdb), map[uint32]rekordbox.Metadata{1: {Comment: "Classic only"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(pdb, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mountNow(t, m, MountOptions{OnDemand: true})
+			if r := writeBack(t, m); r.FilesUpdated != 0 || r.PendingTargets != 0 {
+				t.Fatalf("baseline: %+v", r)
+			}
+			wantStars, wantComment := 5, "Classic only"
+			if tc.tags {
+				db := openStickDB(t, m)
+				_, err := db.Exec(`UPDATE Track SET comment='Deck edited' WHERE pdbImportKey IN (1,101)`)
+				db.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantStars, wantComment = 4, "Deck edited"
+			} else {
+				onUnit(t, m, 1, 100)
+			}
+			journal := filepath.Join(m, starsOne+"-journal")
+			testfixture.Write(t, m, starsOne+"-journal", []byte("busy"))
+			checkClassic := func(pass int, pending int) {
+				t.Helper()
+				r := writeBack(t, m)
+				if r.PendingTargets != pending || pending != 0 && r.OneLibraryUpdated {
+					t.Fatalf("pass %d: %+v", pass, r)
+				}
+				lib, err := rekordbox.ReadPDB(pdb)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tr := range lib.Tracks {
+					if tr.ID != 1 {
+						continue
+					}
+					t.Logf("pass %d: pending=%d classic rating=%d comment=%q", pass, r.PendingTargets, tr.Rating, tr.Comment)
+					if tr.Rating != wantStars || tr.Comment != wantComment {
+						t.Errorf("pass %d: got %d stars and %q, want %d stars and %q", pass, tr.Rating, tr.Comment, wantStars, wantComment)
+					}
+					return
+				}
+				t.Fatal("song 1 is missing from the classic library")
+			}
+			checkClassic(1, 1)
+			if tc.undo {
+				onUnit(t, m, 1, 60)
+				wantStars = 3
+			}
+			checkClassic(2, 1)
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+			checkClassic(3, 0)
+			oneStars, oneComment := wantStars, ""
+			if tc.tags {
+				oneStars, oneComment = 3, wantComment
+			}
+			if row := oneRows(t, m)[1]; row["rating"] != strconv.Itoa(oneStars) || row["djComment"] != oneComment {
+				t.Errorf("OneLibrary has %s stars and %q; want %d stars and %q", row["rating"], row["djComment"], oneStars, oneComment)
+			}
+		})
+	}
+}
+
 // exportLibrary.db cannot be written for now: export.pdb gets the stars, the other library when it can be, and a change taken back before
 // that reaches the one that had it.
 func TestStarsWaitForALibraryThatCannotBeWritten_567(t *testing.T) {

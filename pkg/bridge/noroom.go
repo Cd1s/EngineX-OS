@@ -83,8 +83,8 @@ func AskRoom(ctx context.Context, mount, kept string) (Room, error) {
 	}
 	need, fits := int64(0), RoomUsual
 	if kept != "" {
-		// Not over a history of the DJ's: the empty library's folder goes when the unit's takes its place.
-		if fits = RoomMove; hasHistory(ctx, dir) {
+		// The empty library's folder goes when the unit's takes its place, but never over history or recovery files.
+		if fits = RoomMove; hasHistory(ctx, dir) || hasOtherDatabaseFiles(dir) {
 			fits = RoomOwn
 		}
 		need, err = treeRoom(kept, cluster)
@@ -167,6 +167,42 @@ func hasHistory(ctx context.Context, dir string) bool {
 	return err != nil || some
 }
 
+// engineEmptyEntry reports files that Engine can leave in an empty library.
+// The live library and its history are checked separately before a move.
+func engineEmptyEntry(e fs.DirEntry) bool {
+	name := e.Name()
+	if name == "OverviewData" {
+		return e.IsDir()
+	}
+	if !e.Type().IsRegular() {
+		return false
+	}
+	for _, base := range []string{"m.db", "hm.db", "sm.db", "stm.db"} {
+		if name == base || name == base+"-journal" || name == base+"-wal" || name == base+"-shm" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasOtherDatabaseFiles reports whether replacing Database2 would also remove
+// a recovery file, queued edits or anything outside the usual empty-library files and notes.
+func hasOtherDatabaseFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if !engineEmptyEntry(e) && !(e.Type().IsRegular() && ownName(e.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
 // stickRoom is the drive's free space and the size of its clusters.
 func stickRoom(mount string) (free, cluster int64, ok bool) {
 	free, ok = stickFree(mount)
@@ -198,8 +234,11 @@ func treeRoom(root string, cluster int64) (n int64, err error) {
 	return n, err
 }
 
-// ownName: a file of the bridge in a stick's Database2. No name of Engine's or of the DJ's begins like that.
+// ownName: a file of the bridge in a stick's Database2, except snapshots kept for recovery.
 func ownName(name string) bool {
+	if strings.HasPrefix(name, asideState) {
+		return false
+	}
 	return strings.HasPrefix(name, ".rb-") || strings.HasPrefix(name, ".enginex-")
 }
 

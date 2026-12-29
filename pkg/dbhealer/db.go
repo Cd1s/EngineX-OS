@@ -78,6 +78,9 @@ type Report struct {
 	// Steps says which steps of a mount heal ran, for engine-guardian's log line. It is
 	// not part of the JSON.
 	Steps []HealStep `json:"-"`
+
+	songsRoundKnown bool
+	songsInRound    bool
 }
 
 const minDataOnlyProbeTimeout = 500 * time.Millisecond
@@ -2348,6 +2351,8 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		return r, err
 	}
 	ended = ctx.Err() == nil
+	r.songsRoundKnown = true
+	r.songsInRound = mem != nil && (mem.from > 0 || mem.behind || !ended)
 	lookedAtAll = ended && !r.BaseHealDeferred
 	checkAndQuarantineSidecars(ctx, mount, dbDir, &r)
 	// Settled here as well as on return: a library that was not compared, or that
