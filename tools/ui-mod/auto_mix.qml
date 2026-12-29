@@ -699,6 +699,7 @@
 	}
 	function scAmArmed(a, b, now) {
 		if (!scAmStands(a, b)) return
+		if (b.loading || !b.loaded || b.song !== scAm.bring) { scAmBack("another song on the free deck"); return }
 		if (scAm.heard[scAm.into].touched > scAm.chosen && (scAm.theirs || !scAm.ours[scAm.into])) { scAmBack("the DJ is at the next song"); return }
 		if (scAm.set && scAm.sought >= 0 && now - scAm.soughtAt > 300 && scAm.looks > scAmSureLooks && Math.abs(b.pos - scAm.sought) > 700) { scAm.heard[scAm.into].touched = now; scAm.heard[scAm.into].moved = true; delete scAm.ours[scAm.into]; scAmBack("the DJ is at the next song"); return }
 		scAm.looks++
