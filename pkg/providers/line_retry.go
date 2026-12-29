@@ -219,8 +219,10 @@ func resumable(c *http.Client, req *http.Request, resp *http.Response, drop cont
 		return
 	}
 	size, same := resp.ContentLength, resp.Header.Get("ETag")
+	validator := "ETag"
 	if !strings.HasPrefix(same, `"`) { // none, or a weak one, which cannot vouch for bytes
-		same = resp.Header.Get("Last-Modified")
+		validator = "Last-Modified"
+		same = resp.Header.Get(validator)
 	}
 	if same == "" { // nothing says it is still the same file
 		return
@@ -240,7 +242,16 @@ func resumable(c *http.Client, req *http.Request, resp *http.Response, drop cont
 			drop()
 			return nil, nil, err
 		}
-		if want := fmt.Sprintf("bytes %d-%d/%d", at, size-1, size); rest.StatusCode != http.StatusPartialContent || !strings.EqualFold(strings.TrimSpace(rest.Header.Get("Content-Range")), want) {
+		// If-Range is enforced by the origin; nevertheless a 206 that explicitly
+		// names a different representation must not be joined to our prefix.
+		got := rest.Header.Get(validator)
+		sameFile := got == "" || got == same
+		if !sameFile && validator == "Last-Modified" {
+			a, ae := http.ParseTime(same)
+			b, be := http.ParseTime(got)
+			sameFile = ae == nil && be == nil && a.Equal(b)
+		}
+		if want := fmt.Sprintf("bytes %d-%d/%d", at, size-1, size); !sameFile || rest.StatusCode != http.StatusPartialContent || !strings.EqualFold(strings.TrimSpace(rest.Header.Get("Content-Range")), want) {
 			rest.Body.Close()
 			drop()
 			return nil, nil, errNotTheRest
