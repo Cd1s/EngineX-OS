@@ -2230,9 +2230,9 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 		// A legacy baseline with no Synced digest is ambiguous, except
 		// for a proved partial undo or a freshly edited metadata digest.
 		knownLocalMetadataEdit := row.track.WriteBackPending != 0 && len(row.track.MetaDigest) > 0 && (unchangedMetadata || row.now.edit != row.track.Edit)
-		// Rebuilding the classic file would renumber pages without
-		// updating its extended companion. Keep those tags in Engine;
-		// cue and grid changes are still planned independently below.
+		// The classic file has an extended companion (exportExt.pdb, rekordbox 6
+		// and later), which would not be changed with it. Keep those tags in
+		// Engine; cue and grid changes are still planned independently below.
 		skipTags := takeOver && matchedAnyMeta && !knownLocalMetadataEdit
 		if protectPair && metaDiff && !skipTags {
 			*localOnly = true
