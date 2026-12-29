@@ -1,6 +1,7 @@
 package qmlpage
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -310,7 +311,7 @@ func TestCarryRunsBothStartHandlers(t *testing.T) {
 	ours := change(t, oldPage,
 		"    height: 40\n", "    height: 40\n    function load() {}\n    function drop() {}\n    Component.onCompleted: { if (!page.gap) return; load() }\n    Component.onDestruction: function() { drop() }\n")
 	said := func(step string) string {
-		return "catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") }"
+		return "catch (e) { try { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") } catch (logError) { try { console.warn(\"EngineX Mods: a " + step + " step failed (error details unavailable)\") } catch (ignored) {} } }"
 	}
 	got, r := carry(t, oldPage, theirs, ours)
 	if len(r.Left) != 0 {
@@ -346,5 +347,69 @@ func TestCarryRunsBothStartHandlers(t *testing.T) {
 	got, r = carry(t, old, change(t, old, "show(1)", "show(2)"), change(t, old, "show(1)", "show(3)"))
 	if len(r.Left) != 1 || strings.Contains(got, "show(3)") || !strings.Contains(got, "show(2)") {
 		t.Errorf("%q\n%s", r.Left, got)
+	}
+}
+
+func TestCarryLifecycleSurvivesFailureWhileLogging(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable for executing carried JavaScript")
+	}
+	for _, lifecycle := range []struct{ key, step string }{
+		{"Component.onCompleted", "start"},
+		{"Component.onDestruction", "stop"},
+	} {
+		t.Run(lifecycle.step, func(t *testing.T) {
+			key := lifecycle.key
+			theirs := change(t, oldPage, "    property int gap: 8\n", "    property int gap: 8\n    "+key+": later()\n")
+			ours := change(t, oldPage, "    height: 40\n", "    height: 40\n    "+key+": { throw thrown }\n")
+			got, r := carry(t, oldPage, theirs, ours)
+			if len(r.Left) != 0 {
+				t.Fatalf("left out: %q\n%s", r.Left, got)
+			}
+			p, err := parse(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var handler string
+			for _, m := range p.root.members {
+				if m.key == key {
+					_, handler, _ = strings.Cut(p.text(m.first, m.last), ":")
+					break
+				}
+			}
+			if handler == "" {
+				t.Fatalf("missing %s:\n%s", key, got)
+			}
+			for _, tc := range []struct {
+				name, value string
+				brokenLog   bool
+				fallback    bool
+			}{
+				{"null", "null", false, true},
+				{"undefined", "undefined", false, true},
+				{"getter", "({get fileName() { throw 1 }})", false, true},
+				{"coercion", "({toString() { throw 1 }})", false, true},
+				{"ordinary", "new Error('ordinary')", false, false},
+				{"logger", "new Error('logger')", true, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					script := "const events = []; const messages = []; const thrown = " + tc.value + ";\n" +
+						"const console = {warn(msg) { messages.push(msg); " +
+						map[bool]string{true: "throw new Error('logger failed');"}[tc.brokenLog] + " }};\n" +
+						"function later() { events.push('later'); }\n" +
+						"(function() { " + handler + " })();\n" +
+						"if (events.join(',') !== 'later') throw new Error('later Mod skipped');\n"
+					if tc.fallback {
+						script += "if (!messages.some(msg => msg.includes('error details unavailable'))) throw new Error('missing fallback');\n"
+					} else {
+						script += "if (!messages.some(msg => msg.includes('ordinary'))) throw new Error('lost ordinary diagnostic');\n"
+					}
+					if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+						t.Fatalf("%v: %s\n%s", err, out, got)
+					}
+				})
+			}
+		})
 	}
 }

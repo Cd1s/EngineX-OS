@@ -277,7 +277,9 @@ func (c *carrier) both(their, ours *member, what string) {
 		if p.word(i) == "function" || p.word(behind) == "=>" {
 			does = "(" + p.text(i, last) + ")();"
 		}
-		return "try { " + does + " } catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") }"
+		// Reporting an exception is itself fallible (null/undefined, getters or coercion, or the logger).
+		// Neither that failure nor a failed fallback may skip another Mod's lifecycle handler.
+		return "try { " + does + " } catch (e) { try { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") } catch (logError) { try { console.warn(\"EngineX Mods: a " + step + " step failed (error details unavailable)\") } catch (ignored) {} } }"
 	}
 	c.add(&edit{from: c.m.toks[their.first].start, to: c.m.toks[their.last].end,
 		text: their.key + ": {\n" + call(c.n, ours) + "\n" + call(c.m, their) + "\n}", what: what})
