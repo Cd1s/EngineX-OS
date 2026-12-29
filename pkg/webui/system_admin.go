@@ -1106,22 +1106,21 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	if mountPoint == "" {
 		mountPoint = filepath.Join(s.mediaRoot(), name)
 	}
-	var mountPointErr error
-	mountPoint, mountPointErr = directMediaChild(s.mediaRoot(), mountPoint)
-	if mountPointErr != nil {
-		fail(w, http.StatusBadRequest, mountPointErr)
-		return
+	enabled := in.Enabled == nil || *in.Enabled
+	// The place is looked at when something is to be mounted there. An entry that is switched off is only kept.
+	if enabled {
+		place, err := directMediaChild(s.mediaRoot(), mountPoint)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		mountPoint = place
 	}
 	if proto == "sftp" {
 		if err := validSFTPUsername(strings.TrimSpace(in.Username)); err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-	}
-
-	enabled := true
-	if in.Enabled != nil {
-		enabled = *in.Enabled
 	}
 
 	s.uiMu.Lock()
@@ -1151,13 +1150,13 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for i, saved := range list {
-		if i != existingIdx && filepath.Clean(saved.MountPoint) == mountPoint {
+		if enabled && i != existingIdx && filepath.Clean(saved.MountPoint) == mountPoint {
 			fail(w, http.StatusBadRequest, errors.New("mount point is already used by another saved mount"))
 			return
 		}
 	}
 	sameOwnPlace := existingIdx >= 0 && filepath.Clean(list[existingIdx].MountPoint) == mountPoint
-	if !sameOwnPlace && isDrivePlace(mountPoint) {
+	if enabled && !sameOwnPlace && isDrivePlace(mountPoint) {
 		fail(w, http.StatusBadRequest, errors.New("mount point is already in use by a drive"))
 		return
 	}

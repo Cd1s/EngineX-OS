@@ -1087,6 +1087,16 @@ for (const [more, theirs] of [[25000, true], [100000, true], [1000, false]]) {
   assert.equal(u.deck[1].plays, theirs, more + " ms later"); assert.equal(u.root.scAm.ours[1] === undefined, theirs)
 }
 """)
+        # Continue had begun to load one, and it did not come (a stream that failed): what the DJ starts there a minute later is theirs, too.
+        self.sim("""
+const two = [song(1, 120, 80000), song(2, 124, 400000), song(3, 122, 90000, {loadMs: 1e9})], mine = () => song(50, 118, 90000)
+for (const [fails, more, theirs] of [[4000, 40000, true], [25000, 40000, true], [25000, 1000, false]]) {
+  const what = "failed after " + fails + " ms, " + more + " ms later", u = make({decks: 2, list: two, others: [mine()], loadMs: 100}); u.begin(1, 0)
+  u.until(s => s.root.scAm.phase === "mix" && s.deck[1].pos > s.root.scAm.plan.toMs - 500); u.stall(2600); u.until(s => s.root.scAm.hush && s.deck[1].coming); u.run(fails)
+  u.deck[1].coming = null; u.deck[1].song = null; if (theirs) u.until(s => !s.root.scAm.hush); u.run(more)
+  u.load(1, mine(), true); u.run(2500); assert.equal(u.deck[1].plays, theirs, what)
+}
+""")
         # Continue is only slow: its song is held back as ever.
         self.sim(self.LIST + """
 const u = make({decks: 2, list: list.map(s => Object.assign({}, s, {loadMs: s.id === 3 ? 30000 : 1000}))}); u.begin(1, 0)
@@ -1133,6 +1143,15 @@ for (const [left, from] of [[500, 2000], [12000, 2000], [60000, 140200]]) {
   u.until(s => s.starts.length === 1); assert.deepEqual(u.starts[0].slice(1), [2, 50, "mix"]); assert.equal(Number(u.said("seek 2").pop().split(" ")[2]), from, left + " ms before its end")
   u.until(s => s.root.scAm.phase === "wait"); assert.equal(u.root.scAm.why, ""); assert.ok(u.deck[2].plays)
 }
+""")
+
+    def test_a_slow_transition_needs_more_of_the_next_song(self):
+        # At half its speed the old song needs twice the time for the same bars: what was left of the next one counted as enough, and it ended in the middle.
+        self.sim(self.LIST + """
+const long = [song(1, 120, 200000), ...list.slice(1)], mine = () => song(50, 60, 200000, {cue: 2000})
+const u = make({decks: 2, list: long, range: 100, others: [mine()]}); u.root.scAutoMixBars = 16; u.begin(1, 0); u.deck[1].speed = u.deck[1].hand = 0.25; u.run(1000)
+u.load(2, mine(), false); u.run(5000); u.deck[2].pos = 155000
+u.until(s => s.starts.length === 1); assert.equal(Number(u.said("seek 2").pop().split(" ")[2]), 2000); u.until(s => s.root.scAm.phase === "wait"); assert.ok(u.deck[2].plays)
 """)
 
     def test_a_crossfader_held_on_the_old_side_to_the_end_leaves_no_silence(self):

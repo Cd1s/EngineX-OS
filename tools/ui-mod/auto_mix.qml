@@ -678,7 +678,7 @@
 			scAm.nextAsked = true; scAm.nextAt = now
 			const chosen = scAm.chosen
 			// From where they have left it, unless its end is so near that nothing would be left of it after the transition.
-			const enough = b.len - b.pos > scAm.plan.toMs - scAm.plan.fromMs + 10000
+			const enough = b.len - b.pos > (scAm.plan.toMs - scAm.plan.fromMs) / a.rate + 10000
 			scAmPlanOf(scAm.into, b, v => { if (v && root.scAm.phase === "ready" && root.scAm.chosen === chosen) root.scAm.next = v }, scAm.theirs && scAm.heard[scAm.into].moved && enough ? b.pos : -1)
 		}
 		scAmAskAgain(a, now)
@@ -826,7 +826,7 @@
 			return
 		}
 		if (a.loading || a.song !== scAm.song || a.len - a.pos < 60) { // at its very end
-			scAm.hush = {deck: scAm.out, was: scAm.song, at: now, held: now, came: false, here: 0, stopped: 0}
+			scAm.hush = {deck: scAm.out, was: scAm.song, at: now, held: now, came: 0, here: 0, stopped: 0}
 			scAm.coming = {deck: scAm.out, before: scAm.song, at: now}
 			scAmFade("d" + scAm.out + "=silent:1:12000")
 			scAmFull([scAm.into])
@@ -857,10 +857,10 @@
 		const over = () => { root.scAm.hush = null; root.scAmFull([h.deck]) }
 		if (!look || now - h.at > 180000) return over()
 		if (now - h.held > 4000) { h.held = now; scAmFade("d" + h.deck + "=silent:1:12000") } // no longer than somebody asks for it
-		if (look.loading) { h.came = true; return }
-		if (!look.loaded || look.song === h.was) { // Continue has none: a song that comes on this deck much later is the DJ's
-			if (now - h.at <= (h.came ? 20000 : 2000)) return
-			if (!h.came && scAm.coming && scAm.coming.deck === h.deck) scAm.coming.none = true
+		if (look.loading) { h.came = now; return }
+		if (!look.loaded || look.song === h.was) { // Continue has none, or it did not come (a stream that failed): a song that comes on this deck much later is the DJ's
+			if (now - h.at <= (h.came ? 20000 : 2000) || now - h.came < 3000) return
+			if (scAm.coming && scAm.coming.deck === h.deck) scAm.coming.none = true
 			return over()
 		}
 		if (!h.here) h.here = now

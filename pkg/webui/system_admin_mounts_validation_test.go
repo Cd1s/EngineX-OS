@@ -36,7 +36,7 @@ func TestNetworkDriveMountValidation(t *testing.T) {
 		return w
 	}
 	base := func(name, point string) map[string]any {
-		return map[string]any{"name": name, "protocol": "smb", "host": "nas.local", "mountPoint": point, "enabled": false}
+		return map[string]any{"name": name, "protocol": "smb", "host": "nas.local", "mountPoint": point, "enabled": true}
 	}
 	invalid := func(label string, body map[string]any) {
 		t.Run(label, func(t *testing.T) {
@@ -60,6 +60,12 @@ func TestNetworkDriveMountValidation(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	for i, point := range []string{outside, media, filepath.Join(media, "a", "b"), media + "/a/../b"} {
 		invalid("mount_point_"+string(rune('a'+i)), base("valid", point))
+	}
+	// One that is switched off is only kept, wherever it was: nothing is mounted.
+	off := base("off", outside)
+	off["enabled"] = false
+	if w := post(off); w.Code != http.StatusOK || len(calls) != 0 {
+		t.Fatalf("an entry that is switched off: %d %s, ran %v", w.Code, w.Body.String(), calls)
 	}
 	link := filepath.Join(media, "link")
 	if err := os.Symlink(outside, link); err != nil {
@@ -134,7 +140,7 @@ func TestNetworkDriveMountValidation(t *testing.T) {
 		t.Fatalf("valid WebDAV mount rejected: %d %s", w.Code, w.Body.String())
 	}
 
-	t.Run("userspace_smb_allows_comma_password", func(t *testing.T) {
+	t.Run("smb", func(t *testing.T) { // without the kernel's SMB a password may have a comma. A short name: Samba's sockets lie in the test's folder
 		oldProc, oldLook := procFilesystems, mountLookPath
 		defer func() { procFilesystems, mountLookPath = oldProc, oldLook }()
 		procFilesystems = filepath.Join(t.TempDir(), "filesystems")

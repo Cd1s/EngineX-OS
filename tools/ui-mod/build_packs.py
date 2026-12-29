@@ -5563,6 +5563,8 @@ SERVICES_MAIN = """
 							if (typeof root.scRoleConflictMask === "function") {
 								const cm = root.scRoleConflictMask(r.role || root.scFourDeckRole, r.conflict, r.decks)
 								if (cm !== root.scRoleConflict) root.scRoleConflict = cm
+							}
+							if (typeof root.scRoleOccupiedMask === "function") {
 								const occupied = root.scRoleOccupiedMask(r.conflict, r.decks)
 								if (occupied !== root.scRoleOccupied) root.scRoleOccupied = occupied
 							}
