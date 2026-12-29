@@ -99,7 +99,9 @@ func (r *exportRun) leadHeard(d Device) {
 	switch {
 	case d.PacketType == 0x0b && l != nil:
 		l.pitched(d.LastSeen, d.Pitch)
-	case d.PacketType == 0x28 && d.BeatInBar != 0:
+	case d.PacketType == 0x28 && d.BeatInBar != 0 && d.BPM*(1+d.Pitch/100) > 0:
+		// Unknown BPM (including the 0xffff sentinel) or zero effective tempo
+		// must not create an empty line that Beside would use as a 0 BPM master.
 		if l == nil {
 			l = &leadLine{}
 			if r.leads == nil {
@@ -137,7 +139,7 @@ func (e *Exporter) Beside(now time.Time) (Stand, bool) {
 	var lead *leadLine
 	var s Stand
 	for n, at := range r.masters {
-		if l := r.leads[n]; l != nil && now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
+		if l := r.leads[n]; l != nil && l.bpm > 0 && now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
 			lead, s.Player = l, n
 		}
 	}
