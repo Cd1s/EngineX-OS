@@ -18,6 +18,52 @@ from render import run
 WORKER_PY = str(Path(__file__).with_name('worker.py'))
 
 class WorkerTests(unittest.TestCase):
+    def test_native_bridge_does_not_confirm_failure_headers(self):
+        class FakeProcess:
+            def __init__(self, tail):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO(
+                    b'session=FAKE\n\npreparing=ready\n\nnumReturnChannels=8\n\n'
+                    b'returnFrames=1\n\n' + bytes(32) + tail)
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        request = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=4\n\n'
+                   b'action=block\nnumSamples=1\n\n' + bytes(8) +
+                   b'action=done\n\n')
+        for field, failed in (
+            (b'done=0', True), (b'done=false', True), (b'done=failed', True),
+            (b'error=separator aborted', True), (b'preparing=failed', True),
+            (b'done=true', False), (b'done=1', False),
+        ):
+            with self.subTest(field=field):
+                out = io.BytesIO()
+                fake = FakeProcess(field + b'\n\n')
+                off = mock.Mock()
+                off.check_binary_compatible.return_value = (True, '')
+                off.launch_command.return_value = ['synthetic-native']
+                with mock.patch.object(worker, '_official_mod', return_value=off), \
+                     mock.patch.object(worker, 'find_engine_stems_bin', return_value='synthetic-native'), \
+                     mock.patch.object(worker.os.path, 'isfile', return_value=True), \
+                     mock.patch.object(worker, '_native_env', return_value={}), \
+                     mock.patch.object(worker, '_aac_mode', return_value=0), \
+                     mock.patch('subprocess.Popen', return_value=fake), \
+                     mock.patch.dict(os.environ, {'ENGINEX_STEMS_PACKED_STEMS': '4'}):
+                    if failed:
+                        with self.assertRaisesRegex(ValueError, 'official stems processor reported failure'):
+                            serve_engine_native('synthetic-native', Input(io.BytesIO(request)), out)
+                        self.assertFalse(out.getvalue().endswith(b'returnFrames=0\n\n'))
+                    else:
+                        serve_engine_native('synthetic-native', Input(io.BytesIO(request)), out)
+                        self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'))
+
     def test_cpu_thread_setting_honours_explicit_and_omp_limits(self):
         class FakeTorch:
             def __init__(self):

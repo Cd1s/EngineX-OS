@@ -1368,6 +1368,9 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
             fields, raw = _header_raw(proc.stdout)
             if fields is None:
                 break
+            if (b'error' in fields or fields.get(b'preparing') == b'failed'
+                    or fields.get(b'done') in (b'0', b'false', b'failed')):
+                raise ValueError('official stems processor reported failure')
             is_done = b'done' in fields
             has_width = b'numReturnChannels' in fields
             if has_width:
