@@ -636,6 +636,7 @@ type exportRun struct {
 	yielded                  bool
 	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
+	leadMasters              [7]leadPeer        // identity for following, not for master election (players 1–6)
 	leads                    map[byte]*leadLine // player number -> its beat, those of other makers alone
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
@@ -1597,6 +1598,14 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	}
 	if len(r.masters) < 16 || !r.masters[number].IsZero() {
 		r.masters[number] = now
+		if number > 0 && int(number) < len(r.leadMasters) {
+			name, _, _ := bytes.Cut(b[11:31], []byte{0}) // the status header, as in ParsePacket
+			peer := leadPeer{address: ip.String(), name: strings.TrimRight(string(name), " ")}
+			r.leadMasters[number] = peer
+			if l := r.leads[number]; l != nil && l.peer != peer {
+				delete(r.leads, number)
+			}
+		}
 	}
 	switch {
 	case r.oursLocked(to):

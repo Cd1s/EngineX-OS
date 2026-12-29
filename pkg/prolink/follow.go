@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// A player number can be reused; it alone does not identify a source of tempo.
+type leadPeer struct{ address, name string }
+
 // leadLine is where a player is in its bar, from its beat packets.
 type leadLine struct {
 	at      time.Time // the player was there
@@ -19,7 +22,7 @@ type leadLine struct {
 	beat    time.Time // when its last beat came
 	agreed  int       // beats in a row that were where the line said
 	strange int       // and those that were not
-	name    string    // of the player: CDJ-3000
+	peer    leadPeer  // the source of the beats, not just its player number
 }
 
 const (
@@ -56,7 +59,7 @@ func (l *leadLine) heard(now time.Time, inBar int, track, pitch float64) {
 		if l.strange++; fresh && l.strange < 2 && l.agreed >= leadSure {
 			return // a single one that is late: the next one tells
 		}
-		*l = leadLine{at: now, pos: float64(inBar), bpm: bpm, track: track, beat: now, agreed: 1, name: l.name}
+		*l = leadLine{at: now, pos: float64(inBar), bpm: bpm, track: track, beat: now, agreed: 1, peer: l.peer}
 		return
 	}
 	// A packet can be late, never early: one that comes before the line says more than one behind it.
@@ -90,24 +93,30 @@ func around(v, n float64) float64 {
 
 // leadHeard takes a beat or a position of another player. Units of ours keep each other's beat through Engine.
 func (r *exportRun) leadHeard(d Device) {
-	if strings.HasPrefix(d.Name, "EngineX") {
+	if d.Number == 0 || int(d.Number) >= len(r.leadMasters) || strings.HasPrefix(d.Name, "EngineX") {
 		return
 	}
+	peer := leadPeer{address: d.Address, name: d.Name}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if at := r.masters[d.Number]; !at.IsZero() && d.LastSeen.Sub(at) < time.Second && r.leadMasters[d.Number] != peer {
+		return // a late beat or position from the old owner must not replace the new master's line
+	}
 	l := r.leads[d.Number]
+	if l != nil && l.peer != peer {
+		l = nil
+	}
 	switch {
 	case d.PacketType == 0x0b && l != nil:
 		l.pitched(d.LastSeen, d.Pitch)
 	case d.PacketType == 0x28 && d.BeatInBar != 0:
 		if l == nil {
-			l = &leadLine{}
+			l = &leadLine{peer: peer}
 			if r.leads == nil {
 				r.leads = map[byte]*leadLine{}
 			}
 			r.leads[d.Number] = l
 		}
-		l.name = d.Name
 		l.heard(d.LastSeen, int(d.BeatInBar-1), d.BPM, d.Pitch)
 	}
 }
@@ -137,7 +146,8 @@ func (e *Exporter) Beside(now time.Time) (Stand, bool) {
 	var lead *leadLine
 	var s Stand
 	for n, at := range r.masters {
-		if l := r.leads[n]; l != nil && now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
+		if l := r.leads[n]; l != nil && int(n) < len(r.leadMasters) && l.peer == r.leadMasters[n] &&
+			now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
 			lead, s.Player = l, n
 		}
 	}
@@ -148,7 +158,7 @@ func (e *Exporter) Beside(now time.Time) (Stand, bool) {
 	if now.Before(d.At) { // a report says when its place is heard, a few ms from now
 		now = d.At
 	}
-	s.Name, s.BPM, s.Track = lead.name, lead.bpm, d.BPM
+	s.Name, s.BPM, s.Track = lead.peer.name, lead.bpm, d.BPM
 	s.Beat, s.BeatKnown = lead.beatIn(now)
 	known := !d.unsure(now)
 	d.KnownFrom, d.KnownUntil = time.Time{}, time.Time{}

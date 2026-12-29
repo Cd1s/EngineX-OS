@@ -237,10 +237,11 @@ func TestBesideSaysWhoIsMaster(t *testing.T) {
 	now := time.Now()
 	r.deck = ExportDeck{Playing: true, Master: true, BPM: 124, Beat: 1.5, At: now}
 	say := func(name string, number byte) {
+		addr := net.IPv4(169, 254, 0, number)
 		for i := range 5 {
-			r.leadHeard(Device{Name: name, Number: number, PacketType: 0x28, BeatInBar: byte(i%4) + 1, BPM: 128, LastSeen: now.Add(time.Duration(i-4) * 60 * time.Second / 128)})
+			r.leadHeard(Device{Name: name, Address: addr.String(), Number: number, PacketType: 0x28, BeatInBar: byte(i%4) + 1, BPM: 128, LastSeen: now.Add(time.Duration(i-4) * 60 * time.Second / 128)})
 		}
-		r.masters = map[byte]time.Time{number: now}
+		r.heardLocked(addr, peerStatus(number, name, 0xe4, 1, 0xff, 0))
 	}
 	if _, ok := e.Beside(now); ok {
 		t.Fatal("nobody is MASTER")
@@ -254,7 +255,7 @@ func TestBesideSaysWhoIsMaster(t *testing.T) {
 	if !ok || s.Player != 1 || s.Name != "CDJ-3000" || !s.BeatKnown || !s.PlaceKnown || math.Abs(s.BPM-128) > 1e-9 || math.Abs(s.Beat) > 1e-6 || math.Abs(s.Place-1.5) > 0.01 {
 		t.Fatalf("%v %+v", ok, s)
 	}
-	r.leadHeard(Device{Name: "CDJ-3000", Number: 1, PacketType: 0x0b, Pitch: 2, LastSeen: now})
+	r.leadHeard(Device{Name: "CDJ-3000", Address: "169.254.0.1", Number: 1, PacketType: 0x0b, Pitch: 2, LastSeen: now})
 	if s, _ = e.Beside(now); math.Abs(s.BPM-130.56) > 1e-6 {
 		t.Fatalf("the CDJ's fader moved, and its tempo is %.2f", s.BPM)
 	}
@@ -265,5 +266,23 @@ func TestBesideSaysWhoIsMaster(t *testing.T) {
 	r.yielded = true
 	if _, ok = e.Beside(now.Add(2 * time.Second)); ok {
 		t.Fatal("it has not said for two seconds that it is MASTER")
+	}
+	// The old CDJ's beat has expired but its line still contains a tempo. A new
+	// MASTER reporting the same number must not revive that line.
+	r.leads[1].beat = now.Add(-3 * time.Second)
+	r.heardLocked(net.IPv4(169, 254, 0, 1), peerStatus(1, "EngineX SC6000", 0xe4, 1, 0xff, 0))
+	if s, ok = e.Beside(time.Now()); ok {
+		t.Errorf("followed %.2f BPM from the old CDJ after an EngineX unit took its number", s.BPM)
+	}
+	r.heardLocked(net.IPv4(169, 254, 0, 6), peerStatus(1, "CDJ-3000", 0xe4, 1, 0xff, 0))
+	r.leadHeard(Device{Name: "CDJ-3000", Address: "169.254.0.1", Number: 1, PacketType: 0x28, BeatInBar: 1, BPM: 128, LastSeen: time.Now()})
+	if s, ok = e.Beside(time.Now()); ok {
+		t.Errorf("followed %.2f BPM from an old address with the new CDJ's number", s.BPM)
+	}
+	for i := range 5 {
+		r.leadHeard(Device{Name: "CDJ-3000", Address: "169.254.0.6", Number: 1, PacketType: 0x28, BeatInBar: byte(i%4) + 1, BPM: 134, LastSeen: now.Add(time.Duration(i-4) * 60 * time.Second / 134)})
+	}
+	if s, ok = e.Beside(time.Now()); !ok || math.Abs(s.BPM-134) > 1e-6 {
+		t.Errorf("new master's own beats: %v %.2f BPM", ok, s.BPM)
 	}
 }
