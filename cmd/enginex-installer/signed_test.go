@@ -770,3 +770,57 @@ func TestInstallerTakesTheFileOfTheReleaseItHasTheListOf(t *testing.T) {
 		t.Errorf("no list at all: %v", err)
 	}
 }
+
+// A legacy signed bundle must still be discoverable if a different release's image is in
+// the same directory. The signed list, not an unlisted image's presence, selects the release.
+func TestSignedLegacyBundleNotMaskedByUnlistedImage(t *testing.T) {
+	oldVersion, oldExecutable := installerVersion, installerExecutable
+	t.Cleanup(func() { installerVersion, installerExecutable = oldVersion, oldExecutable })
+	installerVersion = "5.4.0.6"
+	const prefix = "SCLIVE4"
+	const bundle = prefix + "-5.4.0.6-EngineX-OS-Data-Bundle.tar.gz"
+	const image = prefix + "-5.4.0.6-EngineX-OS-Device-r02-Update.img"
+	for _, sibling := range []bool{false, true} {
+		for _, bothSigned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("sibling=%v/bothSigned=%v", sibling, bothSigned), func(t *testing.T) {
+				dir := t.TempDir()
+				exeDir := dir
+				if !sibling {
+					exeDir = t.TempDir()
+				}
+				installerExecutable = func() (string, error) { return filepath.Join(exeDir, "enginex-installer"), nil }
+				raw := []byte("synthetic legacy bundle")
+				img := []byte("synthetic image")
+				if err := os.WriteFile(filepath.Join(dir, bundle), raw, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, image), img, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{bundle: hexSHA(raw)}
+				want := bundle
+				if bothSigned {
+					files[image] = hexSHA(img)
+					want = image
+				}
+				const tag = "v5.4.0.6-r2"
+				writeSidecars(t, dir, files, testReleasePriv, tag)
+				o := testOpts(t)
+				o.defaults()
+				if sibling {
+					useRelease(o, offlineRelease(t))
+				} else {
+					srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						http.Error(w, "down", http.StatusServiceUnavailable)
+					}))
+					t.Cleanup(srv.Close)
+					useRelease(o, srv)
+				}
+				got, err := fetchBundle(ctxT(t), o, prefix, dir)
+				if err != nil || got != filepath.Join(dir, want) || o.release != tag {
+					t.Fatalf("got %q, release %q, err %v; want signed %s", got, o.release, err, want)
+				}
+			})
+		}
+	}
+}

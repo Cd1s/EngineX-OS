@@ -750,12 +750,12 @@ func obtainBundle(ctx context.Context, o *options, prefix string) (*bundleInfo, 
 }
 
 func localBundle(dir, prefix string) string {
-	local, _ := filepath.Glob(filepath.Join(dir, prefix+"-*-EngineX-OS-*-Update.img"))
-	if len(local) == 0 {
-		local, _ = filepath.Glob(filepath.Join(dir, prefix+"-*"+bundleSuffix))
-	}
-	sort.Slice(local, func(i, j int) bool { return mtime(local[i]).After(mtime(local[j])) })
-	return ofKeptRelease(dir, local)
+	images, _ := filepath.Glob(filepath.Join(dir, prefix+"-*-EngineX-OS-*-Update.img"))
+	bundles, _ := filepath.Glob(filepath.Join(dir, prefix+"-*"+bundleSuffix))
+	sort.Slice(images, func(i, j int) bool { return mtime(images[i]).After(mtime(images[j])) })
+	sort.Slice(bundles, func(i, j int) bool { return mtime(bundles[i]).After(mtime(bundles[j])) })
+	// Prefer an image if both forms are listed, but do not let an unlisted image hide a signed bundle.
+	return ofKeptRelease(dir, append(images, bundles...))
 }
 
 var fileRevision = regexp.MustCompile(`-r([0-9]{2})-Update\.img$`)
@@ -815,10 +815,10 @@ func ownVersionPackage(o *options, prefix string) (string, error) {
 		}
 	}
 	sort.SliceStable(images, func(i, j int) bool { return revisionOf(images[i]) > revisionOf(images[j]) })
-	path := ofKeptRelease(dir, images)
-	if path == "" {
-		path = bundle
+	if bundle != "" {
+		images = append(images, bundle)
 	}
+	path := ofKeptRelease(dir, images)
 	if path == "" {
 		return "", nil
 	}
