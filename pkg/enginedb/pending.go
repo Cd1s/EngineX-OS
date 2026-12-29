@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -64,6 +65,17 @@ type Pending struct {
 }
 
 var pendingMu sync.Mutex
+
+// statRelocate is injectable so transient filesystem errors can be tested even as root.
+var statRelocate = os.Stat
+
+func permanentStatError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ENAMETOOLONG) ||
+		errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.ELOOP)
+}
 
 func pendingPath(root string) string {
 	return filepath.Join(root, "Engine Library", "Database2", PendingFile)
@@ -522,8 +534,11 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 	}
 	for _, m := range p.Relocate {
 		add(phaseRelocate, func(q *Pending) { q.Relocate = append(q.Relocate, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
-			if _, err := os.Stat(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
-				return pendingDropped, nil, nil
+			if _, err := statRelocate(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+				if permanentStatError(err) {
+					return pendingDropped, nil, nil
+				}
+				return 0, nil, err
 			}
 			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
 			// unique). That move is dropped; an error would hold back the whole queue for good.

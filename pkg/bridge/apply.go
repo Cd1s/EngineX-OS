@@ -634,14 +634,14 @@ func (w *window) build() error {
 	}
 	stage, err := rbstate.StageRoot()
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	if err = os.MkdirAll(stage, 0o700); err != nil {
-		return err
+		return localStageErr{err}
 	}
 	tmp, err := os.MkdirTemp(stage, "build-")
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	defer os.RemoveAll(tmp)
 	all := make([]int, max(len(w.view.Tracks), len(w.view.Lists)))
@@ -655,7 +655,7 @@ func (w *window) build() error {
 		return w.putLists(b, all[:len(w.view.Lists)])
 	})
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	w.snap.LibraryUUID = uuid
 	w.st.done("build", "%d rows, %d lists, on the deck's disk", len(ids), len(w.snap.Lists))

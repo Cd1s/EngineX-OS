@@ -1848,9 +1848,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				q.NotApplied(QueuedEditsNotChecked)
 				return mountCheckDone, nil
 			}
-			// Into a library whose check no insertion comes to the end of they go unchecked. They waited for good, and Engine writes into it
-			// unchecked at every use. A page that is damaged where they go ends the write, and nothing of it is kept.
-			if !preChecked && leftOut == "" {
+			// An unchecked edit is safe only when there is no verified snapshot that a later
+			// check could restore over it. Libraries without a snapshot may accept edits
+			// while their bounded check is left out, as Engine does on ordinary use; with
+			// a verified snapshot, require the check first so a restore cannot erase them.
+			if !preChecked && (leftOut == "" || lastManifest.Current != nil) {
 				// The base heal needs this check anyway and does not repeat it. The DJ has asked for these edits and for
 				// nothing else: they get all the time there is but what it takes to write them. With half of it a very
 				// large library was never checked to its end; the path pass can wait.

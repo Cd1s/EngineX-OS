@@ -287,8 +287,18 @@ func (b *libraryBefore) same(dir string) bool {
 	return b.st != nil && os.SameFile(b.st, st)
 }
 
+// localStageErr marks a space failure on the deck's staging filesystem, not on the stick.
+type localStageErr struct{ err error }
+
+func (e localStageErr) Error() string { return e.err.Error() }
+func (e localStageErr) Unwrap() error { return e.err }
+
 // outOfRoom reports that err came from a full file system.
 func outOfRoom(err error) bool {
+	var local localStageErr
+	if errors.As(err, &local) {
+		return false
+	}
 	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 		return true
 	}

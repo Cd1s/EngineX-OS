@@ -266,6 +266,40 @@ func TestRoomMoveDoesNotSweepOtherDatabaseFiles(t *testing.T) {
 	}
 }
 
+// TestLocalStageNoSpaceIsNotStickErrNoRoom keeps a full deck-side staging filesystem
+// distinct from a full removable volume. The stick itself has ample room.
+func TestLocalStageNoSpaceIsNotStickErrNoRoom(t *testing.T) {
+	noRoomNotes(t)
+	mount := stick(t)
+	stageVol := t.TempDir()
+	if err := syscall.Mount("tmpfs", stageVol, "tmpfs", 0, "size=64k"); err != nil {
+		t.Skipf("needs the right to mount: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Unmount(stageVol, syscall.MNT_DETACH) })
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(stageVol, &fs); err != nil {
+		t.Fatal(err)
+	}
+	free := int64(fs.Bavail) * int64(fs.Bsize)
+	if err := os.WriteFile(filepath.Join(stageVol, "filler"), make([]byte, free), 0o600); err != nil && !errors.Is(err, syscall.ENOSPC) {
+		t.Fatal(err)
+	}
+	t.Setenv(rbstate.StageEnv, filepath.Join(stageVol, "stage"))
+	_, err := ConvertAtMount(context.Background(), mount, MountOptions{OnDemand: true})
+	if err == nil {
+		t.Fatal("expected local staging failure")
+	}
+	var sqliteFull interface{ Code() int }
+	space := errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) ||
+		errors.As(err, &sqliteFull) && sqliteFull.Code()&0xff == 13
+	if !space {
+		t.Fatalf("got %v, want local space error", err)
+	}
+	if errors.Is(err, ErrNoRoom) {
+		t.Fatalf("local staging failure was classified as stick-full: %v", err)
+	}
+}
+
 // smallStick is a real file system of that size with a rekordbox export and some of the DJ's own files.
 func smallStick(t *testing.T, kb, songs int) string {
 	t.Helper()

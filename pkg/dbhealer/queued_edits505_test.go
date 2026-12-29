@@ -2,6 +2,7 @@ package dbhealer
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
@@ -90,6 +91,67 @@ func editsSurviveARestore(t *testing.T, e *fakeEdits, want string) {
 	}
 	if tracks, lists, _ := queryCounts(t, path); tracks != 30 || lists != 4 {
 		t.Fatalf("%d songs, %d lists", tracks, lists)
+	}
+}
+
+// A timed-out check must not consume edits into a library that a later check
+// will restore from its verified snapshot. The edit is applied only after the
+// damaged library has been restored, so the final snapshot contains it.
+func TestQueuedEditsNotLostAfterTimedOutCheckWithVerifiedBackup(t *testing.T) {
+	mount, path := seedVerifiedS4Library(t, 30, 4)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pageSize, rootPage int
+	if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT rootpage FROM sqlite_master WHERE type='table' AND name='AlbumArt'").Scan(&rootPage); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := (rootPage - 1) * pageSize
+	if off < pageSize || off+pageSize > len(b) {
+		t.Fatalf("AlbumArt root page %d outside %d-byte database", rootPage, len(b))
+	}
+	for i := 0; i < pageSize; i++ {
+		b[off+i] = 0xff
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tried{Size: st.Size(), MS: 60000, Left: 1, Cut: true}.write(checkTriedPath(mount))
+	e := &fakeEdits{waiting: true}
+	e.apply = func() {
+		editS4DB(t, path, "UPDATE Track SET comment='wanted' WHERE id=1")
+	}
+	r1 := healWithEdits(t, mount, time.Minute, e)
+	r2 := healWithEdits(t, mount, time.Minute, e)
+	t.Logf("calls=%v first restored=%v second restored=%v", e.calls, r1.RestoredFromBackup, r2.RestoredFromBackup)
+	var comment sql.NullString
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow("SELECT comment FROM Track WHERE id=1").Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	if !comment.Valid || comment.String != "wanted" {
+		t.Fatalf("after restores: comment=%q valid=%v, second report=%+v", comment.String, comment.Valid, r2)
 	}
 }
 
