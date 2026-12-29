@@ -501,7 +501,7 @@ func ImportTraktor(ctx context.Context, root string, opts TraktorOptions) (Trakt
 			rep.Preview++
 		default:
 			rep.Skipped++
-			if (res.why == WhyNothingNew || res.why == WhyGridWaits) && !opts.DryRun {
+			if (res.why == WhyNothingNew || res.why == WhyGridWaits) && !res.forecastChanged && !opts.DryRun {
 				// Nothing to add now; recorded so a pad the DJ clears later is not filled again.
 				done[sourceKey(opts.Source, recordKey("", c.id))] = TraktorRecord{Path: c.path, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: now().UTC().Format(time.RFC3339)}
 			}
@@ -773,14 +773,15 @@ func exactTraktorPositions(perf *Performance, plan traktor.Plan, rate, delta int
 }
 
 type traktorApplied struct {
-	result, why string
-	pads, loops []string
-	kept        []string
-	grid, key   string
-	main        string
-	gridSHA     string
-	gridWaiting bool // the tag's grid waits for Engine's first analysis of the row
-	rate        float64
+	result, why     string
+	pads, loops     []string
+	kept            []string
+	grid, key       string
+	main            string
+	gridSHA         string
+	gridWaiting     bool // the tag's grid waits for Engine's first analysis of the row
+	forecastChanged bool // an unapplied other-source edit makes this no-op temporary
+	rate            float64
 }
 
 func (r traktorApplied) fill(line *TraktorTrack, j *traktorJob) {
@@ -809,11 +810,13 @@ func applyTraktorJob(ctx context.Context, root string, j *traktorJob, queued []P
 		if err != nil {
 			return traktorApplied{}, err
 		}
-		m := mergeTraktor(rowAfterQueued(row, queued, j.pendingForm(opts.Overwrite)), j.pendingForm(opts.Overwrite))
+		forecast := rowAfterQueued(row, queued, j.pendingForm(opts.Overwrite))
+		m := mergeTraktor(forecast, j.pendingForm(opts.Overwrite))
 		if m.err != nil {
 			return traktorApplied{}, m.err
 		}
 		res := m.applied
+		res.forecastChanged = !bytes.Equal(row.quickCues, forecast.quickCues) || !bytes.Equal(row.loops, forecast.loops) || !bytes.Equal(row.beats, forecast.beats) || row.key != forecast.key
 		if res.result != "" { // the row is not this file's any more: another reason than "nothing new", which would be noted as done
 			return res, nil
 		}

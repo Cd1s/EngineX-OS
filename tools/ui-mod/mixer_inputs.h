@@ -238,7 +238,7 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
             if (m->now) {
                 for (unsigned c = 0; c < 4; c++) o[c] = mi_round(m->x[c][i] * level);
                 for (unsigned c = 4; c < MI_CH; c++) o[c] = 0;
-                loud |= o[0] > 1 << 23 || o[0] < -(1 << 23);
+                loud |= o[0] > 1 << 23 || o[0] < -(1 << 23) || o[1] > 1 << 23 || o[1] < -(1 << 23);
             } else if (level == 1.0f && !rising) {
                 for (unsigned c = 0; c < MI_CH; c++) o[c] = f[c];
             } else {

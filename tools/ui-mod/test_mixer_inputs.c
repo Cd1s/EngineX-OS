@@ -752,6 +752,15 @@ static void test_other_units(const char *dir) {
 }
 
 /* Channels that carry nothing are not quite zero: less than a tenth of a 16-bit step, which no log of a real unit would show. */
+static void test_right_channel_alone_counts_as_loud(void) {
+    int32_t in[MI_CH] = {0}, out[MI_CH] = {0};
+    in[1] = 1 << 24; /* right side of the master pair only */
+    struct mixer_inputs m = {0};
+    m.now = m.want = 1; m.level = 1.0f;
+    mi_play(&m, in, out, 1, FS);
+    assert(MI_GET(m.loud));
+}
+
 static void test_silence_is_not_zero(const char *dir) {
     start(dir, "JC11");
     engine_sets_up();
@@ -1345,6 +1354,7 @@ int main(void) {
     test_does_not_play_engine(dir);
     test_goes_back_by_itself(dir);
     test_engine_sets_up_anew(dir);
+    test_right_channel_alone_counts_as_loud();
     test_silence_is_not_zero(dir);
     test_opened_again(dir);
     test_told_again(dir);

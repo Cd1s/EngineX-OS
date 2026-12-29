@@ -281,6 +281,40 @@ func TestSeratoImportQueued(t *testing.T) {
 	}
 }
 
+func TestSeratoCanBeRetriedAfterDiscardingAnOverlappingTraktorImport(t *testing.T) {
+	ctx := context.Background()
+	cues, _ := tf.SeratoSample()
+	cues = cues[:1] // only pad A, which the queued Traktor import also fills
+	tree := tf.TraktorSample()
+	frames := append([]tf.ID3Frame{tf.PrivFrame("TRAKTOR4", tf.TraktorPayload(tree, false))}, tf.SeratoFrames(tf.SeratoMarkers2(tf.SeratoEntries(cues, nil)...), tf.SeratoMarkers(cues, nil))...)
+	f := newSeratoFixture(t, tf.SeratoMP3(frames, 40, 576), true)
+	before, _, _, _, _ := f.row()
+	release := holdOpen(t, filepath.Join(f.root, "Engine Library", "Database2", "m.db"))
+	if rep, err := ImportTraktor(ctx, f.root, TraktorOptions{}); err != nil || rep.Queued != 1 {
+		t.Fatalf("Traktor queued: %+v %v", rep, err)
+	}
+	if rep := f.serato(t, TraktorOptions{}); rep.Imported != 0 || rep.Queued != 0 || rep.Skipped != 1 {
+		t.Fatalf("Serato should find the forecast already fills the same pad: %+v", rep)
+	}
+	if rec, _ := readImportRecord(f.root, SourceSerato); rec.Tracks["1"].Tag != "" {
+		t.Errorf("Serato was recorded done before its pad was set")
+	}
+	if counts, err := DiscardPending(ctx, f.root); err != nil || counts.Traktor != 1 || counts.Serato != 0 {
+		t.Fatalf("discard the uncommitted Traktor import: %+v %v", counts, err)
+	}
+	if c, _, _, _, _ := f.row(); !bytes.Equal(c, before) {
+		t.Fatal("m.db was written while Engine had it open")
+	}
+	release()
+	if rep := f.serato(t, TraktorOptions{}); rep.Imported != 1 {
+		t.Fatalf("ordinary Serato import after discard: %+v", rep)
+	}
+	c, _, _, _, _ := f.row()
+	if shownCues(t, c)[0] == nil {
+		t.Fatal("Serato pad A was not set")
+	}
+}
+
 // The drive is pulled out, or the power fails, between the write and the shortening of the queue:
 // the next insertion ends with the same library.
 func TestSeratoImportPowerCut(t *testing.T) {
