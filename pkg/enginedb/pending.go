@@ -523,7 +523,12 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 	for _, m := range p.Relocate {
 		add(phaseRelocate, func(q *Pending) { q.Relocate = append(q.Relocate, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
 			if _, err := os.Stat(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
-				return pendingDropped, nil, nil
+				if errors.Is(err, os.ErrNotExist) {
+					return pendingDropped, nil, nil
+				}
+				// An inaccessible destination is not a missing one. Keep the queued move
+				// by aborting this portion and let the next insertion retry it.
+				return 0, nil, err
 			}
 			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
 			// unique). That move is dropped; an error would hold back the whole queue for good.
