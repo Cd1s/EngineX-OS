@@ -120,13 +120,13 @@ func ReadMP3(r io.ReaderAt, size int64) (*Metadata, []byte, error) {
 	return m, payload, err
 }
 
-// FindPayload returns the content of the TRAKTOR4 private frame after its owner string. The tag is
-// walked by pkg/id3tag: only frame headers and that frame are read, unless the whole tag is
-// unsynchronised (ID3v2.3), when the tag is read (at most MaxTagBytes).
+// FindPayload returns the content of the TRAKTOR4 private frame after its owner string. Consecutive
+// ID3v2 tags at the start of r are walked by pkg/id3tag: only frame headers and that frame are read,
+// unless a whole ID3v2.3 tag is unsynchronised, when that tag is read (at most MaxTagBytes).
 func FindPayload(r io.ReaderAt, size int64) ([]byte, error) {
 	const owner = "TRAKTOR4\x00" // no 0xFF byte, so unsynchronisation leaves it alone
 	var payload []byte
-	_, err := id3tag.Walk(r, size, 0, func(f id3tag.Frame) (bool, error) {
+	err := id3tag.WalkTags(r, size, func() bool { return payload != nil }, func(f id3tag.Frame) (bool, error) {
 		if f.ID != "PRIV" || f.Size < int64(len(owner)) {
 			return false, nil
 		}

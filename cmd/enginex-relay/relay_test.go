@@ -1072,3 +1072,44 @@ func TestAppleMusicAutodetectPrivateAndTailnetOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayPagesKeepSubpathPrefix(t *testing.T) {
+	s := newTestServer(t)
+	h := s.routes()
+	tok := "subpathtoken12345678"
+
+	bp := do(h, "GET", "/enginex/m/beatport?t="+tok, "", nil)
+	if bp.Code != 200 {
+		t.Fatalf("beatport GET: %d", bp.Code)
+	}
+	bpBody := bp.Body.String()
+	if strings.Contains(bpBody, `action="/`) || !strings.Contains(bpBody, `action="beatport?t=`+tok) {
+		t.Errorf("beatport form action drops /enginex prefix:\n%s", bpBody)
+	}
+	if strings.Contains(bpBody, `href="/`) {
+		t.Errorf("beatport page contains root-relative href dropping /enginex:\n%s", bpBody)
+	}
+
+	dz := do(h, "GET", "/enginex/m/deezer?t="+tok, "", nil)
+	if dz.Code != 200 {
+		t.Fatalf("deezer GET: %d", dz.Code)
+	}
+	dzBody := dz.Body.String()
+	if strings.Contains(dzBody, `base='/m/deezer'`) || !strings.Contains(dzBody, `base='deezer'`) {
+		t.Errorf("deezer browser base drops /enginex prefix:\n%s", dzBody)
+	}
+	if strings.Contains(dzBody, `href="/`) {
+		t.Errorf("deezer page contains root-relative href dropping /enginex:\n%s", dzBody)
+	}
+
+	for _, p := range []string{"/enginex/", "/enginex/m/spotify?manual=1&t=" + tok, "/enginex/m/soundcloud?manual=1&t=" + tok} {
+		w := do(h, "GET", p, "", nil)
+		if w.Code != 200 || strings.Contains(w.Body.String(), `href="/`) || strings.Contains(w.Body.String(), `action="/`) {
+			t.Errorf("%s: status=%d or root-relative link/action in body", p, w.Code)
+		}
+	}
+	badLogin := do(h, "POST", "/enginex/login?lang=en", "password=wrong", map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if badLogin.Code != 401 || strings.Contains(badLogin.Body.String(), `href="/`) || !strings.Contains(badLogin.Body.String(), `href="./?lang=zh-CN"`) {
+		t.Errorf("failed /enginex/login dropped prefix or pointed at POST-only /login: %d\n%s", badLogin.Code, badLogin.Body.String())
+	}
+}

@@ -33,7 +33,6 @@ const (
 	// MaxFrameBytes: a Serato tag larger than this is not read (Serato itself writes up to ~100 kB).
 	MaxFrameBytes = 1 << 20
 	maxRead       = 8 << 20 // all GEOB frames of one file together
-	maxTags       = 4       // ID3v2 tags one behind the other at the start of a file
 	maxEntries    = 1024
 	maxOld        = 64 // entries of the old tag (Serato writes 14)
 	dayMS         = 24 * 3600 * 1000
@@ -110,60 +109,52 @@ type Tags struct{ Markers2, Markers []byte }
 // name counts.
 func Find(r io.ReaderAt, size int64) (Tags, error) {
 	var t Tags
-	var at int64
 	budget := int64(maxRead)
-	for n := 0; n < maxTags; n++ {
-		end, err := id3tag.Walk(r, size, at, func(f id3tag.Frame) (bool, error) {
-			if f.ID != "GEOB" {
-				return false, nil
-			}
-			if f.Stored() > MaxFrameBytes {
-				head := make([]byte, 128)
-				if ok, err := f.Peek(head); err != nil || !ok {
-					return false, err
-				}
-				if desc, _, ok := geob(head); ok && (desc == descMarkers2 || desc == descMarkers) {
-					return false, id3tag.ErrTooLarge
-				}
-				return false, nil // someone else's large object
-			}
-			if budget -= f.Stored(); budget < 0 {
-				return false, id3tag.ErrTooLarge
-			}
-			b, err := f.Body(MaxFrameBytes)
-			if errors.Is(err, id3tag.ErrUnsupported) {
-				return false, nil // compressed or encrypted: Serato writes neither
-			}
-			if err != nil {
+	have := func() bool { return t.Markers2 != nil || t.Markers != nil }
+	err := id3tag.WalkTags(r, size, have, func(f id3tag.Frame) (bool, error) {
+		if f.ID != "GEOB" {
+			return false, nil
+		}
+		if f.Stored() > MaxFrameBytes {
+			head := make([]byte, 128)
+			if ok, err := f.Peek(head); err != nil || !ok {
 				return false, err
 			}
-			desc, data, ok := geob(b)
-			switch {
-			case !ok:
-			case desc == descMarkers2 && t.Markers2 == nil:
-				t.Markers2 = data
-			case desc == descMarkers && t.Markers == nil:
-				t.Markers = data
+			if desc, _, ok := geob(head); ok && (desc == descMarkers2 || desc == descMarkers) {
+				return false, id3tag.ErrTooLarge
 			}
-			return t.Markers2 != nil && t.Markers != nil, nil
-		})
+			return false, nil // someone else's large object
+		}
+		if budget -= f.Stored(); budget < 0 {
+			return false, id3tag.ErrTooLarge
+		}
+		b, err := f.Body(MaxFrameBytes)
+		if errors.Is(err, id3tag.ErrUnsupported) {
+			return false, nil // compressed or encrypted: Serato writes neither
+		}
+		if err != nil {
+			return false, err
+		}
+		desc, data, ok := geob(b)
 		switch {
-		case errors.Is(err, id3tag.ErrNoTag):
-		case err != nil && (t.Markers2 != nil || t.Markers != nil) && n > 0:
-			// Serato's frames were read from an earlier tag: what stands behind it does not undo them.
-		case errors.Is(err, id3tag.ErrTooLarge):
-			return Tags{}, ErrTooLarge
-		case errors.Is(err, id3tag.ErrMalformed):
-			return Tags{}, fmt.Errorf("%w%s", ErrMalformed, strings.TrimPrefix(err.Error(), id3tag.ErrMalformed.Error()))
-		case err != nil:
-			return Tags{}, err
+		case !ok:
+		case desc == descMarkers2 && t.Markers2 == nil:
+			t.Markers2 = data
+		case desc == descMarkers && t.Markers == nil:
+			t.Markers = data
 		}
-		if err != nil || (t.Markers2 != nil && t.Markers != nil) || end <= at {
-			break
-		}
-		at = end
+		return t.Markers2 != nil && t.Markers != nil, nil
+	})
+	switch {
+	case errors.Is(err, id3tag.ErrNoTag):
+	case errors.Is(err, id3tag.ErrTooLarge):
+		return Tags{}, ErrTooLarge
+	case errors.Is(err, id3tag.ErrMalformed):
+		return Tags{}, fmt.Errorf("%w%s", ErrMalformed, strings.TrimPrefix(err.Error(), id3tag.ErrMalformed.Error()))
+	case err != nil:
+		return Tags{}, err
 	}
-	if t.Markers2 == nil && t.Markers == nil {
+	if !have() {
 		return t, ErrNoTag
 	}
 	return t, nil

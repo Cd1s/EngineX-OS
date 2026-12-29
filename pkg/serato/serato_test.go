@@ -263,8 +263,10 @@ func TestTagShapes(t *testing.T) {
 	ext := tf.ID3Tag(4, frames...)
 	extended := append(append([]byte{'I', 'D', '3', 4, 0, 0x40}, syncsafe(len(ext)-10+6)...), append(append(syncsafe(6), 1, 0), ext[10:]...)...)
 
-	// A tag editor's own tag in front of Serato's.
+	// A tag editor's own tag in front of Serato's, with and without zero padding between the two tags.
 	stacked := append(tf.ID3Tag(3, tf.ID3Frame{ID: "TIT2", Content: []byte("\x00x")}), tf.ID3Tag(4, frames...)...)
+	stackedGap := slices.Concat(tf.ID3Tag(3, tf.ID3Frame{ID: "TIT2", Content: []byte("\x00x")}), make([]byte, 100), tf.ID3Tag(4, frames...))
+	splitGap := slices.Concat(tf.ID3Tag(4, tf.SeratoFrames(m2, nil)...), make([]byte, 100), tf.ID3Tag(4, tf.SeratoFrames(nil, m1)...))
 
 	// Traktor's data and Serato's in one file.
 	tree := tf.TraktorSample()
@@ -285,6 +287,7 @@ func TestTagShapes(t *testing.T) {
 
 	// A broken second tag behind Serato's own does not take its cues away.
 	onlyNew := append(tf.ID3Tag(4, tf.SeratoFrames(m2, nil)...), "ID3\x04\x00\x00\x7f\x7f\x7f\x7f junk"...)
+	onlyNewGap := slices.Concat(tf.ID3Tag(4, tf.SeratoFrames(m2, nil)...), make([]byte, 100), []byte("ID3\x04\x00\x00\x7f\x7f\x7f\x7f junk"))
 	// Both tags read: nothing behind them is looked at.
 	broken := append(tf.ID3Tag(4, frames...), "ID3\x04\x00\x00\x7f\x7f\x7f\x7f junk"...)
 
@@ -295,10 +298,12 @@ func TestTagShapes(t *testing.T) {
 	plainCover[10+4], plainCover[10+5], plainCover[10+6], plainCover[10+7] = 0, 1, 2, 3
 
 	for name, mp3 := range map[string][]byte{
-		"a broken tag behind": broken, "a broken tag behind the new tag alone": onlyNew,
+		"a broken tag behind": broken, "a broken tag behind the new tag alone": onlyNew, "a broken tag behind 100 zeros": onlyNewGap,
 		"ID3v2.3": v23, "v2.3 unsynchronised": append(whole, audio...), "v2.4 unsynchronised frames": append(v24, audio...),
 		"v2.4 plain cover size": append(plainCover, audio...),
-		"extended header":       append(extended, audio...), "two tags": append(stacked, audio...), "with Traktor data": both,
+		"extended header":       append(extended, audio...), "two tags": append(stacked, audio...),
+		"two tags with 100 zeros": append(stackedGap, audio...), "markers split across 100 zeros": append(splitGap, audio...),
+		"with Traktor data":   both,
 		"UTF-16 descriptions": append(tf.ID3Tag(3, wide...), audio...),
 	} {
 		p, _, err := Read(bytes.NewReader(mp3), int64(len(mp3)))
@@ -314,6 +319,34 @@ func TestTagShapes(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+
+	// Single-tag files read the exact same bytes as before (stopping inside the tag when both frames are
+	// present, and probing only 10 bytes at the audio boundary when only Markers2 is present).
+	bothOne := tf.SeratoSampleMP3()
+	bothAudio := bytes.Index(bothOne, []byte{0xff, 0xfb})
+	crBoth := &seratoCountReader{r: bytes.NewReader(bothOne)}
+	if _, _, err := Read(crBoth, int64(len(bothOne))); err != nil || crBoth.maxEnd != int64(bothAudio-64+10) {
+		t.Errorf("single tag with both frames: err=%v maxEnd=%d want %d", err, crBoth.maxEnd, bothAudio-64+10)
+	}
+	m2One := mp3Of(m2, nil)
+	m2Audio := bytes.Index(m2One, []byte{0xff, 0xfb})
+	crM2 := &seratoCountReader{r: bytes.NewReader(m2One)}
+	if _, _, err := Read(crM2, int64(len(m2One))); err != nil || crM2.maxEnd != int64(m2Audio+10) {
+		t.Errorf("single tag with Markers2 only: err=%v maxEnd=%d want %d", err, crM2.maxEnd, m2Audio+10)
+	}
+}
+
+type seratoCountReader struct {
+	r      *bytes.Reader
+	maxEnd int64
+}
+
+func (c *seratoCountReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	if off+int64(n) > c.maxEnd {
+		c.maxEnd = off + int64(n)
+	}
+	return n, err
 }
 
 // A change in either tag changes what the importer remembers the file by.

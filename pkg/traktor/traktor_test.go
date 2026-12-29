@@ -254,6 +254,46 @@ func TestID3Variants(t *testing.T) {
 	if m, err := parseFile(t, append(append(h, un...), tf.MP3Stream44k(8, 576)...)); err != nil || len(m.Cues) != 3 {
 		t.Fatalf("unsynchronised ID3v2.3: %v", err)
 	}
+	// A file with one tag reads no more bytes than walking that single tag once.
+	oneTag := tf.ID3Tag(3, tf.PrivFrame("TRAKTOR4", payload))
+	singleFile := append(append([]byte(nil), oneTag...), tf.MP3Stream44k(32, 576)...)
+	cr := &countingReaderAt{r: bytes.NewReader(singleFile)}
+	if m, _, err := ReadMP3(cr, int64(len(singleFile))); err != nil || len(m.Cues) != 3 {
+		t.Fatalf("single-tag counted read: %v", err)
+	}
+	// 10-byte ID3 header + 10-byte PRIV header + 9-byte owner Peek + PRIV body (excludes the 64-byte tag padding and all audio).
+	if wantEnd := int64(len(oneTag) - 64); cr.bytes != int(wantEnd)+len("TRAKTOR4\x00") || cr.maxEnd != wantEnd {
+		t.Fatalf("single-tag read %d bytes up to %d, want %d bytes up to %d", cr.bytes, cr.maxEnd, int(wantEnd)+len("TRAKTOR4\x00"), wantEnd)
+	}
+	// Two consecutive ID3v2 tags without and with 100 zero bytes between them, Traktor's data in the second.
+	firstTag := tf.ID3Tag(3, tf.ID3Frame{ID: "TIT2", Content: []byte("\x00Title")})
+	secondTag := tf.ID3Tag(4, tf.PrivFrame("TRAKTOR4", payload))
+	for name, gap := range map[string][]byte{"no gap": nil, "100 zero bytes": make([]byte, 100)} {
+		stacked := slices.Concat(firstTag, gap, secondTag, tf.MP3Stream44k(8, 576))
+		if m, err := parseFile(t, stacked); err != nil || len(m.Cues) != 3 {
+			t.Errorf("second ID3 tag (%s): %v (m=%+v)", name, err, m)
+		}
+	}
+	// A broken later tag does not discard Traktor's data read from an earlier tag.
+	brokenBehind := slices.Concat(secondTag, make([]byte, 100), []byte("ID3\x04\x00\x00\x7f\x7f\x7f\x7f junk"))
+	if m, err := parseFile(t, brokenBehind); err != nil || len(m.Cues) != 3 {
+		t.Errorf("broken later tag: %v (m=%+v)", err, m)
+	}
+}
+
+type countingReaderAt struct {
+	r      *bytes.Reader
+	bytes  int
+	maxEnd int64
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	c.bytes += n
+	if off+int64(n) > c.maxEnd {
+		c.maxEnd = off + int64(n)
+	}
+	return n, err
 }
 
 func syncsafeBytes(n int) []byte {

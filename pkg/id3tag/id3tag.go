@@ -15,7 +15,11 @@ import (
 const (
 	// MaxTagBytes: a tag larger than this is not read.
 	MaxTagBytes = 16 << 20
-	maxFrames   = 4096
+	// MaxTags and MaxPadding match internal/audioheader: consecutive ID3v2 tags at the start of a file
+	// and zero bytes between them.
+	MaxTags    = 8
+	MaxPadding = 64 << 10
+	maxFrames  = 4096
 )
 
 var (
@@ -206,6 +210,104 @@ func Walk(r io.ReaderAt, size, at int64, visit func(Frame) (stop bool, err error
 		pos += 10 + n
 	}
 	return end, nil
+}
+
+// WalkTags walks up to MaxTags consecutive ID3v2 tags from the start of r, stepping over at most
+// MaxPadding zero bytes in total between tags, until visit returns stop or an error, or no further
+// ID3v2 tag follows. If have reports that an earlier tag already yielded what the caller needed, an
+// error in a later tag is ignored.
+func WalkTags(r io.ReaderAt, size int64, have func() bool, visit func(Frame) (stop bool, err error)) error {
+	var at int64
+	var padded int
+	for n := 0; n < MaxTags; n++ {
+		had := n > 0 && have != nil && have()
+		stopped := false
+		end, err := Walk(r, size, at, func(f Frame) (bool, error) {
+			stop, err := visit(f)
+			stopped = stop
+			return stop, err
+		})
+		if err != nil {
+			if n > 0 && (errors.Is(err, ErrNoTag) || had) {
+				return nil
+			}
+			return err
+		}
+		if stopped || end <= at || n+1 >= MaxTags {
+			return nil
+		}
+		next, ok := nextTag(r, size, end, &padded)
+		if !ok {
+			return nil
+		}
+		at = next
+	}
+	return nil
+}
+
+// nextTag steps from end over at most MaxPadding-padded zero bytes to the next "ID3" header.
+func nextTag(r io.ReaderAt, size, end int64, padded *int) (int64, bool) {
+	if size-end < 10 {
+		return 0, false
+	}
+	var h [10]byte
+	if _, err := r.ReadAt(h[:], end); err != nil {
+		return 0, false
+	}
+	if string(h[:3]) == "ID3" {
+		return end, true
+	}
+	if h[0] != 0 {
+		return 0, false
+	}
+	nz := 0
+	for nz < len(h) && h[nz] == 0 {
+		nz++
+	}
+	if *padded+nz > MaxPadding {
+		return 0, false
+	}
+	*padded += nz
+	off := end + int64(nz)
+	if nz < len(h) {
+		if size-off < 10 {
+			return 0, false
+		}
+		if nz <= len(h)-3 {
+			return off, string(h[nz:nz+3]) == "ID3"
+		}
+		var id [3]byte
+		_, err := r.ReadAt(id[:], off)
+		return off, err == nil && string(id[:]) == "ID3"
+	}
+	var zbuf [512]byte
+	for size-off >= 3 {
+		k := int(min(int64(len(zbuf)), size-off))
+		if _, err := r.ReadAt(zbuf[:k], off); err != nil {
+			return 0, false
+		}
+		z := 0
+		for z < k && zbuf[z] == 0 {
+			z++
+		}
+		if *padded+z > MaxPadding {
+			return 0, false
+		}
+		*padded += z
+		off += int64(z)
+		if z < k {
+			if size-off < 10 {
+				return 0, false
+			}
+			if k-z >= 3 {
+				return off, string(zbuf[z:z+3]) == "ID3"
+			}
+			var id [3]byte
+			_, err := r.ReadAt(id[:], off)
+			return off, err == nil && string(id[:]) == "ID3"
+		}
+	}
+	return 0, false
 }
 
 type fitKind int

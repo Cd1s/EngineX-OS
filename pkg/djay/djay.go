@@ -926,6 +926,17 @@ func parseM3ULoops(v string) []SavedLoop {
 	return loops
 }
 
+func stripDriveLetter(p string) (string, bool) {
+	s := p
+	if strings.HasPrefix(s, "/") {
+		s = s[1:]
+	}
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && s[2] == '/' {
+		return s[3:], true
+	}
+	return "", false
+}
+
 func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 	if rawPath == "" {
 		return "", "", false
@@ -947,10 +958,20 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		rawVariants = []string{rawPath}
 	}
 
+	// Keep the original spelling first (macOS allows backslashes in filenames),
+	// then try backslashes converted to slashes.
+	variants := make([]string, 0, len(rawVariants)*2)
+	variants = append(variants, rawVariants...)
+	for _, v := range rawVariants {
+		if strings.Contains(v, `\`) {
+			variants = append(variants, strings.ReplaceAll(v, `\`, "/"))
+		}
+	}
+
 	mountClean := filepath.Clean(mountRoot)
 
 	var candidates []string
-	for _, variant := range rawVariants {
+	for _, variant := range variants {
 		cleaned := filepath.Clean(filepath.FromSlash(variant))
 		if filepath.IsAbs(cleaned) {
 			candidates = append(candidates, cleaned)
@@ -959,8 +980,21 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 				relFromDrive := strings.Join(parts[3:], "/")
 				candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(relFromDrive)))
 			}
+			if len(parts) >= 4 && parts[1] == "media" {
+				relFromDrive := strings.Join(parts[4:], "/")
+				candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(relFromDrive)))
+			}
+			if len(parts) >= 4 && parts[1] == "run" && parts[2] == "media" {
+				candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(strings.Join(parts[4:], "/"))))
+				if len(parts) >= 5 {
+					candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(strings.Join(parts[5:], "/"))))
+				}
+			}
 		} else {
 			candidates = append(candidates, filepath.Join(mountClean, cleaned))
+		}
+		if relFromDrive, ok := stripDriveLetter(filepath.ToSlash(variant)); ok {
+			candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(relFromDrive)))
 		}
 	}
 
