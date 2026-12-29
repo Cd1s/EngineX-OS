@@ -48,6 +48,81 @@ func TestSavedNASFileOfAnyFormatIsFoundAfterARestart(t *testing.T) {
 	}
 }
 
+func TestSavedNASFileRejectsAnOggErrorAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nas-0123.ogg")
+	if err := os.WriteFile(path, []byte("Access denied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	track := providers.Track{ID: "/music/set.ogg", Provider: "webdav"}
+	start := func() *Jobs {
+		j := NewJobs(Pipeline{Deemix: &deemixclient.Client{DownloadDir: dir}})
+		t.Cleanup(j.Close)
+		j.nasRoot = "root-1"
+		return j
+	}
+	start().putFile(trackKey(track), fetched{track, &deemixclient.Download{Path: path}})
+	if got := start().File(track); got != "" {
+		t.Fatal("served a saved error as Ogg")
+	}
+}
+
+func TestSavedNASFileSurvivesABadReplacement(t *testing.T) {
+	for _, ext := range []string{".m4a", ".aac"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "nas-0123")
+		j := NewJobs(Pipeline{Deemix: &deemixclient.Client{DownloadDir: dir}})
+		t.Cleanup(j.Close)
+		song := []byte("\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A ")
+		for name, data := range map[string][]byte{".mp4": song, ext: []byte("Access denied")} {
+			if err := os.WriteFile(path+name, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := j.finishDownloadedTrack(path + ext); err != errNotASong {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(path + ".mp4"); err != nil || !bytes.Equal(b, song) {
+			t.Errorf("%s replaced the saved song: %v", ext, err)
+		}
+	}
+}
+
+func TestSavedNASFileGoodM4AAndAACReplaceOldMP4(t *testing.T) {
+	adts := bytes.Repeat(append([]byte{0xff, 0xf1, 0x50, 0x80}, make([]byte, 300)...), 9)
+	for _, tc := range []struct {
+		ext  string
+		data []byte
+	}{
+		{".m4a", append([]byte("\x00\x00\x00\x20ftypM4A "), make([]byte, 9000)...)},
+		{".aac", adts},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "nas-0123")
+			if err := os.WriteFile(path+".mp4", []byte("old cached song"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+tc.ext, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			j := NewJobs(Pipeline{Deemix: &deemixclient.Client{DownloadDir: dir}})
+			t.Cleanup(j.Close)
+			dl, err := j.finishDownloadedTrack(path + tc.ext)
+			if err != nil || dl == nil || dl.Path != path+".mp4" {
+				t.Fatalf("finish = %#v, %v", dl, err)
+			}
+			got, err := os.ReadFile(path + ".mp4")
+			if err != nil || !bytes.Equal(got, tc.data) {
+				t.Fatalf("cached bytes = %d, %v", len(got), err)
+			}
+			if _, err := os.Stat(path + tc.ext); !os.IsNotExist(err) {
+				t.Fatalf("source %s remains: %v", tc.ext, err)
+			}
+		})
+	}
+}
+
 // An error page that an earlier version has kept under a song's name is no song: it goes away, and the server is asked again. What is a song stays,
 // also when Inspect does not know its kind.
 func TestSavedNASFileThatIsNoSongGoes(t *testing.T) {

@@ -26,9 +26,12 @@ func mediaDo(c *http.Client, req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
 	b := &idleBody{idle: idle, cancel: cancel}
 	b.timer = time.AfterFunc(time.Hour, func() {
-		if longWaited(ctx) && b.again.Add(1) <= int32(lineLongLimit/idle) { // resumeBody asks for the rest meanwhile
-			b.timer.Reset(idle)
-			return
+		if b.resumes.Load() && LinePlayed(ctx) {
+			// Only a resumable body can try a new connection while we wait.
+			if left := LineLongLimit - time.Duration(b.again.Add(1))*idle; left > 0 {
+				b.timer.Reset(min(idle, left))
+				return
+			}
 		}
 		b.stalled.Store(true)
 		cancel()
@@ -47,6 +50,8 @@ func mediaDo(c *http.Client, req *http.Request) (*http.Response, error) {
 		return resp, err // a refused redirect comes with its response
 	}
 	resumable(&mc, req, resp, drop)
+	_, resumes := resp.Body.(*resumeBody)
+	b.resumes.Store(resumes)
 	b.ReadCloser = resp.Body
 	resp.Body = b
 	return resp, nil
@@ -57,6 +62,7 @@ type idleBody struct {
 	idle    time.Duration
 	timer   *time.Timer
 	stalled atomic.Bool
+	resumes atomic.Bool
 	again   atomic.Int32 // how often it was silent for idle since the last piece
 	cancel  context.CancelFunc
 }

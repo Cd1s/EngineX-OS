@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
 
@@ -57,9 +58,9 @@ const (
 // Variables so that tests can have other ones.
 var (
 	alongPagePath  = "/run/enginex/play-along"
-	alongFind      = 3 * time.Second  // Engine writes the first bytes of a download at once
-	alongTry       = 2 * time.Second  // between two downloads of a song that a deck has
-	alongPatience  = 90 * time.Second // it is fetched on for so long without a byte
+	alongFind      = 3 * time.Second         // Engine writes the first bytes of a download at once
+	alongTry       = 2 * time.Second         // between two downloads of a song that a deck has
+	alongPatience  = providers.LineLongLimit // wait between attempts, shortened in tests
 	alongHookState = readHookRunState
 	alongDecode    = func(ctx context.Context, r io.Reader, started func(pid int)) (alongDecoder, error) {
 		return analyzer.OpenComing(ctx, r, started)
@@ -93,6 +94,7 @@ type alongSong struct {
 	src     *alongSource
 	ctx     context.Context // of all that is done for the song
 	stop    context.CancelFunc
+	endWait context.CancelFunc
 	laying  context.Context // of the WAV alone
 	noMore  context.CancelFunc
 	ready   chan struct{} // closed when a deck can have it
@@ -208,17 +210,20 @@ func (a *alongSongs) playing(path string) *alongSong {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var over *alongSong // one that broke off or was let go of: the same song can come in anew under the same name meanwhile, and that is the one
+	var over, current *alongSong // prefer the newest live download when names overlap
 	for _, x := range a.songs {
 		x.mu.Lock()
 		it, lost := !x.whole && slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
 		x.mu.Unlock()
-		if it && !lost {
-			return x
+		if it && !lost && (current == nil || x.asked.After(current.asked)) {
+			current = x
 		}
-		if it {
+		if it && (over == nil || x.asked.After(over.asked)) {
 			over = x
 		}
+	}
+	if current != nil {
+		return current
 	}
 	return over
 }
@@ -345,7 +350,9 @@ func (a *alongSongs) join(ref trackRef) *alongSong {
 	}
 	a.songs[key] = x
 	a.wg.Add(2)
-	go x.bring()
+	wait, cancel := context.WithCancel(x.ctx)
+	x.endWait = cancel
+	go x.bring(wait)
 	go x.lay()
 	if !a.kept {
 		a.kept = true
@@ -377,7 +384,10 @@ func (a *alongSongs) keep() {
 		}
 		for key, x := range a.songs {
 			x.unload(loaded, time.Now())
-			x.src.look()
+			// The same high water mark covers every connection and download.
+			if last := x.src.look(); !last.IsZero() && !closed(x.done) && x.hasDeck() && time.Since(last) >= providers.LineLongLimit {
+				x.endWait()
+			}
 			if x.over(time.Now()) {
 				delete(a.songs, key)
 			}
@@ -480,19 +490,20 @@ func (a *alongSongs) close() {
 
 // bring has the song fetched as always. When a deck has it already and the line breaks, it is fetched again, until it is all here or no
 // byte has come for alongPatience.
-func (x *alongSong) bring() {
+func (x *alongSong) bring(wait context.Context) {
 	defer x.a.wg.Done()
 	j, ref := x.a.s.jobs, x.ref
-	ctx := withComing(forDeck(x.ctx), x.src.comes, x.hasDeck)
+	ctx := withComing(forDeck(wait), x.src.comes, x.hasDeck)
 	path, err := j.FetchAt(ctx, ref.session, ref.track, ref.guest, ref.gen)
-	for err != nil && x.hasDeck() && x.ctx.Err() == nil {
+	for err != nil && x.hasDeck() && wait.Err() == nil {
 		// Since the last byte, and not since this error: the download itself has waited for the line already (providers.WithLinePatienceWhile).
 		if time.Since(x.src.look()) > alongPatience || errors.Is(err, errServerGone) || errors.Is(err, errNASChanged) {
 			break
 		}
-		if alongPause(x.ctx, nil, alongTry) == nil {
-			path, err = j.FetchAt(ctx, ref.session, ref.track, ref.guest, ref.gen)
+		if alongPause(wait, nil, alongTry) != nil || time.Since(x.src.look()) >= alongPatience {
+			break
 		}
+		path, err = j.FetchAt(ctx, ref.session, ref.track, ref.guest, ref.gen)
 	}
 	x.path, x.err = path, err
 	x.src.end(err)
@@ -525,7 +536,7 @@ func (x *alongSong) kind() string {
 func (x *alongSong) hasDeck() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return len(x.names) > 0
+	return len(x.names) > 0 && !x.left && !x.lost
 }
 
 // lay writes the song down as sound while it comes in.
@@ -631,6 +642,10 @@ func (x *alongSong) waitHead() (analyzer.ComingHead, error) {
 			head, err := analyzer.ReadComingHead(f, here, size)
 			if err == nil {
 				return head, nil
+			}
+			_, after, _, _, _, _ := x.src.current()
+			if after < here {
+				continue // a retry truncated the part while its new head was not announced yet
 			}
 			if !errors.Is(err, analyzer.ErrComingMore) || here == size {
 				return head, alongNot("this kind of file")

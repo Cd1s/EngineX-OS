@@ -294,6 +294,20 @@ func TestLiveSchedulerLoopKeepsItsPieces(t *testing.T) {
 	}
 }
 
+func TestLiveSchedulerInfersAnUnreportedRollOnlyWithinResidentMemory(t *testing.T) {
+	const core = int64(32000)
+	track := &liveTrack{core: core, at: 16 * core, ring: &liveRing{slots: make([]liveResident, 8)}}
+	track.moved(8*core, true)
+	if track.loop != (FrameRange{8 * core, 16*core + 1}) {
+		t.Fatalf("in-memory roll was not retained: %+v", track.loop)
+	}
+	track.at = 40 * core
+	track.moved(0, true)
+	if track.loop != (FrameRange{}) {
+		t.Fatalf("long jump became a loop: %+v", track.loop)
+	}
+}
+
 // Loops that cross into other pieces, with the four and the eight pieces a deck has room for. The song goes on being made while the loop runs, and
 // what is made must not take the room of the loop's own pieces.
 func TestLiveSchedulerLoopOverSeveralPieces(t *testing.T) {
@@ -484,6 +498,49 @@ func TestLiveSchedulerLoopToldByTheDeck(t *testing.T) {
 	p := newLiveDeckPlay(t, 4, nil)
 	if p.s.OnLoop(2, FrameRange{1, 2}) || p.s.OnLoop(5, FrameRange{1, 2}) {
 		t.Fatal("a loop on a deck without a song")
+	}
+}
+
+func TestLiveSchedulerSlideLeavesReadyPieces(t *testing.T) {
+	p := newLiveDeckPlay(t, 4, nil)
+	p.play(32000)
+	p.s.mu.Lock()
+	p.s.opts.DebounceWindow = time.Second
+	p.s.mu.Unlock()
+	before := p.s.Coverage(1)
+	for _, frame := range []int64{127000, 128001} {
+		if err := p.s.OnSeekOrSlide(1, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := p.s.Coverage(1); after.Generation == before.Generation {
+		t.Fatalf("generation %d outlived %v", before.Generation, before.ReadyRanges)
+	}
+}
+
+func TestLiveSchedulerManualLoopAtZero(t *testing.T) {
+	p := newLiveDeckPlay(t, 4, nil)
+	p.play(400)
+	p.s.OnLoop(1, FrameRange{EndFrame: -1}) // IN at zero, OUT is still to come
+	p.play(16 * 8000)
+	if n := p.missing(0, 400); n != 0 {
+		t.Errorf("%d frames missing at IN", n)
+	}
+	p.s.OnLoop(1, FrameRange{EndFrame: 16 * 8000})
+	if n := p.jump(0); n != 0 {
+		t.Errorf("first turn missing %d frames", n)
+	}
+}
+
+func TestLiveSchedulerCueWithoutALoop(t *testing.T) {
+	p := newLiveDeckPlay(t, 4, nil)
+	p.jump(30 * 32000)
+	p.s.OnLoop(1, FrameRange{}) // deck reports no active loop
+	p.jump(2 * 32000)
+	p.play(6*32000 + 1600)
+	before := p.s.Coverage(1).Generation
+	if n := p.jump(5*32000 + 17600); n != 0 || p.s.Coverage(1).Generation != before {
+		t.Fatalf("beat jump lost %d frames, generation %d became %d", n, before, p.s.Coverage(1).Generation)
 	}
 }
 

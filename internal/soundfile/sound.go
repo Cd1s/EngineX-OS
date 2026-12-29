@@ -51,6 +51,8 @@ func BeginsAsSound(r io.ReadSeeker, size int64) bool {
 		}
 	}
 	switch {
+	case n >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
+		return false
 	case slices.Contains(soundStarts, string(b[:4])), slices.Contains(mp4Starts, string(b[4:8])):
 		return true
 	case b[0] == 0xff && b[1]&0xe0 == 0xe0 && b[1]&0x06 != 0x06: // an MPEG frame of layer II or III, or AAC with its own heads

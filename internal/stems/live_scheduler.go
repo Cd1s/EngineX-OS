@@ -445,8 +445,12 @@ func (t *liveTrack) moved(frame int64, back bool) {
 	case t.set == loopSet:
 	case t.set == loopOpen:
 		t.loop.EndFrame = max(frame, t.loop.StartFrame) + 1
-	case back:
+	case back && t.at-frame <= int64(len(t.ring.slots))*t.core:
+		// An unreported ROLL or slip loop is safe to infer while its span fits
+		// in the resident pieces. Longer jumps are ordinary seeks.
 		t.loop = FrameRange{frame, max(t.at, frame) + 1}
+	case back:
+		t.loop = FrameRange{}
 	case frame < t.loop.StartFrame || frame > t.loop.EndFrame+int64(t.rate)/2:
 		t.loop = FrameRange{}
 	}
@@ -455,7 +459,7 @@ func (t *liveTrack) moved(frame int64, back bool) {
 
 // OnLoop notes the loop that is set on a deck, in the song's frames, as soon as it is set: its first pieces are still there then. At the end of a
 // longer one they were gone, and the whole song played until they were made again (#606). Without an end IN is pressed and OUT still to come, the
-// zero FrameRange takes the loop away. False: that deck has no song here yet.
+// zero FrameRange takes the loop away. EndFrame -1 means IN at frame zero. False: that deck has no song here yet.
 func (s *LiveScheduler) OnLoop(deck int, loop FrameRange) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -466,7 +470,7 @@ func (s *LiveScheduler) OnLoop(deck int, loop FrameRange) bool {
 	switch {
 	case loop.EndFrame > loop.StartFrame && loop.StartFrame >= 0:
 		t.set, t.loop = loopSet, FrameRange{loop.StartFrame, min(loop.EndFrame, t.total)}
-	case loop.StartFrame > 0:
+	case loop.StartFrame > 0 || loop.StartFrame == 0 && loop.EndFrame == -1:
 		t.set, t.loop = loopOpen, FrameRange{loop.StartFrame, max(t.at, loop.StartFrame) + 1}
 	default:
 		t.set, t.loop = loopSeen, FrameRange{}
@@ -532,7 +536,7 @@ func (s *LiveScheduler) seek(deck int, frame int64, debounce bool) error {
 	}
 	// Invalidate at the first touch, not at the end of the debounce: the
 	// audio hook must not keep using the previous generation while sliding.
-	if !debounce || !t.due.After(now) {
+	if !debounce || !t.due.After(now) || atomic.LoadUint32(&t.ring.header.Active) != 0 {
 		d.generation++
 	}
 	// We hear of a jump up to a tenth of a second after it, one time later than the next. The pieces begin a bit before that place: the next press

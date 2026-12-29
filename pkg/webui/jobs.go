@@ -278,16 +278,15 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 				f.Close()
 				dl, _ = j.cloudDownload(p)
 			}
+		} else if strings.HasPrefix(name, "nas-") { // a NAS or peer-deck download
+			// Cached accepts any extension. Validate the saved server answer before
+			// putting it back into the in-memory file map.
+			p := filepath.Join(j.p.Deemix.DownloadDir, filepath.Base(name))
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+				dl, _ = j.finishDownloadedTrack(p)
+			}
 		} else {
 			dl = j.p.Deemix.Cached(strings.TrimSuffix(name, filepath.Ext(name)))
-			// A server's file keeps its own format. Cached looks for the services'
-			// only, so a WAV or AIFF was downloaded again after every restart.
-			if dl == nil && strings.HasPrefix(name, "nas-") { // a NAS or peer-deck download
-				p := filepath.Join(j.p.Deemix.DownloadDir, filepath.Base(name))
-				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-					dl, _ = j.finishDownloadedTrack(p)
-				}
-			}
 		}
 		if dl == nil {
 			return ""
@@ -1026,7 +1025,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	case <-ownerFlight.done:
 		return ownerFlight.path, ownerFlight.err
 	case <-wait.Done():
-		if open != nil {
+		if open != nil || told.played != nil {
 			j.mu.Lock()
 			drop := !ownerFlight.shared && j.fetches[key] == ownerFlight
 			if drop {
@@ -1851,28 +1850,24 @@ var errNotASong = errors.New("nas: the server's answer is not a song")
 
 func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	ext := strings.ToLower(filepath.Ext(p))
+	q, ierr := deemixclient.Inspect(p)
+	if ierr != nil && providers.NotASong(p, ext) {
+		_ = os.Remove(p)
+		return nil, errNotASong
+	}
 	if ext == ".m4a" || ext == ".aac" {
 		mp4Path := strings.TrimSuffix(p, filepath.Ext(p)) + ".mp4"
 		if os.Rename(p, mp4Path) == nil {
-			p = mp4Path
-			ext = ".mp4"
+			p, ext = mp4Path, ".mp4"
 		}
 	}
-	q, ierr := deemixclient.Inspect(p)
 	if ierr != nil {
-		if providers.NotASong(p, ext) {
-			_ = os.Remove(p) // the next LOAD asks the server again
-			return nil, errNotASong
-		}
 		fmtName := strings.TrimPrefix(ext, ".")
 		if fmtName == "" {
 			fmtName = "mp3"
 		}
-		q = deemixclient.Quality{
-			Label:    "[" + strings.ToUpper(fmtName) + "]",
-			Format:   fmtName,
-			Lossless: fmtName == "flac" || fmtName == "wav" || fmtName == "aif" || fmtName == "aiff",
-		}
+		q = deemixclient.Quality{Label: "[" + strings.ToUpper(fmtName) + "]", Format: fmtName,
+			Lossless: fmtName == "flac" || fmtName == "wav" || fmtName == "aif" || fmtName == "aiff"}
 	}
 	j.p.Deemix.Trim(p)
 	return &deemixclient.Download{Path: p, Quality: q}, nil

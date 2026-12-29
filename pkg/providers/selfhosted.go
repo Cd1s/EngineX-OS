@@ -1765,7 +1765,14 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 	}
 
 	ending := filepath.Ext(targetPath)
-	if _, err := os.Stat(targetPath); err == nil && NotASong(tmpName, ending) && !NotASong(targetPath, ending) {
+	saved := targetPath
+	if ending == ".m4a" || ending == ".aac" {
+		// The player keeps either of these as .mp4 after the first load.
+		if _, err := os.Stat(saved); os.IsNotExist(err) {
+			saved = strings.TrimSuffix(saved, ending) + ".mp4"
+		}
+	}
+	if _, err := os.Stat(saved); err == nil && NotASong(tmpName, ending) && !NotASong(saved, filepath.Ext(saved)) {
 		return "", errNotASong // the song that is saved stays
 	}
 	if err := os.Rename(tmpName, targetPath); err != nil {

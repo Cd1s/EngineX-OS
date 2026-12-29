@@ -12309,7 +12309,7 @@ SERVICES_MAIN = """
 		}
 		// A lookup that throws is a deck state nobody can tell: it takes the same "could not start" way out, never silence.
 		let busy = "unknown"
-		try { busy = scReOccupancy(f.uid) } catch (e) {}
+		try { busy = scReOccupancy(f.uid, scReFlowPin && scReFlowPin.stream) } catch (e) {}
 		const q = root.scStemQueue
 		if (busy !== "" || !q || typeof q.startRenderTracks !== "function") {
 			scReRenderFailed(f.reqId, busy)

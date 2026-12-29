@@ -620,6 +620,32 @@ func TestAlongPatienceIsCountedOnce(t *testing.T) {
 	}
 }
 
+func TestAlongSilentDownloadEndsAtTheLastNewByte(t *testing.T) {
+	song := noiseWAV(12, 32)
+	u := newAlongUnit(t, newAlongLine(t, float64(len(song))/3, map[string][]byte{"one.wav": song}))
+	u.line.held.Store(int32(len(song) / 3))
+	file, _, err := u.load(u.row("one.wav"))
+	if err != nil || !ours(file) {
+		t.Fatal(err, ours(file))
+	}
+	x := u.s.along.playing(file)
+	if x == nil {
+		t.Fatal("nothing plays")
+	}
+	// The connection is still open. No try has brought more of the file in 91 seconds.
+	x.src.mu.Lock()
+	x.src.most, x.src.grew = int64(len(song)-int(u.line.held.Load())), time.Now().Add(-91*time.Second)
+	x.src.mu.Unlock()
+	select {
+	case <-x.laid:
+		if x.err == nil {
+			t.Fatal("silent download finished without an error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the open connection outlived the last new byte by over 90 seconds")
+	}
+}
+
 // Two decks of the unit load the same song while it comes in: it comes in once, and both have the same file.
 func TestAlongTwoDecksTakeTheSong(t *testing.T) {
 	song := noiseWAV(12, 7)

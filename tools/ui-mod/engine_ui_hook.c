@@ -17741,7 +17741,7 @@ static void stems_carry_fill_path(void *db, const char *path, int n) {
 }
 
 static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
-    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
+    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && (sc_rbs_enabled || hf_on(HF_STEMS))) {
         const char *sql = rbx_statement_sql(stmt);
         const char *s = sc_sql_skip_ws_and_comments(sql);
         if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
@@ -18133,8 +18133,8 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     static const uint32_t lock_code[] = {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29, x30, [sp, #-96]!; mov x29, sp; stp x19, x20, [sp, #16]
     static const uint32_t config_code[] = {0xd503233f, 0xd10203ff, 0xa9037bfd}, mutex_code[] = {0xd503245f, 0xf9400c00, 0xd65f03c0};
     static const uint32_t mutex_op_code[] = {0xd503245f, 0xb40000a0}; // bti c; cbz x0: enter and leave
-    const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE), usearch = hf_on(HF_UNICODE_SEARCH);
-    if ((!gateway && !stage && !usearch) || !build->sqlite_api) return;
+    const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE), stems = hf_on(HF_STEMS), usearch = hf_on(HF_UNICODE_SEARCH);
+    if ((!gateway && !stage && !stems && !usearch) || !build->sqlite_api) return;
     const uint64_t *api = (const void *)(base + build->sqlite_api);
     if (api[55] != base + build->sqlite_exec || memcmp((const void *)api[5], bind_code, sizeof bind_code) ||
         memcmp((const void *)api[10], text_code, sizeof text_code) || memcmp((const void *)api[49], handle_code, sizeof handle_code) ||
@@ -18146,7 +18146,7 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     rbx_statement_sql = (const char *(*)(void *))api[153];
     sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
     if (sqlite_open_v2_original) setup_unicode_like_api((const uintptr_t *)api);
-    if (gateway || stage) {
+    if (gateway || stage || stems) {
         rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(api[5], page);
         if (!rbx_bind_original) return;
     }
@@ -18168,24 +18168,27 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
             redirect_function(HF_UNICODE_SEARCH, lock, rbx_prepare, page);
         }
     }
-    if (!stage && (!gateway || !rbx_prepare_original)) return;
+    if (!stage && !stems && (!gateway || !rbx_prepare_original)) return;
     if (stage) redirect_function(HF_RB_BRIDGE, api[5], rbx_bind, page);
+    else if (stems) redirect_function(HF_STEMS, api[5], rbx_bind, page);
     else redirect_function(HF_GATEWAY, api[5], rbx_bind, page);
     rbx_bind_installed = 1;
-    if (!stage) return;
+    if (!stage && !stems) return;
     rbs_bind_text_common = (int (*)(void *, int, const char *, int64_t, void (*)(void *), unsigned char))a64_branch_target(api[10] + 12);
     rbx_bind_text_original = rbs_bind_text_stock;
-    redirect_function(HF_RB_BRIDGE, api[10], rbx_bind_text, page);
-    sc_rbs_enabled = 1;
-    fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+    redirect_function(stage ? HF_RB_BRIDGE : HF_STEMS, api[10], rbx_bind_text, page);
+    sc_rbs_enabled = stage;
+    if (stage) fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+    else fprintf(stderr, "engine-ui-hook: Stems cue carry binding enabled\n");
 }
 #else
 static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.4.0") && player_board();
     const int stage = hf_on(HF_RB_BRIDGE);
+    const int stems = hf_on(HF_STEMS);
     const int usearch = hf_on(HF_UNICODE_SEARCH);
-    if (!gateway && !shadow && !stage && !usearch) return;
+    if (!gateway && !shadow && !stage && !stems && !usearch) return;
     // sqlite3LockAndPrepare, which sqlite3_prepare_v2 (api slot 116) calls with "bl" at +0x1c;
     // sqlite3_db_filename is slot 180 (close_v2 at 179 is "mov r1,#1; b sqlite3Close", as
     // close at 16 is "mov r1,#0; b" to the same; db_readonly at 181 returns flags & 1 or -1).
@@ -18241,7 +18244,7 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
         rbx_statement_db = (void *(*)(void *))(uintptr_t)api[49];
         rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
         if (sqlite_open_v2_original) setup_unicode_like_api((const uintptr_t *)api);
-        if (gateway || shadow || stage) {
+        if (gateway || shadow || stage || stems) {
             rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
             if (!rbx_bind_original) return;
         }
@@ -18259,13 +18262,15 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
             fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
         }
         if (!gateway && usearch) redirect_function(HF_UNICODE_SEARCH, entry, rbx_prepare, page);
-        if (stage) {
+        if (stage || stems) {
             rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
             if (!rbx_bind_text_original) return;
-            if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
-            redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
-            rbx_bind_installed = sc_rbs_enabled = 1;
-            fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+            if (!rbx_bind_installed) redirect_function(stage ? HF_RB_BRIDGE : HF_STEMS, bind, rbx_bind, page);
+            redirect_function(stage ? HF_RB_BRIDGE : HF_STEMS, bind_text, rbx_bind_text, page);
+            rbx_bind_installed = 1;
+            sc_rbs_enabled = stage;
+            if (stage) fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+            else fprintf(stderr, "engine-ui-hook: Stems cue carry binding enabled\n");
         }
         return;
     }

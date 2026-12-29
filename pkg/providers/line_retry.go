@@ -21,15 +21,15 @@ var linePauses = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond,
 // it takes: a deck that is offline says so soon.
 const lineGoneLimit = 7 * time.Second
 
-// lineLongLimit is the same for a song that a deck plays already while it comes in: the sooner it goes on, the shorter the silence.
-const lineLongLimit = 90 * time.Second
+// LineLongLimit is the same for a song that a deck plays already while it comes in: the sooner it goes on, the shorter the silence.
+const LineLongLimit = 90 * time.Second
 
 type lineKey struct{}
 
 type linePatience struct {
 	mu   sync.Mutex
 	gone time.Time   // the first failure since the last answer
-	long func() bool // lineLongLimit counts at present; nil: never
+	long func() bool // LineLongLimit counts at present; nil: never
 }
 
 // WithLinePatience marks ctx as a load: a request that gets no answer because the line is
@@ -49,7 +49,7 @@ func LinePause(ctx context.Context, attempt int) bool {
 	p, _ := ctx.Value(lineKey{}).(*linePatience)
 	limit := lineGoneLimit
 	if p != nil && p.long != nil && p.long() {
-		limit, attempt = lineLongLimit, min(attempt, len(linePauses)-1)
+		limit, attempt = LineLongLimit, min(attempt, len(linePauses)-1)
 	}
 	if attempt >= len(linePauses) {
 		return false
@@ -136,14 +136,15 @@ func busyPause(ctx context.Context, resp *http.Response, attempt int) bool {
 // into its timeout, and whoever gives up then begins the song anew from its first byte.
 func lineGone(ctx context.Context, err error) bool {
 	var late interface{ Timeout() bool }
-	return ctx.Err() == nil && (!(errors.As(err, &late) && late.Timeout()) || longWaited(ctx))
+	return ctx.Err() == nil && (!(errors.As(err, &late) && late.Timeout()) || LinePlayed(ctx))
 }
 
 // lineQuiet is how long a load that is waited for (WithLinePatienceWhile) stays with a connection that brings nothing. A unit that has changed
 // its access point meanwhile never hears of that connection again; a new one goes on at once. A variable for tests.
 var lineQuiet = 10 * time.Second
 
-func longWaited(ctx context.Context) bool {
+// LinePlayed says whether a deck is playing the download already.
+func LinePlayed(ctx context.Context) bool {
 	p, _ := ctx.Value(lineKey{}).(*linePatience)
 	return p != nil && p.long != nil && p.long()
 }

@@ -341,7 +341,12 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 			continue
 		}
 		prev.rate = rate
-		if loop := liveStemsLoop(d, rate); loop != prev.loop && svc.ctrl.FeedLoop(deck, path, loop) {
+		loop := liveStemsLoop(d, rate)
+		// An IN at the first frame has the same coordinates as no loop.
+		if !d.Loop && d.LoopStatus != nil && *d.LoopStatus == 1 && d.LoopIn == 0 {
+			loop.EndFrame = -1
+		}
+		if loop != prev.loop && svc.ctrl.FeedLoop(deck, path, loop) {
 			prev.loop = loop
 		}
 		if d.Scratch || frame < prev.lastFrame || frame-prev.lastFrame > int64(rate)*2 {

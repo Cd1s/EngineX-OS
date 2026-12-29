@@ -369,7 +369,7 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 	}
 	resp, err := c.media().Do(req)
 	if err != nil {
-		return nil, true, transferErr(err, "audio: transfer failed")
+		return nil, true, transferErr(ctx, err, "audio: transfer failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != want {
@@ -390,8 +390,8 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 	data, err = io.ReadAll(io.LimitReader(sr, limit+1))
 	sr.Stop()
 	switch {
-	case err != nil && reqCtx.Err() == nil:
-		return nil, true, transferErr(err, "audio: transfer interrupted")
+	case err != nil && ctx.Err() == nil && (reqCtx.Err() == nil || providers.LinePlayed(ctx)):
+		return nil, true, transferErr(ctx, err, "audio: transfer interrupted")
 	case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength),
 		p.from >= 0 && int64(len(data)) != p.to-p.from+1:
 		return nil, true, errors.New("audio: transfer interrupted")
@@ -400,10 +400,10 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 }
 
 // transferErr says what broke without quoting the address. A timeout has cost its time
-// already, so only a line that is really gone is a lineCut.
-func transferErr(err error, text string) error {
+// already unless a deck is still playing the song.
+func transferErr(ctx context.Context, err error, text string) error {
 	var late interface{ Timeout() bool }
-	if errors.As(err, &late) && late.Timeout() {
+	if errors.As(err, &late) && late.Timeout() && !providers.LinePlayed(ctx) {
 		return errors.New(text)
 	}
 	return lineCut(text)
@@ -459,7 +459,7 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return transferErr(err, "audio: transfer failed")
+		return transferErr(ctx, err, "audio: transfer failed")
 	}
 	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
 	cleanup := func() {
@@ -527,10 +527,10 @@ func bodyErr(ctx context.Context, err error, stalled bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if stalled || errors.As(err, new(*fs.PathError)) {
+	if stalled && !providers.LinePlayed(ctx) || errors.As(err, new(*fs.PathError)) {
 		return errors.New("audio: transfer interrupted")
 	}
-	return transferErr(err, "audio: transfer interrupted")
+	return transferErr(ctx, err, "audio: transfer interrupted")
 }
 
 // SaveSplit stores the file at address as name.flac or name.mp3, fetched as
@@ -862,7 +862,7 @@ func (c *Client) fetchWhole(ctx context.Context, f io.Writer, address string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return transferErr(err, "audio: transfer failed")
+		return transferErr(ctx, err, "audio: transfer failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

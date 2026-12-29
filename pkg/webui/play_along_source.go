@@ -210,9 +210,6 @@ func (r alongReader) next(p []byte) (int, error) {
 			return 0, err
 		}
 		f, here, size, turn, moved, err := a.current()
-		if size > 0 && a.at == size {
-			return 0, io.EOF
-		}
 		if f != nil && here >= a.at && a.proved != turn {
 			if a.proved != 0 && a.at > 0 {
 				same, gone := a.sameUntilHere(f, turn)
@@ -224,6 +221,9 @@ func (r alongReader) next(p []byte) (int, error) {
 				}
 			}
 			a.proved = turn
+		}
+		if size > 0 && a.at == size {
+			return 0, io.EOF
 		}
 		if f != nil && here > a.at {
 			n, e := f.ReadAt(p[:min(int64(len(p)), here-a.at)], a.at)

@@ -37,7 +37,8 @@ func TestBeginsAsSound(t *testing.T) {
 		}
 	}
 	for name, b := range map[string][]byte{
-		"PDF": append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), random...), "ZIP": append([]byte("PK\x03\x04\x14\x00"), random...), "JPEG": append([]byte{0xff, 0xd8, 0xff, 0xe0, 0, 16}, "JFIF\x00"...),
+		"WebP": []byte("RIFF....WEBPVP8 "),
+		"PDF":  append([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), random...), "ZIP": append([]byte("PK\x03\x04\x14\x00"), random...), "JPEG": append([]byte{0xff, 0xd8, 0xff, 0xe0, 0, 16}, "JFIF\x00"...),
 		"PNG": append([]byte("\x89PNG\r\n\x1a\n"), random...), "gzip": append([]byte{0x1f, 0x8b, 8, 0}, random...), "zeros": make([]byte, 100_000), "nothing": nil, "three bytes": {1, 2, 3},
 		"text in UTF-16": {0xff, 0xfe, '<', 0, 'h', 0, 't', 0, 'm', 0, 'l', 0}, "a page": []byte("<html><body>Sign in</body></html>"), "anything": random,
 	} {

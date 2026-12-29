@@ -110,9 +110,28 @@ func (s *Server) forgetStemmed(ctx context.Context, p string) {
 		}
 		return
 	}
+	canonical := func(path string) string { return norm.NFC.String(filepath.Clean(path)) }
+	exact := canonical(p)
+	hasExact := false
+	for _, list := range all {
+		for _, e := range list {
+			if canonical(e.Path) == exact {
+				hasExact = true
+				break
+			}
+		}
+		if hasExact {
+			break
+		}
+	}
 	gone := []string{}
 	for scope, list := range all {
-		kept := slices.DeleteFunc(slices.Clone(list), func(e stemmedTrack) bool { return sameCopy(e.Path, p) })
+		kept := slices.DeleteFunc(slices.Clone(list), func(e stemmedTrack) bool {
+			if hasExact {
+				return canonical(e.Path) == exact
+			}
+			return sameCopy(e.Path, p)
+		})
 		if len(kept) != len(list) {
 			all[scope] = kept
 			gone = append(gone, scope+":"+strconv.Itoa(len(list)-len(kept)))

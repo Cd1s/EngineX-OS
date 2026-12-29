@@ -76,6 +76,23 @@ func TestNASDownloadStillEndsWhenTheServerGoesSilent(t *testing.T) {
 	}
 }
 
+func TestASongThatIsPlayedLeavesAnUntaggedConnection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "4096")
+		_, _ = io.WriteString(w, "fLaC")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	p := NewSelfHostedProvider(NASConfig{Protocol: "webdav", URL: srv.URL}, &http.Client{Timeout: 100 * time.Millisecond})
+	_, err := p.DownloadTrack(WithLinePatienceWhile(ctx, func() bool { return true }), "/one.flac", t.TempDir())
+	if err == nil || ctx.Err() != nil {
+		t.Fatal("a server that cannot resume held the whole wait", err)
+	}
+}
+
 // The connection of a song that a deck plays already brings nothing any more, without being cut: the unit has changed its access point. The
 // song goes on over a new one, from the byte it was at. A load that nobody plays yet ends as before.
 func TestASongThatIsPlayedLeavesASilentConnection(t *testing.T) {
