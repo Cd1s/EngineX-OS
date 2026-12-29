@@ -233,6 +233,8 @@ Item {
     property bool loaded: false             // helper state applied (or local edits pushed to it)
     property int rev: 0                     // bumped on every change
     property int savedRev: 0
+    // Keep PUTs serialized: an older response must never overwrite a newer lineup edit.
+    property bool saveInFlight: false
     property string saveState: "connecting" // connecting, saving, saved, offline
     readonly property bool dirty: rev !== savedRev
 
@@ -299,12 +301,18 @@ Item {
     }
     function save() {
         if (!loaded) { tryLoad(); return }
+        // The helper replaces the whole state. Never overlap writes: if two PUTs
+        // cross in flight, an older list can otherwise arrive last and win.
+        if (saveInFlight) return
         var r = rev
+        saveInFlight = true
         saveState = "saving"
         request("PUT", toJSON(), function(code) {
+            saveInFlight = false
             if (code === 200) {
                 savedRev = Math.max(savedRev, r)
                 saveState = dirty ? "saving" : "saved"
+                if (dirty) saveTimer.restart()
             } else {
                 saveState = "offline"
             }
