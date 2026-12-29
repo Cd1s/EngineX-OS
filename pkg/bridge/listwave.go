@@ -103,7 +103,15 @@ func (b *OnDemandBuilder) ListWaves(ctx context.Context, mount, uuid string, ids
 	for i, id := range ids {
 		out[i].ID = id
 	}
+	release, ok := b.listWaveTurn(ctx, busy)
+	if !ok {
+		for i := range out {
+			out[i].State = ListWaveLater
+		}
+		return out, nil
+	}
 	table, err := b.listWaveTableOf(root, key)
+	release()
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return out, nil // no rekordbox table: an Engine library's rows carry their own pictures
@@ -162,7 +170,10 @@ func (b *OnDemandBuilder) listWaveTurn(ctx context.Context, busy func() bool) (r
 		if busy == nil || !busy() {
 			select {
 			case sem <- struct{}{}:
-				return func() { <-sem }, true
+				if ctx.Err() == nil && (busy == nil || !busy()) {
+					return func() { <-sem }, true
+				}
+				<-sem // a LOAD could start while we waited for the current reader
 			case <-ctx.Done():
 				return nil, false
 			}

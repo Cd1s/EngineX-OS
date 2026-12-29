@@ -620,3 +620,29 @@ func TestTrackGainRefindDropsOldNegativeCache(t *testing.T) {
 		t.Fatalf("refreshed readings still retain %d negative results from the old index", len(r.nothing))
 	}
 }
+
+func TestTrackGainRefindDoesNotGuessBetweenEqualSizeSongs(t *testing.T) {
+	for _, n := range []int{1000, 5000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			media := t.TempDir()
+			vol := filepath.Join(media, "CARD")
+			wav := tgTone(-11, 0.025, false)
+			names, songs := make([]string, n), make(map[string][]byte, n)
+			for i := range names {
+				name := fmt.Sprintf("take-%05d", i)
+				names[i], songs[name] = name, wav
+			}
+			at := time.Unix(1_800_000_000, 0)
+			rfCard(t, vol, rfUUID2, 1, at, names, songs)
+			d := newRfDeck(t, media)
+			d.s.refind.nothing = map[string]bool{}
+			if err := analyzer.RecordFileLoudness(rfUUID, 1, analyzer.FileLoudness{LUFS: -11, PeakDB: -1}, analyzer.FileStamp{Size: int64(len(wav)), MTime: at.AddDate(0, -1, 0).Unix()}); err != nil {
+				t.Fatal(err)
+			}
+			d.s.trackGainRefindPass(t.Context(), func() bool { return true }, rfUUID2)
+			if idx, err := analyzer.LoadLoudnessIndex(rfUUID2); err != nil || len(idx) != 0 {
+				t.Fatalf("%d equal-size takes: %d guesses, error %v", n, len(idx), err)
+			}
+		})
+	}
+}

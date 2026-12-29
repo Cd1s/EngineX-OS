@@ -66,3 +66,27 @@ func TestListWaveTableReadsTheRowsTheHookReads(t *testing.T) {
 		t.Errorf("row 11: %+v", got)
 	}
 }
+
+func TestListWaveColdTableWaitsForALoad(t *testing.T) {
+	const uuid = "7f3c2a10-0000-4000-8000-000000000001"
+	mount := t.TempDir()
+	path := filepath.Join(mount, listWaveIndex)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "RBB1 " + uuid + " v1:1:2:on-demand:x\nR\t1\nT\t10\t5\t44100\t/PIONEER/a.DAT\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := NewOnDemandBuilder()
+	out, err := b.ListWaves(t.Context(), mount, uuid, []int64{10, 11}, func() bool { return true })
+	if len(b.listTables) != 0 {
+		t.Errorf("read and cached a cold list table while a deck loaded")
+	}
+	if err != nil || len(out) != 2 || out[0].State != ListWaveLater || out[1].State != ListWaveLater {
+		t.Errorf("while loading: %+v %v; every row should be deferred", out, err)
+	}
+	if out, err := b.ListWaves(t.Context(), mount, uuid, []int64{10, 11}, nil); err != nil || len(out) != 2 || len(b.listTables) != 1 {
+		t.Fatalf("after loading: %+v %v; tables: %d", out, err, len(b.listTables))
+	}
+}

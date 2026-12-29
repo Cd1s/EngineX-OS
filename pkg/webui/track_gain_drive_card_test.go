@@ -133,11 +133,25 @@ func TestTrackGainNewLibraryInTheOldFileHasItsOwnCopy(t *testing.T) {
 	if err := analyzer.RecordFileLoudness(uuid, 2, analyzer.FileLoudness{LUFS: -7.5, PeakDB: -1}, analyzer.StampOf(fi)); err != nil {
 		t.Fatal(err)
 	}
+	if !d.s.loudnessDriveDue(mdb) {
+		t.Error("the periodic pass skipped the replacement library at the same device and inode")
+	}
 	if got := d.sync(t, f); got.uuid != uuid {
 		t.Errorf("the pass took the library for %q", got.uuid)
 	}
 	m, st, err := analyzer.ReadDriveLoudness(analyzer.DriveLoudnessPath(f.vol, uuid), uuid)
 	if err != nil || st != analyzer.DriveOK || m[2].LUFS != -7.5 {
 		t.Errorf("the new library's copy: %v %v %+v", st, err, m)
+	}
+	// An ordinary write to the same library must not make the timer run forever or export the copy again.
+	changed := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(mdb, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if !d.s.loudnessDriveDue(mdb) {
+		t.Error("the changed m.db timestamp was not checked")
+	}
+	if res := d.sync(t, f); res.wrote || d.s.loudnessDriveDue(mdb) {
+		t.Errorf("after checking ordinary m.db activity: %+v, still due %v", res, d.s.loudnessDriveDue(mdb))
 	}
 }

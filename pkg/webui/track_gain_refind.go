@@ -153,6 +153,7 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 		}
 		missing := map[int64]missingFile{}
 		seen, bySize := map[string]bool{}, map[int64][]analyzer.FileStamp{}
+		byStamp := map[analyzer.FileStamp]int{}
 		for _, row := range rows {
 			if !pause() {
 				return
@@ -169,6 +170,7 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 			if !seen[file] {
 				seen[file] = true
 				bySize[st.Size] = append(bySize[st.Size], st)
+				byStamp[st]++
 			}
 			if e, ok := idx[row.id]; !ok || !trackGainValidFor(e, fi, file) {
 				missing[row.id] = missingFile{st, trackGainFATTime(file)}
@@ -183,10 +185,20 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 			if !ok {
 				continue
 			}
-			n := 0
-			for _, o := range bySize[st.Size] {
-				if !sure || o.SameFile(st, m.fatTime) {
-					n++
+			n := len(bySize[st.Size])
+			if sure {
+				n = byStamp[st]
+				if m.fatTime && n < 2 {
+					// Only FAT can match different timestamps; stop as soon as there is a second file.
+					n = 0
+					for _, o := range bySize[st.Size] {
+						if o.SameFile(st, true) {
+							n++
+							if n == 2 {
+								break
+							}
+						}
+					}
 				}
 			}
 			if n > 1 { // with a second song of this size (and time) in the library nobody knows whose reading it is
