@@ -270,8 +270,12 @@ func TestPartialScanKeepsBackupFromBeforeRound(t *testing.T) {
 			t.Fatalf("missing snapshot generation: ok=%v err=%v", ok, err)
 		}
 		files, err := filepath.Glob(filepath.Join(snapshotDir(mount), "m.db.gen-*"))
-		if err != nil || len(files) > 2 {
-			t.Fatalf("retained %d generation files, want at most two: %v", len(files), err)
+		most := 2
+		if m.Round != nil { // the copy from before a round that is not over
+			most = 3
+		}
+		if err != nil || len(files) > most {
+			t.Fatalf("retained %d generation files, want at most %d: %v", len(files), most, err)
 		}
 		return m
 	}
@@ -367,6 +371,90 @@ func TestPartialScanKeepsBackupFromBeforeRound(t *testing.T) {
 			t.Fatalf("next round should retain generation %d, got %+v", latest, got)
 		}
 	})
+}
+
+// What was set in a row behind the cursor stands only in the copy made during the round. That copy went first when the next one was made, and a row
+// that broke after it came back as it was before the round, without the newer cue.
+func TestPartialScanKeepsTheCueSetDuringTheRound(t *testing.T) {
+	share := songsShare
+	defer func() { songsShare = share }()
+	mount, path := checkedLibrary(t, 700)
+	cues := func() []byte {
+		t.Helper()
+		db, err := Open(path, true)
+		check(t, err)
+		defer db.Close()
+		var b []byte
+		check(t, db.QueryRow(`SELECT quickCues FROM PerformanceData WHERE trackId=1`).Scan(&b))
+		return b
+	}
+	at := func(cursor int64) dbSnapshotManifest {
+		t.Helper()
+		m, ok, err := loadSnapshotManifest(mount)
+		if err != nil || !ok || m.Current == nil {
+			t.Fatalf("no copies: %v %v", ok, err)
+		}
+		if got := readChecked(mount, "test-library-uuid").from; got != cursor {
+			t.Fatalf("cursor %d, want %d", got, cursor)
+		}
+		return m
+	}
+	insert(t, mount)
+	first := at(0).Current.File
+	songsShare = 1
+	editBlob(t, path, 1, "quickCues", quickCuesBlobs(220500, true))
+	insert(t, mount)
+	want := cues()
+	at(250)
+	editBlob(t, path, 1, "quickCues", []byte{0, 0, 0, 9, 1})
+	insert(t, mount)
+	if m := at(500); m.Round == nil || m.Round.File != first || m.Previous == nil || m.Previous.File == first {
+		t.Fatalf("the copy from before the round and the one made in it are both needed: %+v", m)
+	}
+	insert(t, mount)
+	at(0)
+	if r := insert(t, mount); r.ValuesRestored != 1 || !bytes.Equal(cues(), want) {
+		t.Fatalf("restored %d, cues %x, want %x", r.ValuesRestored, cues(), want)
+	}
+	// With the round over and the next one looked through at once, there are two copies again.
+	songsShare = share
+	editBlob(t, path, 2, "quickCues", quickCuesBlobs(300000, true))
+	insert(t, mount)
+	editBlob(t, path, 3, "quickCues", quickCuesBlobs(300000, true))
+	insert(t, mount)
+	files, err := filepath.Glob(filepath.Join(snapshotDir(mount), "m.db.gen-*"))
+	if m := at(0); err != nil || m.Round != nil || len(files) != 2 {
+		t.Fatalf("%d copies, %+v, %v", len(files), m, err)
+	}
+}
+
+// A drive that has no room for one more: the oldest of the three goes, and the new copy is made all the same.
+func TestTheCopyFromBeforeTheRoundMakesRoomForANewOne(t *testing.T) {
+	share, statfs := songsShare, statfsFreeBytesFn
+	defer func() { songsShare, statfsFreeBytesFn = share, statfs }()
+	mount, path := checkedLibrary(t, 700)
+	edit := func(id int) { editBlob(t, path, id, "quickCues", quickCuesBlobs(float64(200000+id), true)) }
+	insert(t, mount)
+	songsShare = 1
+	for id := 1; id < 3; id++ {
+		edit(id)
+		insert(t, mount)
+	}
+	was, _, err := loadSnapshotManifest(mount)
+	if err != nil || was.Round == nil {
+		t.Fatalf("no copy from before the round: %+v %v", was, err)
+	}
+	size := uint64(was.Current.Size)
+	statfsFreeBytesFn = func(string) (uint64, error) {
+		files, err := filepath.Glob(filepath.Join(snapshotDir(mount), "m.db.gen-*"))
+		return size*7/2 + snapshotMinFreeBytes + size*2 - size*uint64(len(files)), err
+	}
+	edit(3)
+	insert(t, mount)
+	m, _, err := loadSnapshotManifest(mount)
+	if err != nil || m.Current.Generation <= was.Current.Generation || m.Previous == nil || m.Previous.File != was.Current.File {
+		t.Fatalf("no new copy on a drive with little room: %+v, was %+v (%v)", m, was, err)
+	}
 }
 
 // The steps over the songs and the covers have a share of an insertion's time. What they do not get to is left to the next one,

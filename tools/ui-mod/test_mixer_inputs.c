@@ -1338,6 +1338,39 @@ static void test_cue_only_hand_back(const char *dir) {
     assert(ok);
 }
 
+/* DVS is switched off while nothing plays at all, and the DJ goes on in the headphones: the CUE waited for a sound at a speaker, 10 dB down. */
+static void test_cue_after_a_silent_hand_back(const char *dir) {
+    int ok = 1;
+    for (int gain = 0; gain <= 10; gain += 10) {
+        in_second(dir);
+        engine_phones(gain);
+        cue_only = 1;
+        run(1500);
+        const double old_cue = cue_level;
+        paused = 1;
+        run(500);
+        dvs_on(0);
+        run(5000);
+        assert(hw.way == 2 && mi_change.state == MI_FIRST);
+        paused = 0;
+        look(); before = 0.0;
+        run(100);
+        const double first_cue = cue_level;
+        run(7900);
+        const double settled_cue = cue_level;
+        cue_only = 0;
+        look(); before = 0.0;
+        run(240);
+        const double speakers = out.top;
+        run(6500);
+        printf("CUE +%d after silence: before %.6f, first %.6f, settled %.6f, first speaker peak %.6f, speakers %.6f\n", gain, old_cue, first_cue, settled_cue, speakers, out.now);
+        ok &= first_cue >= old_cue * .995 && first_cue < 1.001 && settled_cue > .999 && settled_cue < 1.001 && speakers > .310 && speakers < .400 && out.now > .999;
+        stop();
+    }
+    fflush(stdout);
+    assert(ok);
+}
+
 int main(void) {
     char dir[] = "/tmp/mixer-inputs-XXXXXX";
     assert(mkdtemp(dir));
@@ -1367,6 +1400,7 @@ int main(void) {
     test_loud_mix(dir);
     test_phones(dir);
     test_cue_only_hand_back(dir);
+    test_cue_after_a_silent_hand_back(dir);
     test_how_it_is_found(dir);
     test_only_written(dir);
     test_the_journal(dir);

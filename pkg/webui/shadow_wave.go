@@ -113,7 +113,7 @@ func (sh *shadowState) noteCopyWave(local string, p peerDeck, port int) *copyWav
 func (sh *shadowState) copyWaveDeck(w *copyWave) (peerDeck, bool) {
 	for _, p := range sh.peerDecks {
 		if p.ip == w.p.ip && stableTrackKey(p.Key) == stableTrackKey(w.p.Key) {
-			return w.p, true
+			return p, true
 		}
 	}
 	return w.p, false
@@ -123,7 +123,7 @@ func (sh *shadowState) copyWaveDeck(w *copyWave) (peerDeck, bool) {
 // moved it to another deck. The caller holds sh.mu.
 func (sh *shadowState) followCopyWaves(p peerDeck) {
 	for _, w := range sh.copyWaves {
-		if w.busy && stableTrackKey(w.p.Key) == stableTrackKey(p.Key) {
+		if w.busy && w.p.ip == p.ip && stableTrackKey(w.p.Key) == stableTrackKey(p.Key) {
 			w.p = p
 		}
 	}
@@ -134,6 +134,9 @@ func (sh *shadowState) followCopyWaves(p peerDeck) {
 // holds sh.mu.
 func (s *Server) startCopyWave(w *copyWave, hold bool) (wave, more <-chan []byte) {
 	w.busy, w.hold = true, hold && engineSharesWaves()
+	if live, ok := s.shadow.copyWaveDeck(w); ok {
+		w.p = live
+	}
 	p, port := w.p, w.port
 	if !slices.Contains(w.asked, p.Key) {
 		w.asked = append(w.asked[max(0, len(w.asked)-7):], p.Key)

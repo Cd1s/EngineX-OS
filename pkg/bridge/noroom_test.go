@@ -249,6 +249,9 @@ func TestRoomMoveDoesNotSweepOtherDatabaseFiles(t *testing.T) {
 		name  string
 		setup func(*testing.T, string)
 	}{
+		{"empty sm.db with only Track", func(t *testing.T, dir string) {
+			sqlFile(t, filepath.Join(dir, "sm.db"), `CREATE TABLE Track(id INTEGER)`)
+		}},
 		{"populated sm.db", func(t *testing.T, dir string) {
 			sqlFile(t, filepath.Join(dir, "sm.db"), `CREATE TABLE Track(id INTEGER)`, `INSERT INTO Track VALUES(1)`)
 		}},
@@ -263,8 +266,12 @@ func TestRoomMoveDoesNotSweepOtherDatabaseFiles(t *testing.T) {
 			m := stick(t)
 			tc.setup(t, dbDir(m))
 			was := stickTree(t, m)
-			if a := askRoom(t, m, kept); a != RoomOwn {
-				t.Errorf("secondary library: got %d, want %d", a, RoomOwn)
+			want := RoomOwn
+			if tc.name == "empty sm.db with only Track" {
+				want = RoomMove
+			}
+			if a := askRoom(t, m, kept); a != want {
+				t.Errorf("secondary library: got %d, want %d", a, want)
 			}
 			wantTree(t, "secondary library preserved", was, stickTree(t, m))
 		})

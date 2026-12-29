@@ -91,8 +91,9 @@ static inline int dvs_why_hear(struct dvs_why *w, const int16_t *pcm, uint32_t f
         } else {
             const float turn = w->turn < 0.0f ? -w->turn : w->turn;
             w->one = 0u;
-            w->both = (uint8_t)(w->both + (w->both < 255u));
-            w->steady = (uint8_t)(w->steady + (w->steady < 255u && turn > 0.7f * w->all));
+            if (w->both >= 80u) { w->both /= 2u; w->steady /= 2u; }
+            w->both++;
+            if (turn > 0.7f * w->all) w->steady++;
             if (w->word == DVS_WHY_LEFT || w->word == DVS_WHY_RIGHT) w->word = DVS_WHY_NOTHING; /* the other side is back */
             if (w->steady * 2u > w->both) {
                 if (w->both >= (known ? DVS_WHY_KNOWN : DVS_WHY_BOTH)) w->word = DVS_WHY_RECORD;

@@ -421,5 +421,24 @@ int main(void) {
     sc_rbb_link_opened();
     assert(sc_rbb_link_of((void *)net, net, &returned_gen) >= 0 && queries == asks_before + 2);
     puts("list-link: one missing-UUID query per backoff, immediately retried on reopen: PASS");
+
+    // A known UUID remains usable while another thread renews it, and during a failed renewal's backoff.
+    struct sc_rbb_link *known = NULL;
+    for (int i = 0; i < SC_RBB_LINKS; i++)
+        if (!strcmp(sc_rbb_links[i].db, net)) known = &sc_rbb_links[i];
+    assert(known);
+    known->read_at = 0;
+    known->uuid_inflight = 1;
+    uint64_t gen2 = 0;
+    int q = queries;
+    assert(sc_rbb_link_of((void *)net, net, &gen2) >= 0 && gen2 == returned_gen && queries == q);
+    known->uuid_inflight = 0;
+    library_uuid = NULL;
+    known->read_at = 0;
+    q = queries;
+    assert(sc_rbb_link_of((void *)net, net, &gen2) >= 0 && gen2 == returned_gen && queries == q + 1);
+    assert(sc_rbb_link_of((void *)net, net, &gen2) >= 0 && gen2 == returned_gen && queries == q + 1);
+    library_uuid = saved_uuid;
+    puts("list-link: known UUID survives an in-flight and failed renewal: PASS");
     return 0;
 }

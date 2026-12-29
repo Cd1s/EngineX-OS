@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,6 +424,44 @@ func TestDiscoverEAASDoesNotPromoteUnknownAirD(t *testing.T) {
 	got := discover(ctxT(t), o)
 	if len(got) != 1 || !got[0].FromEAAS || got[0].Known || got[0].Board != "" {
 		t.Fatalf("EAAS must not promote an unknown StageLinQ device: %+v", got)
+	}
+}
+
+// #613: a router that gives out 192.168.4.0/22. The computer had 192.168.5.x and the deck 192.168.4.143: only the computer's own /24 was looked through.
+func TestSubnetsOfALargerNetwork(t *testing.T) {
+	var addrs []net.Addr
+	for _, c := range []string{"127.0.0.1/8", "192.168.5.20/22", "10.1.2.3/8", "192.168.77.66/24", "172.16.9.7/23", "192.168.77.67/24", "fe80::1/64"} {
+		ip, n, err := net.ParseCIDR(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrs = append(addrs, &net.IPNet{IP: ip, Mask: n.Mask})
+	}
+	want := []string{"192.168.5", "10.1.2", "192.168.77", "172.16.9", "192.168.4", "192.168.6", "192.168.7", "172.16.8"}
+	if got := subnetsOf(addrs); !slices.Equal(got, want) {
+		t.Errorf("looked through: %v, want %v", got, want)
+	}
+}
+
+// The way back found no deck whenever its beacon was heard and its other announcement was not, although the scan had found it.
+func TestABeaconTakesNothingFromWhatTheScanFound(t *testing.T) {
+	o := testOpts(t)
+	serveHTTP(t, fmt.Sprintf("127.0.0.9:%d", o.UIPort), func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"board":"JP07"}`) })
+	serveHTTP(t, fmt.Sprintf("127.0.0.8:%d", o.UIPort), func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"ok":true}`) })
+	for _, ip := range []string{"127.0.0.7", "127.0.0.8", "127.0.0.9"} {
+		announceFrom(t, ip, freeUDPFromAddr(o.EAASAddr), []byte("EAAS\x01\x00"))
+	}
+	got := map[string]deck{}
+	for _, d := range discover(ctxT(t), o) {
+		got[d.IP] = d
+	}
+	if d := got["127.0.0.9"]; d.FromEAAS || !d.Known || d.UIBoard != "jp07" || d.Name != "Denon DJ SC5000" {
+		t.Errorf("the deck with its console: %+v", d)
+	}
+	for _, ip := range []string{"127.0.0.7", "127.0.0.8"} { // alone, or beside an answer that names no model
+		if d := got[ip]; !d.FromEAAS || d.UIBoard != "" {
+			t.Errorf("a beacon of nobody known: %+v", d)
+		}
 	}
 }
 

@@ -292,3 +292,34 @@ func TestTraktorNASImportFromAReadOnlyShare(t *testing.T) {
 		t.Fatal("the file on the share changed")
 	}
 }
+
+// A NAS request is not for a selected local drive. The import must classify
+// it before checking a local mount, just as the folder browser does (#610 No.138).
+func TestTraktorNASImportDoesNotCheckLocalMount(t *testing.T) {
+	s, drive, _ := traktorServer(t)
+	old := shadowDataRoot
+	shadowDataRoot = t.TempDir()
+	t.Cleanup(func() { shadowDataRoot = old })
+	const endpoint = "/api/traktor/import?"
+	// The import switch still gates a network request with an irrelevant mount.
+	if code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, endpoint+"source=nas&preview=1&mount=stale", ""); code != http.StatusConflict || v["error"] != "the Traktor import is turned off" {
+		t.Errorf("NAS import while off, with mount: %d %v", code, v)
+	}
+	if code, v := traktorCall(t, s.handleTraktorSettings, http.MethodPost, "/api/traktor", `{"enabled":true}`); code != http.StatusOK {
+		t.Fatalf("enable: %d %v", code, v)
+	}
+	for _, query := range []string{"source=nas&preview=1", "source=nas&preview=1&mount=stale", "source=nas&preview=1&drive=" + url.QueryEscape(drive) + "&mount=stale"} {
+		if code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, endpoint+query, ""); code != http.StatusOK || v["drive"] != traktorNASSource || v["dryRun"] != true || v["checked"] != float64(0) {
+			t.Errorf("NAS %q should be a network preview: %d %v", query, code, v)
+		}
+	}
+	// The stale-token rejection remains in force for an actually selected drive.
+	q := url.Values{"drive": {drive}, "preview": {"1"}, "mount": {"stale"}}
+	if code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, endpoint+q.Encode(), ""); code != http.StatusConflict || v["error"] != errDriveChanged.Error() {
+		t.Errorf("stale local mount: %d %v", code, v)
+	}
+	q.Set("mount", s.mountOf(filepath.Join(s.mediaRoot(), drive)))
+	if code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, endpoint+q.Encode(), ""); code != http.StatusOK || v["drive"] != drive || v["preview"] != float64(1) {
+		t.Errorf("valid local mount: %d %v", code, v)
+	}
+}

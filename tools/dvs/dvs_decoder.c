@@ -452,8 +452,12 @@ static bool activate_profile(struct dvs_decoder *dec,
     building(1);
     struct timecode_def *def = timecoder_find_definition(name, lut_dir);
     building(0);
-    if (!def)
+    if (!def) {
+        dec->state.locked = false;
+        dec->had_lock = false;
+        dec->state.profile[0] = '\0';
         return false;
+    }
     unsigned int *users = users_of(def);
     if (users)
         (*users)++;
@@ -845,6 +849,9 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     preroll_reset(dec);
 
     dec->swapped_lr = false;
+    /* An explicit reset means a new input, mode or rate: the old record's
+     * spin backoff must not keep this record from being listened to. */
+    dec->listen_at = 0;
     dec->silent_samples = 0;
     dec->same_again = 0;
     dec->cable = 0;
@@ -1017,11 +1024,11 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
     const int32_t tone = dec->state.locked ? carrier_hz(dec) : 0;
     /* Not a second-generation Traktor record: the middle of its tone moves with every bit, so it never turns evenly, whatever the curve. Whether that is right is told by its
      * place, which is read or not (try_the_other_way). */
-    const bool look = tone && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2) && dec->looked < dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS &&
+    const bool look = tone && dec->active_def && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2) && dec->looked < dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS &&
                       dec->state.pitch > 0.7 && dec->state.pitch < 1.4;
     if (dec->riaa.rate != dec->sample_rate)
         dvs_curve_set(&dec->riaa, dec->sample_rate);
-    const bool treble = dec->curve && !(dec->state.locked && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2)); /* not while another maker's record is read */
+    const bool treble = dec->curve && !(dec->state.locked && dec->active_def && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2)); /* not while another maker's record is read */
     if (!treble && dec->state.dull)
         treble_forget(dec);
     if (treble && dec->treble.rate != dec->sample_rate) {
@@ -1134,7 +1141,7 @@ static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
             return;
         /* A second-generation Traktor record is only read with the wires as they should be, but with either curve: after one it is the curve. And when that was only
          * just seen to be right it is the wires alone. */
-        const bool mk2 = dec->had_lock && !dec->tried && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2);
+        const bool mk2 = dec->had_lock && !dec->tried && dec->active_def && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2);
         if (!mk2)
             dec->turned = !dec->turned;
         if (mk2 || (!dec->turned && !dec->seen))

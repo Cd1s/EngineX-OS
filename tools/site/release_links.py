@@ -64,7 +64,8 @@ def write(root, tag):
 
 def check(root):
     """What does not fit together, as a list of sentences; empty when the site and the READMEs download from one release."""
-    m = re.search(r'^  const TAG = "([^"\n]*)";', (root / "docs/site/content.js").read_text(encoding="utf-8"), re.M)
+    site = (root / "docs/site/content.js").read_text(encoding="utf-8")
+    m = re.search(r'^  const TAG = "([^"\n]*)";', site, re.M)
     if not m:
         return ["docs/site/content.js names no release tag"]
     tag, wrong = m[1], []
@@ -72,8 +73,13 @@ def check(root):
         v, r = in_names(tag)
     except ValueError as e:
         return [f"docs/site/content.js: {e}"]
-    if v != version(root):
-        wrong.append(f"docs/site/content.js downloads from {tag}, version.txt says {version(root)}")
+    expected = version(root)
+    if v != expected:
+        wrong.append(f"docs/site/content.js downloads from {tag}, version.txt says {expected}")
+    # The website builds asset filenames with V, independently of TAG.
+    version_constants = re.findall(r'^  const V = "([^"\n]*)";', site, re.M)
+    if version_constants != [expected]:
+        wrong.append(f"docs/site/content.js const V: expected {expected}, found {version_constants}")
     want = re.compile(FILE.format(v=re.escape(v), r=r))
     for name in READMES:
         links = list(LINK.finditer((root / name).read_text(encoding="utf-8")))

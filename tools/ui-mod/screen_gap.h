@@ -38,29 +38,32 @@ static inline void sc_screen_ask(struct sc_screen *s, uint64_t now) {
 /* Drawing thread: a picture has been handed over. */
 static inline void sc_screen_shown(struct sc_screen *s, uint64_t now) {
     const uint64_t from = __atomic_load_n(&s->shown, __ATOMIC_RELAXED), asked = __atomic_exchange_n(&s->first, 0u, __ATOMIC_RELAXED);
+    const uint64_t a = asked > now ? 0u : (asked > from ? asked : 0u);
+    if (asked > now) { uint64_t none = 0u; (void)__atomic_compare_exchange_n(&s->first, &none, asked, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); }
     __atomic_store_n(&s->shown, now, __ATOMIC_RELEASE);
-    if (from && now - from >= SC_SCREEN_LONG) {
-        if (s->run >= SC_SCREEN_RUNS) {
+    const uint32_t run = __atomic_load_n(&s->run, __ATOMIC_RELAXED);
+    if (from && now >= from && now - from >= SC_SCREEN_LONG) {
+        if (run >= SC_SCREEN_RUNS) {
             const uint32_t n = __atomic_load_n(&s->gap.number, __ATOMIC_RELAXED);
             __atomic_store_n(&s->gap.from, from, __ATOMIC_RELAXED);
             __atomic_store_n(&s->gap.to, now, __ATOMIC_RELAXED);
-            __atomic_store_n(&s->gap.asked, asked > from ? asked : 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&s->gap.asked, a, __ATOMIC_RELAXED);
             __atomic_store_n(&s->gap.number, n + 1u, __ATOMIC_RELEASE);
         }
-        s->run = 0u;
+        __atomic_store_n(&s->run, 0u, __ATOMIC_RELAXED);
     } else {
-        s->run = asked ? s->run + (s->run < SC_SCREEN_SURE) : s->run > SC_SCREEN_OTHER ? s->run - SC_SCREEN_OTHER : 0u;
+        __atomic_store_n(&s->run, asked ? run + (run < SC_SCREEN_SURE) : run > SC_SCREEN_OTHER ? run - SC_SCREEN_OTHER : 0u, __ATOMIC_RELAXED);
     }
 }
 
 enum sc_screen_say { SC_SCREEN_NOTHING, SC_SCREEN_LATER, SC_SCREEN_DRAWING, SC_SCREEN_MAIN };
 /* The watcher, about a gap that is over. main: did Engine's main thread do or wait for anything but its event loop in it? 1, 0, or -1: nobody has looked. */
 static inline enum sc_screen_say sc_screen_judge(const struct sc_screen *s, const struct sc_screen_gap *g, uint64_t now, int main) {
-    if (g->asked && g->to - g->asked >= SC_SCREEN_LONG / 2u) return SC_SCREEN_DRAWING;
-    if (!main) return SC_SCREEN_NOTHING;
     const uint64_t last = __atomic_load_n(&s->last, __ATOMIC_RELAXED);
-    if (now - g->to < SC_SCREEN_AFTER) return SC_SCREEN_LATER;
-    return last + 20000000u >= g->to ? SC_SCREEN_MAIN : SC_SCREEN_NOTHING; /* they ask again */
+    if (now < g->to || now - g->to < SC_SCREEN_AFTER) return SC_SCREEN_LATER;
+    if (last + 20000000u < g->to) return SC_SCREEN_NOTHING;
+    if (g->asked && g->to >= g->asked && g->to - g->asked >= SC_SCREEN_LONG / 2u) return SC_SCREEN_DRAWING;
+    return main ? SC_SCREEN_MAIN : SC_SCREEN_NOTHING; /* they ask again; -1: nobody has looked, and it is said all the same */
 }
 
 /* Is the picture late at this moment? */

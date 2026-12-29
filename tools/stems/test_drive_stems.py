@@ -530,9 +530,10 @@ class LauncherTests(Drive):
         self.assertEqual(self.ask('', drives=[]), ('', ''))
         self.assertIn('No SD card or USB drive', self.ask('', drives=[], drive_only=True)[1])
         self.song(1)
-        out, err = self.ask('\n', drive_only=True)
-        self.assertEqual(out, '--drive\n%s\n' % self.root)
-        self.assertNotIn('Help the units in the network', err)
+        if os.name == 'posix':  # the keyboard of Windows is another one
+            out, err = self.ask('\n', drive_only=True)
+            self.assertEqual(out, '--drive\n%s\n' % self.root)
+            self.assertNotIn('Help the units in the network', err)
         out, err = self.ask(None, wait=0.05, drive_only=True)
         self.assertEqual(out, '')
         self.assertNotIn('network', err)

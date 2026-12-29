@@ -335,15 +335,33 @@ func listenEAASContext(ctx context.Context, o *options) map[string]bool {
 }
 
 func localSubnets() []string {
-	var out []string
-	seen := map[string]bool{}
 	addrs, _ := net.InterfaceAddrs()
+	return subnetsOf(addrs)
+}
+
+// subnetsOf names the /24s to look through: the computer's own ones first. Some routers give out one network that is larger (192.168.4.0/22),
+// and the deck gets an address in another part of it (#613): up to a /22 all of it is looked through. Of a larger one only the computer's part.
+func subnetsOf(addrs []net.Addr) []string {
+	var out, more []string
+	seen := map[string]bool{}
 	for _, a := range addrs {
 		n, ok := a.(*net.IPNet)
 		if !ok || n.IP.IsLoopback() || n.IP.To4() == nil {
 			continue
 		}
-		p := strings.Join(strings.Split(n.IP.String(), ".")[:3], ".")
+		ip := n.IP.To4()
+		p := fmt.Sprintf("%d.%d.%d", ip[0], ip[1], ip[2])
+		if !seen[p] {
+			seen[p], out = true, append(out, p)
+		}
+		if ones, bits := n.Mask.Size(); bits == 32 && ones >= 22 && ones < 24 {
+			first := ip.Mask(n.Mask)
+			for i := 0; i < 1<<(24-ones); i++ {
+				more = append(more, fmt.Sprintf("%d.%d.%d", first[0], first[1], int(first[2])+i))
+			}
+		}
+	}
+	for _, p := range more {
 		if !seen[p] {
 			seen[p], out = true, append(out, p)
 		}
@@ -405,7 +423,7 @@ func isDeckUI(c *http.Client, host string, port int) bool {
 	return ok
 }
 
-// scanLAN probes every host of the /24s with 64 workers.
+// scanLAN probes every host of the /24s with 64 workers: two seconds for one of them, seven for four.
 // shortcut: only EngineX's web UI is probed, so a deck without it is found by StageLinQ
 // alone; SSH banners are not scanned, as a bare port 22 says nothing about a deck.
 func scanLAN(ctx context.Context, o *options) map[string]string {
@@ -500,6 +518,10 @@ func discover(ctx context.Context, o *options) []deck {
 	wg.Wait()
 	var out []deck
 	for _, d := range byIP {
+		// What the scan has found by itself needs no beacon, and one that is heard beside it takes nothing away from it (#613).
+		if d.Known && d.UIBoard != "" {
+			d.FromEAAS = false
+		}
 		if m, _, ok := lookupBoard(d.UIBoard); ok {
 			if d.Name == "" || d.Name == "Unverified EAAS device" {
 				d.Name = m.Name
@@ -754,7 +776,13 @@ func localBundle(dir, prefix string) string {
 	if len(local) == 0 {
 		local, _ = filepath.Glob(filepath.Join(dir, prefix+"-*"+bundleSuffix))
 	}
-	sort.Slice(local, func(i, j int) bool { return mtime(local[i]).After(mtime(local[j])) })
+	sort.Slice(local, func(i, j int) bool {
+		a, b := mtime(local[i]), mtime(local[j])
+		if a.Equal(b) { // unpacked re-releases can have the same timestamp
+			return revisionOf(local[i]) > revisionOf(local[j])
+		}
+		return a.After(b)
+	})
 	return ofKeptRelease(dir, local)
 }
 

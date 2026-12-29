@@ -34,14 +34,17 @@ class LauncherMac(unittest.TestCase):
         (folder / 'run-home-worker.command').write_text('#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, self.said))
         return folder
 
-    def start(self, name, where, keys=''):
+    def start(self, name, where, keys='', env_extra=None):
         text = (HERE / ('STEMS-%s.command' % name)).read_text()
         self.assertEqual(text.count('/usr/bin/caffeinate -i -s /bin/sh "$SCRIPT"'), 1)
         where.mkdir(parents=True, exist_ok=True)
         f = where / ('STEMS-%s.command' % name)
         f.write_text(text.replace('/usr/bin/caffeinate', '"%s"' % self.awake).replace('/Volumes/*', '"%s"/*' % self.volumes))
         self.said.unlink(missing_ok=True)
-        r = subprocess.run(['/bin/sh', str(f)], input=keys, env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, cwd='/', capture_output=True, text=True, timeout=20)
+        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}
+        if env_extra:
+            env.update(env_extra)
+        r = subprocess.run(['/bin/sh', str(f)], input=keys, env=env, cwd='/', capture_output=True, text=True, timeout=20)
         return r.returncode, r.stdout, self.said.read_text().splitlines() if self.said.exists() else []
 
     def test_each_starts_the_helper_beside_it_with_its_own_words(self):
@@ -71,10 +74,36 @@ class LauncherMac(unittest.TestCase):
                   self.home / f'Documents/EngineX-Installer-5.4.0.8-macos-{ARCH}',
                   self.home / f'Downloads/EngineX-Installer-5.4.0.7-macos-{ARCH}'):
             shutil.rmtree(p)
+        if ARCH == 'arm64':
+            for name, words in WANT.items():
+                with self.subTest(rosetta=name):
+                    rc, out, said = self.start(name, self.home / 'Desktop')
+                    self.assertEqual((rc, said[-1:]), (0, ['wrong-cpu ' + words]), out)
+            shutil.rmtree(self.home / 'Downloads/EngineX-Installer-5.4.0.9-macos-amd64')
         for name in WANT:
             with self.subTest(only_foreign=name):
                 rc, out, said = self.start(name, self.home / 'Desktop', '\n')
                 self.assertEqual((rc, said), (1, []), out)
+
+    def test_intel_mac_never_picks_arm64_installer(self):
+        bin_dir = self.home / 'fake-bin'
+        bin_dir.mkdir()
+        uname = bin_dir / 'uname'
+        uname.write_text('#!/bin/sh\ncase "$1" in -m) echo x86_64;; -s) echo Darwin;; *) /usr/bin/uname "$@";; esac\n')
+        uname.chmod(0o755)
+        self.helper(self.home / 'Downloads/EngineX-Installer-5.4.0.9-macos-arm64/stems', 'arm64')
+        self.helper(self.home / 'Downloads/EngineX-Installer-5.4.0.9-linux-amd64/stems', 'linux')
+        self.helper(self.home / 'Downloads/EngineX-Installer-5.4.0.9-windows-amd64/stems', 'windows')
+        env = {'PATH': str(bin_dir) + ':/usr/bin:/bin'}
+        for name in WANT:
+            with self.subTest(only_arm64=name):
+                rc, out, said = self.start(name, self.home / 'Desktop', '\n', env)
+                self.assertEqual((rc, said), (1, []), out)
+        self.helper(self.home / 'Downloads/EngineX-Installer-5.4.0.8-macos-amd64/stems', 'rosetta')
+        for name, words in WANT.items():
+            with self.subTest(rosetta=name):
+                rc, out, said = self.start(name, self.home / 'Desktop', '', env)
+                self.assertEqual((rc, said[-1:]), (0, ['rosetta ' + words]), out)
 
     def test_without_an_installer_it_says_where_to_get_one(self):
         for name in WANT:

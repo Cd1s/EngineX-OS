@@ -154,6 +154,7 @@ function unit(source, opts) {
         scShadowEmptyObject: {}, scIsPlayerBoard: o.player, scFourDeckRole: o.role || "", scBoard: o.board, scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0,
         scShadowLinePaths: [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line"), scOff: () => false,
         scDeckLocked: d => (o.copies || []).includes(d), scShadowVisible: () => false, scAutoMixOn: true,
+        Date: {now: () => sim.now},
         scAmSyncPref: sim.syncMode, Planck: {librarianController: {collectionController: {who: () => "Collections"}}},
     })
     // the page's one-shot timer for the place a load has left a song at
@@ -209,6 +210,9 @@ function unit(source, opts) {
                 if (root.scAmBeforeTold) { root.scAmBeforeTold(d, sim.now); if (props(d, "Track/SongLoaded").state) root.scAmBeforeTold(d, sim.now) } // of a load it tells more than once
             }
         }
+        const faders = [1, 2, 3, 4].map(d => mix(d, "Volume/Level")).concat(mix(0, "x"))
+        if (sim.faders && root.scAmFaderTold) faders.forEach((v, i) => { if (v !== sim.faders[i]) for (const d of i < 4 ? [i + 1] : [1, 2, 3, 4]) root.scAmFaderTold(d) }) // and of a fader that moves
+        sim.faders = faders
         if (sim.placeAt && sim.now >= sim.placeAt && !sim.frozen) { sim.placeAt = 0; if (root.scAmPlaces) root.scAmPlaces() }
         const heard = [1, 2, 3, 4].filter(d => D[d].plays && D[d].gain > 0.02)
         if (heard.length > 1) sim.over += ms

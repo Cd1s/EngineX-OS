@@ -277,8 +277,9 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
         m->room[0] = m->room[1] = (struct sc_room){0};
         if (m->lower && !want) {
             int back = MI_RISING_MASTER;
-            if (returning == MI_RISING_CUE) {
-                /* Nothing comes out of a speaker. Start CUE where the hardware last played it, not 10 dB down. */
+            if (!(returning & MI_RISING_MASTER)) {
+                /* Nothing comes out of a speaker: CUE alone, or silence, and CUE may be all that is heard next. Start it where the hardware last played it, not
+                 * 10 dB down. The speakers come up only when something is heard there. */
                 const float cue = phones * m->more;
                 m->cue_rise = cue < 1.0f ? cue : 1.0f;
                 m->rise = master;

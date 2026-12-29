@@ -1235,6 +1235,7 @@ static int sc_rbb_link_of(void *db, const char *main, uint64_t *gen) {
     struct sc_rbb_link *l = &sc_rbb_links[slot];
     if (!l->uuid[0] || l->conn != db || now - l->read_at >= SC_RBB_REFRESH_SECS) {
         if (l->uuid_inflight || now < l->uuid_retry_at) {
+            if (l->uuid[0] && l->conn == db) { *gen = l->gen; pthread_mutex_unlock(&sc_rbb_mu); return slot; }
             pthread_mutex_unlock(&sc_rbb_mu);
             return -1;
         }
@@ -1251,6 +1252,7 @@ static int sc_rbb_link_of(void *db, const char *main, uint64_t *gen) {
         l->uuid_inflight = 0;
         if (!ok || !uuid[0]) {
             l->uuid_retry_at = sc_rbb_mono_sec() + 2; // not one network lookup for every column
+            if (l->uuid[0] && l->conn == db) { *gen = l->gen; pthread_mutex_unlock(&sc_rbb_mu); return slot; }
             pthread_mutex_unlock(&sc_rbb_mu);
             return -1;
         }

@@ -281,7 +281,9 @@ func writeBootReport(uiDir, mediaRoot string, in bootReportInputs) error {
 		lockDir = runDir
 	}
 	lockFD, err := lockBootReports(lockDir)
-	if err != nil && runDir != "" && lockDir != runDir {
+	// Contention means another reporter or reset holds the data lock, not that
+	// storage is unavailable. Do not bypass it with a second lock in /run.
+	if err != nil && !errors.Is(err, unix.EWOULDBLOCK) && runDir != "" && lockDir != runDir {
 		if os.MkdirAll(runDir, 0o755) == nil {
 			if fd, rerr := lockBootReports(runDir); rerr == nil {
 				lockFD, err = fd, nil

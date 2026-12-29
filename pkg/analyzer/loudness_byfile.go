@@ -161,19 +161,24 @@ func keepGone(lines []sidecarLine) error {
 	slices.SortFunc(lines, func(a, b sidecarLine) int { return cmp.Compare(a.When, b.When) })
 	var buf bytes.Buffer
 	for _, l := range lines {
-		if l.Size <= 0 || l.Own || l.Guess || there[keyOf(l)] {
+		if l.Track <= 0 || l.Size <= 0 || l.Own || l.Guess || !loudnessFinite(entryOf(l)) || there[keyOf(l)] {
+			continue
+		}
+		b, err := json.Marshal(l)
+		if err != nil {
 			continue
 		}
 		there[keyOf(l)] = true
-		b, _ := json.Marshal(l)
 		buf.Write(append(b, '\n'))
 	}
 	if buf.Len() == 0 {
 		return nil
 	}
-	loudnessImports.Add(1)
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(LoudnessDir, 0o755); err != nil {
 		return err
 	}
 	if n := len(old) + buf.Len(); n > loudnessGoneMax { // the newer ones stay: whole lines from the last half on
@@ -184,12 +189,21 @@ func keepGone(lines []sidecarLine) error {
 			os.Remove(tmp)
 			return err
 		}
-		return os.Rename(tmp, path)
+		if err := os.Rename(tmp, path); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		loudnessImports.Add(1)
+		return nil
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(buf.Bytes())
-	return errors.Join(err, f.Close())
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	loudnessImports.Add(1)
+	return nil
 }

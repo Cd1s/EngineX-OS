@@ -3916,6 +3916,116 @@ for (const mask of [0, 31]) {
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node for the QML handlers")
+    def test_fx_enabled_for_a_stream_survives_only_its_stems_swap(self):
+        main = bp.SERVICES_MAIN
+        delegate = main[main.index("property bool scFxHandEnabledInLoad"):main.index("property var scPriorityXhr")]
+
+        def handler(name):
+            mark = name + ":"
+            line = re.search(r"(?m)^\s*" + re.escape(mark) + r"[ \t]*([^\n]+)", delegate)[1]
+            return line[:-1] + extract_qml_js_block(delegate, mark) if line.endswith("{") else line
+
+        script = r"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) { return this.replace('%1', String(v)); };
+const deckIdx = 1, scFxReady = true;
+let scFxDeckActive, scFxLoaded, scFxLoading, scFxHandEnabledInLoad, scUriNew, uri;
+let waiting, command, controller = {}, later, scLoadsOut, scLoadCount;
+const play = {state: false};
+const active = {get state() { return scFxDeckActive; }, set state(v) { turn(v); }};
+function turn(v) { if (scFxDeckActive !== v) { scFxDeckActive = v; @ACTIVE@ } }
+function loading(v) { if (scFxLoading !== v) { scFxLoading = v; @LOADING@ } }
+function loaded(v) { if (scFxLoaded !== v) { scFxLoaded = v; @LOADED@ } }
+function uriChange(v) { if (uri !== v) { uri = v; @URI@ } }
+class XMLHttpRequest {
+    open(method, url) { this.url = url; }
+    send() { waiting = this; }
+    getResponseHeader() { return null; }
+}
+const Planck = {getProperty(p) {
+    if (p.endsWith('/Track/TrackUri')) return {translator: {string: uri}};
+    if (p.endsWith('/PlayState')) return {translator: play};
+    if (p.includes('AddToDatabaseAndLoadToDeck')) return {translator: {set url(v) { command = v; }}};
+    throw Error('unexpected property ' + p);
+}};
+const Qt = {callLater: f => later.push(f)};
+const root = {
+    scFxOffOnLoad: true, scUiLoaded: true, scHasMixer: true, scFxGroup: 0,
+    scTr: p => p.endsWith('/PlayState') ? play : active,
+    scFxMarkTrackLoad() {}, scRequestFxLedReplay() {}, scNoteService() {}, scOff: () => false,
+    scScope: 'deezer', scTidalLoggedIn: false, scFourDeckRole: 'four-deck', scServiceOf: () => '',
+    scLoadPlays, scLoadMark, scSwapStemmed, scSwapOfficial,
+    scFxGroupPaths(group) @PATHS@,
+    scClearLoadedFx(deck) @CLEAR@
+};
+@FUNCTIONS@
+const tidal = 'streaming://TIDAL/Track/7', official = 'streaming://Apple Music/Track/i.8';
+const file = '/data/enginex/Stream/a #7.m4a';
+function reset() {
+    scFxLoaded = scFxLoading = scFxDeckActive = scFxHandEnabledInLoad = scUriNew = false;
+    uri = ''; play.state = false; command = waiting = null; later = []; scLoadsOut = {}; scLoadCount = 0;
+    root.scLoadSeq = {}; root.scFxStemSwap = {};
+}
+function first(source, earlyFx) {
+    reset(); loading(true); uriChange(source);
+    assert.ok(waiting, 'the original streaming load looks up Stems');
+    if (earlyFx) turn(true);
+    loaded(true); loading(false);
+    if (!earlyFx) turn(true);
+    assert.equal(scFxDeckActive, true, 'the DJ’s first FX choice is active');
+}
+function copy() {
+    const x = waiting;
+    Object.assign(x, {readyState: 4, status: 200, responseText: JSON.stringify({ready: true, path: file})});
+    x.onreadystatechange();
+    assert.ok(command && command.startsWith('file:'), 'the ready local copy was queued');
+}
+function land() {
+    const i = command.lastIndexOf('#');
+    controller.objectName = command.slice(i + 1);
+    const next = command.slice(0, i); command = null;
+    scLoadAsked(controller); later.splice(0).forEach(f => f());
+    return controller.objectName.startsWith('enginex-kept=') ? '' : next;
+}
+function complete(next, oldDropsFirst, uriBeforeLoading) {
+    if (oldDropsFirst) loaded(false);
+    if (uriBeforeLoading) uriChange(next);
+    loading(true);
+    if (!oldDropsFirst) loaded(false);
+    if (!uriBeforeLoading) uriChange(next);
+    loading(false); loaded(true);
+}
+for (const source of [tidal, official]) for (const early of [true, false]) for (const oldDropsFirst of [true, false]) for (const earlyUri of [true, false]) for (const hasUri of [true, false]) {
+    first(source, early); copy();
+    const dest = land(); assert.ok(dest);
+    complete(hasUri ? dest : '', oldDropsFirst, earlyUri);
+    assert.equal(scFxDeckActive, true, 'ready Stems must not clear the DJ’s FX: ' + [source, early, oldDropsFirst, earlyUri, hasUri]);
+    complete('file:///media/USB/other.wav', true, false);
+    assert.equal(scFxDeckActive, false, 'a normal song after the swap clears FX');
+}
+first(tidal, true); copy(); play.state = true;
+assert.equal(land(), '', 'a playing deck keeps the stream');
+complete('file:///media/USB/other.wav', true, false);
+assert.equal(scFxDeckActive, false, 'a rejected copy cannot protect the next song’s FX');
+first(official, false); copy();
+complete('file:///media/USB/other.wav', true, false);
+assert.equal(scFxDeckActive, false, 'an unrelated load starting before the pending swap must still clear FX');
+assert.equal(land(), '', 'the stale copy must not replace the unrelated song');
+"""
+        functions = ("scLoadPlays", "scLoadMark", "scLoadAsked", "scSwapStemmed", "scSwapOfficial")
+        exported = "\n".join(f"function {name}" + main.split(f"function {name}", 1)[1].split("{", 1)[0]
+                              + extract_qml_js_block(main, f"function {name}(") for name in functions)
+        for key, value in {"ACTIVE": handler("onScFxDeckActiveChanged"), "LOADING": handler("onScFxLoadingChanged"),
+                           "LOADED": handler("onScFxLoadedChanged"), "URI": handler("onUriChanged"),
+                           "PATHS": extract_qml_js_block(main, "function scFxGroupPaths("),
+                           "CLEAR": extract_qml_js_block(main, "function scClearLoadedFx("),
+                           "FUNCTIONS": exported}.items():
+            script = script.replace("@" + key + "@", value)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
     def test_djfx_activate_replay_never_repeats_a_value_the_panel_has_issue481(self):
         # The stock FX Enable LED sends every ledValue change itself; the r5 replay pulse made it send the same value
         # a second time. The trace after FX Off on Track Load must equal the trace after a press of the FX button.
@@ -5431,6 +5541,17 @@ assert.equal(own[1].n, 'Local name'); assert.equal(own[1].c, '#ff0000');
 own[1].n = 'Remote again'; own[1].c = '#0000ff';
 says([[1, 1000, 'Remote final', '#ffff00']]);
 assert.equal(own[1].n, 'Remote final'); assert.equal(own[1].c, '#0000ff');
+""")
+
+    def test_a_cue_the_other_player_sets_comes_with_its_name_and_colour(self):
+        # Engine gives a new cue a name and a colour of its own at once: they are no change that somebody has made here.
+        self.js(self.OWN_DECK.replace("own[i] = {p: v, n: '', c: '#ffffff'}", "own[i] = {p: v, n: 'Cue ' + i, c: '#ffcc00'}") + r"""
+cue(1, 1000); says([[1, 1000]]);
+says([[1, 1000], [4, 4000, 'Drop', '#FF0000']]);
+assert.equal(at_(), '1:1000 4:4000'); assert.equal(own[4].n, 'Drop'); assert.equal(own[4].c, '#FF0000');
+own[4].c = '#ff0000'; // Engine says a colour in small letters
+says([[1, 1000], [4, 4000, 'Drop 2', '#00FFAA']]);
+assert.equal(own[4].n, 'Drop 2'); assert.equal(own[4].c, '#00FFAA');
 """)
 
     def test_a_copy_still_takes_the_other_players_cues_as_they_are(self):
@@ -26310,8 +26431,8 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 self.assertIn("http://127.0.0.1:8080/v1/enginex/offline/prepare", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem)", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath, wasPlaying)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath, wasPlaying, playingTrack)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying, playingTrack)", text)
                 self.assertIn("root.scTidalLoggedIn", text)
                 self.assertIn('root.scT("TIDAL (Engine)")', text)
                 # Zero background polling timers (only one-shot toast/confirm timers with repeat: false).
@@ -30644,7 +30765,7 @@ class ADeckStartedBeforeALoadLandsTest(unittest.TestCase):
     out, with Lock Playing Deck on too. The shipped functions of every place that loads run here; land() is the hook's part
     (deck_keeps_its_song in engine_ui_hook.c), tested against the three Engines in test_stems_import_only.c."""
 
-    NAMES = ("scLoadMark", "scLoadPlays", "scLoadMarkTap", "scLoadHint", "scLoadAsked", "scRemoteLock", "scRemoteKept", "scRemoteExecute", "scRemoteReport",
+    NAMES = ("scLoadMark", "scLoadPlays", "scLoadTrackIdentity", "scLoadMarkTap", "scLoadHint", "scLoadAsked", "scRemoteLock", "scRemoteKept", "scRemoteExecute", "scRemoteReport",
              "scSwapStemmed", "scSwapOfficial", "scLineKeepLoad", "scLineKeepUrl", "scLineKeepDrop", "scLineKeepAbort", "scLineKeepLog",
              "scLineKeepLoadOut", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepGet")
     HARNESS = r"""
@@ -30658,6 +30779,7 @@ for (let d = 1; d <= 4; d++) {
 }
 const lock = props['/Client/Preferences/Profile/Application/LockPlayingDeck'] = {string: 'On'};
 const plays = d => props['/Engine/Deck' + d + '/PlayState'], hint = d => props['/Engine/Deck' + d + '/NeedleDropSafetyHint'];
+const uri = d => props['/Engine/Deck' + d + '/Track/TrackUri'];
 const controller = {name: '', get objectName() { return this.name }, set objectName(v) { this.name = v; if (typeof scLoadAsked === 'function') scLoadAsked(this) }};
 Object.assign(globalThis, {
     scTr: p => props[p] || null, Planck: {getProperty: p => props[p] ? {translator: props[p]} : null}, Qt: {callLater: f => later.push(f)}, scT: s => s,
@@ -30709,13 +30831,36 @@ assert.equal(land(), 'loaded', 'started and stopped again');
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_unknown_playing_identity_still_counts_as_was_playing_when_lock_is_off(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; uri(1).string = '';
+tap(); assert.equal(land(), 'loaded', 'empty identities are inconclusive, not a different song');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
     def test_the_button_does_what_load_does_on_a_deck_that_played_when_it_was_pressed(self):
         self.play(r"""
-lock.string = 'Off'; plays(1).state = true; tap();
+lock.string = 'Off'; plays(1).state = true; uri(1).string = 'file:///media/CARD/first.mp3'; tap();
 assert.equal(land(), 'loaded', 'the lock is off and the deck played at the tap');
 assert.ok(!hint(1).state);
 tap(); lock.string = 'On';
 assert.equal(land(), 'kept', 'the lock was switched on since');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_different_playing_song_keeps_its_deck_during_offline_load(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; uri(1).string = 'file:///media/CARD/a.mp3';
+scOfflineLoadToDeck(1, song);
+uri(1).string = 'file:///media/CARD/b.mp3';
+answer({path: song.path});
+assert.equal(commands.length, 0, 'prepare would replace a different playing song');
+assert.equal(scOfflineToast, 'Pause playback to enable', 'preparation shows the page hint');
+uri(1).string = 'file:///media/CARD/a.mp3'; tap();
+uri(1).string = 'file:///media/CARD/b.mp3';
+assert.equal(land(), 'kept', 'import would replace a different playing song');
+assert.ok(hint(1).state && scLoadHintTimer.runs, 'landing shows the stock deck hint');
+assert.equal(scOfflineToast, 'Pause playback to enable', 'landing also updates the page hint');
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")

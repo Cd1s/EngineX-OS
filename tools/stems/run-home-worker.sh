@@ -219,7 +219,8 @@ other_python() { # $1: what has to be in it besides the basics
   echo "EngineX OS: what the helper needs could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 (on an Intel Mac 3.12) from https://www.python.org beside the Python you have, and start this again." >&2
   return 1
 }
-add_basics || other_python || exit 1
+# What there is to do on a drive is read with Python alone: nothing is fetched for that.
+[ -n "$drive_list" ] || add_basics || other_python || exit 1
 if [ "$backend" = engine ]; then
   if [ -n "$engine_stems_pkg" ]; then
     echo "EngineX OS: extracting official Engine Stems processor into $home_dir/official ..." >&2

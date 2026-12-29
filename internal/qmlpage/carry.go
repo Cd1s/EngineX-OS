@@ -277,7 +277,7 @@ func (c *carrier) both(their, ours *member, what string) {
 		if p.word(i) == "function" || p.word(behind) == "=>" {
 			does = "(" + p.text(i, last) + ")();"
 		}
-		return "try { " + does + " } catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") }"
+		return "try { " + does + " } catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + (e && e.fileName ? \" (\" + e.fileName + \":\" + e.lineNumber + \")\" : \"\")) }"
 	}
 	c.add(&edit{from: c.m.toks[their.first].start, to: c.m.toks[their.last].end,
 		text: their.key + ": {\n" + call(c.n, ours) + "\n" + call(c.m, their) + "\n}", what: what})

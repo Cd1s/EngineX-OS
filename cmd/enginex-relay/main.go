@@ -287,10 +287,8 @@ func (s *server) handleSessionPoll(w http.ResponseWriter, r *http.Request) {
 		token = r.URL.Query().Get("token")
 	}
 	trusted := s.trustedCaller(r)
-	if !trusted && !s.allowNewSession(r, token) {
-		writeJSON(w, 429, map[string]any{"status": "expired", "error": "too many new sessions"})
-		return
-	}
+	// Polling an unknown token only observes an expired session. It never creates
+	// one, so it must not consume the quota reserved for session creation.
 	writeJSON(w, 200, s.sessions.poll(token, s.cfg.get().SpotifyClientID, trusted))
 }
 

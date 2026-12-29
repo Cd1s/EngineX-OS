@@ -778,7 +778,8 @@ cm_panel_listener_stop() {
         IFS= read -r cm_listener_pid < "$cm_listener_pid_file" 2>/dev/null || cm_listener_pid=
         case $cm_listener_pid in ''|*[!0-9]*) cm_listener_pid= ;; esac
         [ -z "$cm_listener_pid" ] || kill "$cm_listener_pid" 2>/dev/null || :
-        [ -z "$cm_listener_pid" ] || cm_close "$cm_listener_pid" 0
+        # Let the listener finish closing its own child before escalating.
+        [ -z "$cm_listener_pid" ] || cm_close "$cm_listener_pid" 15
     fi
     rm -f "$cm_listener_pid_file" 2>/dev/null || :
 }
@@ -810,7 +811,10 @@ cm_panel_listen() {
     printf '%s\n' "$$" > "$cm_listener_pid_file"
     cm_listener_child= cm_listener_keep=
     cm_panel_listener_cleanup() {
-        kill "$cm_listener_child" 2>/dev/null || :
+        if [ -n "$cm_listener_child" ]; then
+            cm_close "$cm_listener_child" 0
+            wait "$cm_listener_child" 2>/dev/null || :
+        fi
         rm -f "$cm_listener_pid_file" 2>/dev/null || :
         [ -n "$cm_listener_keep" ] || rm -f "$cm_listener_heard" "$cm_listener_hit" "$cm_listener_start" 2>/dev/null || :
     }
@@ -860,21 +864,26 @@ cm_button() {
             IFS= read -r cm_press_second < "$cm_listener_hit" 2>/dev/null || cm_press_second=
         fi
     fi
+    cm_amidi=
     if [ -z "$cm_hit" ] && [ "$cm_left" -gt 0 ]; then
         [ -n "$cm_listen_start_second" ] || cm_listen_start_second=$(uptime_seconds)
         cm_more_heard=$cm_heard.more
         : > "$cm_more_heard"
         cm_capture=$cm_more_heard
-        amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d > "$cm_more_heard" 2>/dev/null < /dev/null &
-        cm_amidi=$!
-    else
-        cm_amidi=
+        while [ "$cm_left" -gt 0 ]; do
+            if [ -z "$cm_amidi" ]; then
+                amidi -p "$cm_port" ${cm_hello:+-S "$cm_hello"} -d >> "$cm_more_heard" 2>/dev/null < /dev/null &
+                cm_amidi=$!
+            fi
+            sleep .1
+            cm_left=$((cm_left - 1))
+            ! grep -q "^[89]$cm_view" "$cm_capture" 2>/dev/null || { cm_hit=1; cm_press_second=$(uptime_seconds); break; }
+            if ! kill -0 "$cm_amidi" 2>/dev/null; then
+                wait "$cm_amidi" 2>/dev/null || :
+                cm_amidi= # a busy port can be tried again within the same window
+            fi
+        done
     fi
-    while [ "$cm_left" -gt 0 ] && kill -0 "$cm_amidi" 2>/dev/null; do
-        cm_left=$((cm_left - 1))
-        ! grep -q "^[89]$cm_view" "$cm_capture" 2>/dev/null || { cm_hit=1; cm_press_second=$(uptime_seconds); break; }
-        sleep .1
-    done
     [ -z "$cm_amidi" ] || cm_close "$cm_amidi" 0
     [ -z "${cm_more_heard:-}" ] || { cat "$cm_more_heard" >> "$cm_heard" 2>/dev/null || :; rm -f "$cm_more_heard"; }
     cm_said=$(grep '^[89]' "$cm_heard" 2>/dev/null | head -n 24 | tr '\n' ',')

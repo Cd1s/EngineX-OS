@@ -335,3 +335,53 @@ func TestStemsCarryFreshAnalysisDoesNotDeleteUnchangedPads(t *testing.T) {
 		t.Fatalf("fresh analysis deleted loops: %v", loops)
 	}
 }
+
+// An unreadable cue blob is not evidence that either bank was cleared. A
+// temporarily unreadable copy, restored without any DJ work, must not prevent a
+// later edit on the streamed row travelling to that same copy.
+func TestStemsCarryAnUnreadableBankIsNoClear(t *testing.T) {
+	d := newCarryDeck(t, carrySong(carryLen))
+	original := d.loadCopy(t)
+	d.carry() // settle the first transfer
+	note := loadStemsPair(d.copyPath)
+	if note == nil || note.Next != nil || note.Base.Copy.Hot == [8]string{} {
+		t.Fatal("initial carry did not settle")
+	}
+	d.exec(t, d.own, "UPDATE PerformanceData SET quickCues=X'FF' WHERE trackId=1")
+	d.carry()
+	afterUnreadable := loadStemsPair(d.copyPath)
+	if afterUnreadable == nil {
+		t.Fatal("lost pair note")
+	}
+	d.exec(t, d.own, "UPDATE PerformanceData SET quickCues=? WHERE trackId=1", original.cues)
+	d.djSets(t, true, 1, 55555)
+	got := hotOf(t, d.loadCopy(t))
+	if afterUnreadable.Base.Copy != note.Base.Copy || got[1] != 55555 {
+		t.Fatalf("unreadable bank was accepted as empty=%v; restored copy had cue1=%v, want streamed edit 55555", afterUnreadable.Base.Copy.Hot == [8]string{}, got[1])
+	}
+}
+
+// Engine may already have analysed the destination and stored its own cue
+// point, while the first Stems transfer writes only the missing pad bank. A
+// nested rollback must not be treated as committed merely because the old cue
+// point made the destination digest nonempty.
+func TestStemsCarryATransferTakenBackIsMadeAgain(t *testing.T) {
+	d := newCarryDeck(t, carrySong(carryLen))
+	d.exec(t, d.own, "UPDATE PerformanceData SET trackData=?, beatData=?, quickCues=?, loops=? WHERE trackId=1", carryTrackData(t, carryLen), carryBeats(t, carryLen, 500), carryCues(t, nil, 99999, true), carryLoops(nil))
+	d.exec(t, d.own, "UPDATE Track SET isAnalyzed=1 WHERE id=1")
+	d.carry()
+	if d.statements() == "" {
+		t.Fatal("no first handover")
+	}
+	d.exec(t, d.own, "BEGIN")
+	d.fill(t, d.own, stemsCarryKey(d.copyPath), "uuid-own", 1) // mirrors C hook receipt after nested savepoint
+	d.exec(t, d.own, "ROLLBACK")
+	if len(hotOf(t, d.row(t, false))) != 0 || d.statements() != "" || !stemsMarked(stemsCarryKeys(d.copyPath), d.row(t, false)) {
+		t.Fatal("fixture did not leave receipt only")
+	}
+	got := d.loadCopy(t)
+	hot, cue, _, _ := prepared(t, got)
+	if !reflect.DeepEqual(hot, carryHot) || cue != 120007 { // the cue point goes along with the first transfer
+		t.Fatalf("receipt falsely settled rolled-back first transfer; hot=%v cue=%v, want %v cue=120007", hot, cue, carryHot)
+	}
+}

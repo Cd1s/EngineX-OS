@@ -400,6 +400,11 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 		}
 		postLoopback("/v1/enginex/clock", fmt.Sprintf(`[{"deck":1,"playing":true,"net":"net://unit/USB1/Music/loop-wav.wav","sampleRate":44100,"totalFrames":1764000,"frame":%d,"positionMs":%g%s}]`, int64(sec*44100), sec*1000, loop))
 		waitCoverage(fmt.Sprintf("the pieces from %g s on", sec), func(c stems.DeckLiveCoverage) bool { return inLoop(c, sec) && inLoop(c, sec+4) })
+		if sec == 0 {
+			// A deck says its place ten times a second. Told faster than that, while the song was still being taken up, two seconds of it counted as a
+			// jump, and what came within a tenth of a second after the jump was passed over: the test failed one time in three.
+			time.Sleep(150 * time.Millisecond)
+		}
 	}
 	time.Sleep(300 * time.Millisecond) // whatever else is wanted ahead has come, and taken the place of what is not
 	if c := fetchStatus()[1]; !inLoop(c, 16.6556) || !inLoop(c, 20.6556) {

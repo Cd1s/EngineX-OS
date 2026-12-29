@@ -72,6 +72,9 @@ type dbSnapshotManifest struct {
 	Current           *dbSnapshotMeta `json:"current,omitempty"`
 	Previous          *dbSnapshotMeta `json:"previous,omitempty"`
 	Populated         *dbSnapshotMeta `json:"populated,omitempty"`
+	// Round is the copy from before a check of the songs that has not come to its end, or whose end the last copies do not show yet. Only rowCopy
+	// takes values from it, when neither of the two newer ones has them.
+	Round *dbSnapshotMeta `json:"round,omitempty"`
 }
 
 type liveAuthState struct {
@@ -481,7 +484,7 @@ func cloneSnapshotMeta(m *dbSnapshotMeta) *dbSnapshotMeta {
 
 func maxManifestGen(m dbSnapshotManifest) uint64 {
 	maxGen := uint64(0)
-	for _, g := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+	for _, g := range []*dbSnapshotMeta{m.Current, m.Previous, m.Round, m.Populated} {
 		if g != nil {
 			if g.Generation > maxGen {
 				maxGen = g.Generation
@@ -519,6 +522,9 @@ func loadSnapshotManifest(mount string) (dbSnapshotManifest, bool, error) {
 		}
 		if !validSnapshotMeta(manifest.Populated) {
 			manifest.Populated = nil
+		}
+		if !validSnapshotMeta(manifest.Round) {
+			manifest.Round = nil
 		}
 		if manifest.Current == nil && manifest.Previous == nil && manifest.Populated == nil && manifest.MinAutoRestoreGen == 0 {
 			return manifest, false, fmt.Errorf("empty v2 snapshot manifest: %w", errSnapshotManifestCorrupt)
@@ -2095,7 +2101,7 @@ func restoreMainSnapshot(ctx context.Context, mount, livePath, reason string) (s
 func gcUnreferencedSnapshots(mount string, manifest dbSnapshotManifest) {
 	dir := snapshotDir(mount)
 	keep := map[string]bool{}
-	for _, g := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Populated} {
+	for _, g := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Round, manifest.Populated} {
 		if g != nil && g.File != "" {
 			keep[g.File] = true
 		}
@@ -2496,6 +2502,16 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 
 	free, err := statfsFreeBytesFn(mount)
+	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes && hasManifest && manifest.Round != nil {
+		// A new copy is worth more than the oldest one.
+		slim := manifest
+		slim.Round = nil
+		if writeSnapshotManifestAtomic(mount, slim) == nil {
+			manifest = slim
+			gcUnreferencedSnapshots(mount, manifest)
+			free, err = statfsFreeBytesFn(mount)
+		}
+	}
 	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes {
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
@@ -2606,14 +2622,18 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		newManifest.DeletionFenceUUID = counted.stats.UUID
 	}
 	if hasManifest && manifest.Current != nil && manifest.Current.UUID == counted.stats.UUID && manifest.Current.File != newGen.File {
-		// A copy made during the round can have damage in a row not yet checked.
-		// Rotate that copy out first, not the anchor that can repair the row.
-		prev := manifest.Current
-		if prev.SongsPartial && manifest.Previous != nil && manifest.Previous.UUID == counted.stats.UUID &&
-			manifest.Previous.File != newGen.File && snapshotGenFilePresent(mount, *manifest.Previous) {
-			prev = manifest.Previous
+		newManifest.Previous = cloneSnapshotMeta(manifest.Current)
+		// A copy made during the round can have damage in a row that is not checked yet: the copy from before the round stays beside it.
+		// It does not take the place of the newer one, which alone has what was set in the rows behind the cursor.
+		if manifest.Current.SongsPartial {
+			before := manifest.Round
+			if before == nil && manifest.Previous != nil && !manifest.Previous.SongsPartial {
+				before = manifest.Previous
+			}
+			if before != nil && before.UUID == counted.stats.UUID && before.File != newGen.File && before.File != manifest.Current.File && snapshotGenFilePresent(mount, *before) {
+				newManifest.Round = cloneSnapshotMeta(before)
+			}
 		}
-		newManifest.Previous = cloneSnapshotMeta(prev)
 	}
 	if counted.stats.Tracks > 0 || counted.stats.Playlists > 0 {
 		newManifest.Populated = cloneSnapshotMeta(&newGen)

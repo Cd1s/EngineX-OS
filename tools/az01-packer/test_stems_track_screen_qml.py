@@ -188,6 +188,69 @@ currentModelIndex = {row: 2}; assert.equal(says(), '', 'a streamed row has anoth
 currentModelIndex = {row: 1}; Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive = true; assert.equal(says(), '', 'the drive of another player');
 """)
 
+    def test_the_label_uses_the_exact_number_from_a_reinserted_drive(self):
+        from test_song_numbers_qml import DECK, function as root_function
+        names = ("scExactId", "scExactKeep", "scExactUri", "scExactParts", "scExactAddress", "scReParse",
+                 "scFirstAnswer", "scSlotSongs", "scStemSlot", "scStemSrcTag", "scStemByComputer",
+                 "scStemSrcOf", "scStemSrcName", "scStemSrcWords")
+        hooks = [root_function(name) for name in names]
+        self.assertTrue(all(hooks))
+        tag = function("scStemsTagAt")
+        pin = function("scStemsPinAsk")
+        self.assertNotIn("scExactId", tag)
+        self.assertIn("scExactId", pin)
+        src = block("property var scStemsTrack: null")
+        for marker in ("function onCurrentModelIndexChanged()", "function onCollectionModelChanged()", "function onVisibleChanged()"):
+            self.assertIn("scStemsPin = null", src[src.index(marker):src.index(marker) + 500])
+        self.assertIn("scStemsStreamSoon.start(); trackInfo.scStemsPin = null; scStemsPinSoon.restart()", src)
+        script = DECK + "\n".join(hooks) + "\n" + tag + "\n" + pin + "\n" + r"""
+const scT = s => s;
+const AbstractCollectionModel = {TrackId: 1, ProviderName: 2, IsStreamingTrack: 3};
+const showTrackInfoFromList = true, showTrackInfoFromDeck = false;
+Planck.librarianController.devicesController = {isCurrentDeviceNetworkDrive: false};
+const collectionModel = {data: (index, role) => role === AbstractCollectionModel.TrackId ? Number(list[index.row]) : undefined};
+let visible = true, exactCalls = 0;
+const root = {scExactId: (...a) => { exactCalls++; return scExactId(...a); }, scReParse, scStemSrcTag, scStemByComputer, scStemSrcOf,
+    get scStemMade() { return scStemMade; }};
+const currentCollectionController = controller;
+let scStemsFile = '', scStemsStream = '', scStemsTrack = null, scStemsPin = null;
+const info = {row: 0};
+let currentModelIndex = info;
+scStemSrcVer = 1;
+scStemSrc[UUID.usb] = {7: 'htdemucs:htdemucs_ft', 8: 'desktop'};
+const label = () => scStemSrcWords(scStemsTagAt(info));
+for (const slot of [4, 32]) {
+    drives = {[slot]: {name: 'USB', uuid: UUID.usb, songs: new Set([7, 8])}};
+    list = [exact(slot, 7), exact(slot, 8)];
+    selected = [controller.collectionModel.index(1, 0)];
+    if (slot === 32) assert.equal(Number(list[0]), Number(list[1]), 'Engine supplies the rounded neighbour');
+    scStemsTrack = Number(list[0]);
+    scStemsPinAsk();
+    assert.equal(exactCalls, slot === 32 ? 1 : 0, 'exact lookup only for high IDs');
+    const beforeLabel = exactCalls;
+    assert.equal(label(), 'HTDemucs, high quality', 'exact Stems maker of the list song, slot ' + slot);
+    assert.equal(exactCalls, beforeLabel, 'binding must not perform exact lookup');
+    assert.deepEqual(selected.map(i => i.row), [1], 'leave the selection unchanged');
+    scStemsTrack = null;
+    scStemMade = {[UUID.usb]: {7: true}};
+    assert.equal(label(), 'HTDemucs, high quality', 'exact Stems maker before Engine updates the row, slot ' + slot);
+    scStemMade = {[UUID.usb]: {8: true}};
+    assert.equal(label(), '', 'do not borrow the neighbour’s computer Stems');
+    assert.equal(exactCalls, beforeLabel, 'computer Stems binding must not perform exact lookup');
+}
+selectionFails = true;
+scStemsPinAsk();
+scStemsTrack = Number(list[0]);
+assert.equal(scStemsPin, null, 'failed exact lookup clears the pin');
+assert.equal(label(), '', 'unknown exact number is refused even with a known neighbour');
+visible = false; exactCalls = 0; scStemsPinAsk(); assert.equal(exactCalls, 0);
+visible = true; Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive = true; scStemsPinAsk(); assert.equal(exactCalls, 0);
+Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive = false; controller.isCurrentCollectionFileSystem = true; scStemsPinAsk(); assert.equal(exactCalls, 0);
+controller.isCurrentCollectionFileSystem = false; collectionModel.data = () => 'TIDAL'; scStemsPinAsk(); assert.equal(exactCalls, 0);
+"""
+        res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr[-3000:])
+
     def test_a_streamed_song_says_what_made_those_of_its_copy(self):
         self.js(r"""
 currentModelIndex = {row: 2}; scStemsStream = 'streaming://TIDAL/Track/1'; assert.equal(says(), '');

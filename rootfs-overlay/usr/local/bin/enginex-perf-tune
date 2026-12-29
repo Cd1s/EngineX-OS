@@ -183,9 +183,9 @@ if [ "$cpu0_max" -gt 1608000 ]; then
     fi
 fi
 
-# Minimal/Ultra use stock performance governor on mains when cool (<=80 C); fall back if warm/battery.
+# Minimal/Ultra use stock performance governor on mains when cool (<80 C); fall back if warm/battery.
 perf_gov_cool=
-if [ -z "$battery" ] && [ "$hot" -le 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
+if [ -z "$battery" ] && [ "$hot" -lt 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
     perf_gov_cool=1
 fi
 # The second-generation models keep the official full clock on mains in every mode: officially they never leave it, and a real SC LIVE 4
@@ -196,7 +196,7 @@ _compat=$(tr '\000' ' ' 2>/dev/null < "${ENGINEX_DT_COMPAT_FILE:-$SYS/firmware/d
 for b in $_compat; do
     case $b in inmusic,jp21 | inmusic,jp20 | inmusic,jc11s | inmusic,jp11s | inmusic,nh08s | inmusic,nh10 | inmusic,jp24 | inmusic,rmz2) newer=1 ;; esac
 done
-if [ -n "$newer" ] && [ -z "$battery" ] && [ "$hot" -le 80000 ]; then cpu_full=1; fi
+if [ -n "$newer" ] && [ -z "$battery" ] && [ "$hot" -lt 80000 ]; then cpu_full=1; fi
 if [ "$perf_mode" = standard ] && [ "$turbo_cap" = none ] && [ -z "$newer" ]; then
     profile="$mode:$thermal"
 else
@@ -209,8 +209,8 @@ fi
 # Audio first. In Standard/Club on mains CPUs stay dynamic with a 1.2 GHz (1.10 V) floor; on
 # battery use 816 MHz (1.00 V stock RK3288 OPP, still safely above the 408 MHz xrun zone) and
 # relax ondemand boost hold so light playback avoids unnecessary high-voltage bursts.
-# In Minimal/Ultra on mains when cool (<=80 C), and on the newer models in every mode, restore
-# stock performance governor for zero ramp latency while keeping thermal fallback >80 C (#237/#298).
+# In Minimal/Ultra on mains when cool (<80 C), and on the newer models in every mode, restore
+# stock performance governor for zero ramp latency while keeping thermal fallback >=80 C (#237/#298).
 if [ -n "$battery" ]; then
     cpu_floor=816000
     cpu_up=80

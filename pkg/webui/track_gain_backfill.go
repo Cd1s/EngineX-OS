@@ -81,19 +81,21 @@ func (s *Server) startBackfill(q *trackGainQueue) bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(q.ctx)
-	q.bf = trackGainBackfill{state: "scanning", started: time.Now(), cancelScan: cancel}
+	q.bfSeq++
+	run := q.bfSeq
+	q.bf = trackGainBackfill{run: run, state: "scanning", started: time.Now(), cancelScan: cancel}
 	q.wg.Add(1)
 	q.mu.Unlock()
 	go func() {
 		defer q.wg.Done()
 		defer cancel()
 		scan := func(t *resourceguard.Throttle) error {
-			s.trackGainScan(ctx, t, q)
+			s.trackGainScan(ctx, t, q, run)
 			return nil
 		}
 		if q.guard != nil {
 			if err := q.guard().Run(ctx, scan); err != nil {
-				q.scanFinished(err)
+				q.scanFinished(run, err)
 			}
 		} else {
 			_ = scan(nil)
@@ -102,10 +104,10 @@ func (s *Server) startBackfill(q *trackGainQueue) bool {
 	return true
 }
 
-func (q *trackGainQueue) scanFinished(err error) {
+func (q *trackGainQueue) scanFinished(run uint64, err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.bf.state != "scanning" {
+	if q.bf.run != run || q.bf.state != "scanning" {
 		return
 	}
 	if err != nil {
@@ -160,7 +162,7 @@ func (q *trackGainQueue) scanPause(ctx context.Context, t *resourceguard.Throttl
 		}
 		if q.busy != nil && time.Since(last) >= q.holdPoll {
 			// Not preempted by a load's job: the walk only reads the library and stats files.
-			if ok, _ := q.waitIdle("", true, false); !ok {
+			if ok, _ := q.waitIdle(nil, "", false); !ok {
 				return false
 			}
 			last = time.Now()
@@ -170,12 +172,12 @@ func (q *trackGainQueue) scanPause(ctx context.Context, t *resourceguard.Throttl
 }
 
 // trackGainScan walks the mounted libraries and queues the tracks that have no valid reading.
-func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q *trackGainQueue) {
+func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q *trackGainQueue, run uint64) {
 	var err error
-	defer func() { q.scanFinished(err) }()
+	defer func() { q.scanFinished(run, err) }()
 	scanErr := func(format string, a ...any) {
 		q.mu.Lock()
-		if len(q.bf.scanErrs) < trackGainMaxErrors {
+		if q.bf.run == run && len(q.bf.scanErrs) < trackGainMaxErrors {
 			q.bf.scanErrs = append(q.bf.scanErrs, fmt.Sprintf(format, a...))
 		}
 		q.mu.Unlock()
@@ -209,8 +211,10 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		first[mdb] = lib
 		uuid := lib.uuid
 		q.mu.Lock()
-		q.bf.libs++
-		q.bf.rows += len(rows)
+		if q.bf.run == run {
+			q.bf.libs++
+			q.bf.rows += len(rows)
+		}
 		q.mu.Unlock()
 		// A drive library first hands over the readings its drive copy has (made on another deck, or before a reset).
 		s.loudnessDriveSync(ctx, mdb, loudnessDriveImport)
@@ -236,22 +240,32 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			}
 			songs++
 			q.mu.Lock()
-			q.bf.local++
+			if q.bf.run == run {
+				q.bf.local++
+			}
 			q.mu.Unlock()
 			en, ok := idx[r.id]
 			if ok && trackGainValidFor(en, fi, file) {
 				have++
 				q.mu.Lock()
-				q.bf.have++
+				if q.bf.run == run {
+					q.bf.have++
+				}
 				q.mu.Unlock()
 				continue
 			}
 			if ok {
 				other++
 			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+				return
+			}
 			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true, mdb: mdb}) {
 				q.mu.Lock()
-				q.bf.total++
+				if q.bf.run == run {
+					q.bf.total++
+				}
 				q.mu.Unlock()
 			}
 		}

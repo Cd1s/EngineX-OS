@@ -221,15 +221,23 @@ var errListWaveLater = errors.New("the list's table waits for its turn")
 // listWaveTableOf is the stick's table, read again only when the file is another one. Only that reading needs a turn: the pictures
 // this deck already has are given out at any time.
 func (b *OnDemandBuilder) listWaveTableOf(root *os.Root, key pinnedMountKey, turn func() (release func(), ok bool)) (*listWaveTable, error) {
-	f, err := openRootFileNonblock(root, listWaveIndex)
+	open := func() (*os.File, os.FileInfo, error) {
+		f, err := openRootFileNonblock(root, listWaveIndex)
+		if err != nil {
+			return nil, nil, err
+		}
+		st, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, nil, err
+		}
+		return f, st, nil
+	}
+	f, st, err := open()
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
+	defer func() { f.Close() }()
 	id := statFileInfoID(st)
 	known := func() *listWaveTable {
 		b.listMu.Lock()
@@ -250,6 +258,12 @@ func (b *OnDemandBuilder) listWaveTableOf(root *os.Root, key pinnedMountKey, tur
 		return nil, errListWaveLater
 	}
 	defer release()
+	if g, now, err := open(); err == nil { // it can have been replaced while this waited
+		f.Close()
+		if f, id = g, statFileInfoID(now); now.Size() > listWaveMaxIndexBytes {
+			return nil, ErrOnDemandLimit
+		}
+	}
 	if t := known(); t != nil {
 		return t, nil // the one that had the turn before has read it
 	}

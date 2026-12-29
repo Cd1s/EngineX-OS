@@ -142,6 +142,22 @@ scApplyLiveStemsReply(JSON.stringify({follow: {...fresh, jump: ++tag, positionMs
 near(decks[1]["/Track/SetSongPosition"].value, 0.35, 0.002, "the matching streamed four-deck report still takes a seek")
 """)
 
+    def test_a_jump_of_the_dj_since_the_report_stays(self):
+        # The answer to a report from before a hot cue took the deck back to where it had been.
+        self.run_js(r"""
+let now = 1000000; Date.now = () => now
+const set = decks[1]["/Track/SetSongPosition"], at = decks[1]["/Track/TrackPosition"] = {unnormalized: 0}
+const sent = [{deck: 1, net: "/media/Card/fixture.mp3", positionMs: 10000, at: now}]
+const answer = n => scApplyLiveStemsReply(JSON.stringify({follow: {deck: 1, pitch: 3, leads: "CDJ 1", jump: n, positionMs: 10120, at: now}}), sent, false)
+now += 100
+at.unnormalized = (10000 + 103 + 80) * 44.1 // where it plays; the two lines Engine has may lie 80 ms apart
+answer(1); near(set.value * 200000, 10120, 0.01, "nobody has moved it")
+set.value = 0.45; at.unnormalized = 90000 * 44.1
+answer(2); assert.equal(set.value, 0.45, "a hot cue at 90 s")
+near(decks[1]["/Speed"].value, 0.5 + 3 / 16, 1e-9, "it keeps the tempo")
+answer(2); assert.equal(set.value, 0.45, "and the order is not kept for later")
+""")
+
     def test_the_last_word(self):
         # SYNC went off, or the CDJ is not MASTER any more, while the tempo was a little off to bring the beat back (seen: 140.51 beside 140).
         self.run_js(r"""

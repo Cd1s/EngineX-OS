@@ -484,6 +484,7 @@ function makeUnit(isPlayer, roleSetting, activeRole, twoDecks, twoWf) {{
   root.scPairedLanes = function(r, l, d) {{ with (root) {{ return ({_extract_fn(src, "scPairedLanes").replace("function scPairedLanes", "function")})(r, l, d); }} }};
   root.scPairedFollow = function(d) {{ with (root) {{ return ({_extract_fn(src, "scPairedFollow").replace("function scPairedFollow", "function")})(d); }} }};
   root.scRoleConflictMask = function(r, c, d) {{ with (root) {{ return ({_extract_fn(src, "scRoleConflictMask").replace("function scRoleConflictMask", "function")})(r, c, d); }} }};
+  root.scRoleOccupiedMask = function(c, d) {{ with (root) {{ return ({_extract_fn(src, "scRoleOccupiedMask").replace("function scRoleOccupiedMask", "function")})(c, d); }} }};
   root.scRoleConflictText = function(m, p) {{ with (root) {{ return ({_extract_fn(src, "scRoleConflictText").replace("function scRoleConflictText", "function")})(m, p); }} }};
   function roleRow() {{
     const ids = (function() {{ with (root) {{ return ({ids_expr}); }} }})();
@@ -550,6 +551,10 @@ const prospective = makeUnit(true, '24', '24', true, true);
 prospective.root.scRoleOccupied = 1 << 3;
 prospective.roleRow().select(1);
 assert.deepEqual(prospective.restarts, ['fourDeckRole=1']);
+// What the others hold: the service names a conflict only inside the role this player has now, the rest stands in their decks.
+assert.equal(prospective.root.scRoleOccupiedMask(undefined, [{{ deck: 1, src: 3 }}]), 1 << 3);
+assert.equal(prospective.root.scRoleOccupiedMask([4], [{{ deck: 2, src: 4 }}, {{ deck: 1, src: 3 }}]), 1 << 4 | 1 << 3);
+assert.equal(prospective.root.scRoleOccupiedMask([], [{{ deck: 1, src: 3, lineIn: true }}, {{ deck: 3, src: 1, console: true }}]), 0);
 // Four players, one deck each: the third one has deck 3, both are warned, and a tap on 1 leaves deck 3 to it.
 const four = makeUnit(true, '13', '13', true, true);
 four.root.scRoleConflict = four.root.scRoleConflictMask('13', [3], [{{ deck: 3, src: 3 }}]);

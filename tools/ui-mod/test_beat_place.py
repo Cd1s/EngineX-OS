@@ -72,6 +72,7 @@ assert.equal(scBeatWanted(2, "d", bpm, now + 100), true); assert.equal(scBeatWan
 const root = globalThis, posts = []
 var scDeckClock = true, scFourDeckRole = "", scShadowEmptyObject = {}, scDeckClockRequest = null, scDeckClockProps = {}, scDeckClockProbeAt = {}, scDeckClockPrevPos = {},
 	scDeckClockPrevCue = {}, scDeckClockPrevLoaded = {}, scDeckClockPrevLen = {}, scDeckClockOut = [], scDeckClockPostAt = 0, scDeckClockSig = "", scDeckClockWasActive = false, scDeckClockDirty = false
+var scDeckClockNetCache = {};
 const scDeckClockTimer = {interval: 100}, scDeckClockConfirmTimer = {stop() {}, restart() {}}
 class XMLHttpRequest { constructor() { this.readyState = 0 } open() { this.readyState = 1 } send(body) { this.readyState = 4; posts.push(JSON.parse(body)) } abort() { this.readyState = 0 } }
 const place = {unnormalized: 48000 * 10}, beat = {unnormalized: 0}, touch = {state: false}, play = {state: true}, loading = {state: false}
@@ -93,7 +94,23 @@ line = {currentPosition: place.unnormalized + 480}
 touch.state = true; near(said().positionMs, 10000, "a hand on the wheel"); touch.state = false
 loading.state = true; near(said().positionMs, 10000, "a song is being loaded"); loading.state = false
 play.state = false; near(said().positionMs, 10000, "the deck stands")
-""", "scDeckClockDeckProps", "scDeckClockTick")
+// The Share Decks reporter gives the estimator the same track by URI. Its samples must survive the clock post.
+play.state = true;
+const uri = "file:///media/Test/Take.wav";
+deck["/Track/TrackUri"] = {string: uri};
+scDeckClockNetCache = {}; // the track load invalidates the clock's cached path
+for (let i = 0; i < 50; i++) {
+    place.unnormalized += 4800;
+    line.currentPosition = place.unnormalized + 480;
+    const pos = place.unnormalized / 48;
+    beat.unnormalized = (pos / 500) % 4;
+    scBeatAt(1, uri, beat.unnormalized, 120, pos, pos, t + 99);
+    said();
+    assert.equal(scBeatPairs[1].net, uri, "clock post reset the shared track identity");
+}
+assert.ok(scBeatPairs[1].sure, "both reporters reach a calibrated estimate");
+
+""", "scDeckClockDeckProps", "scDeckClockTick", "scDeckClockTrackNet")
 
 if __name__ == "__main__":
     unittest.main()

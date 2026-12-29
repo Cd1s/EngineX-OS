@@ -17752,7 +17752,7 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
                 if (max_i && i <= max_i && rbx_thread_ok()) {
                     void *db = rbx_statement_db(stmt);
                     if (db && sc_stems_carry_waits()) stems_carry_fill_path(db, text, n); // #470
-                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    const char *drive = db && sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, db) : NULL; // the bridge's own work, only while it is on
                     if (drive) rbs_fill_path(db, drive, text, n);
                 }
             }

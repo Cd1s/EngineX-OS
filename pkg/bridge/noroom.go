@@ -167,8 +167,6 @@ func hasHistory(ctx context.Context, dir string) bool {
 	return err != nil || some
 }
 
-// engineEmptyEntry reports files that Engine can leave in an empty library.
-// The live library and its history are checked separately before a move.
 // hasSideLibrary reports whether Engine's secondary databases hold streamed rows,
 // or cannot be read safely. Empty SQLite skeletons are rebuildable and do not veto RoomMove.
 func hasSideLibrary(ctx context.Context, dir string) bool {
@@ -185,16 +183,42 @@ func hasSideLibrary(ctx context.Context, dir string) bool {
 		if err != nil {
 			return true
 		}
-		var some bool
-		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM Track) OR EXISTS(SELECT 1 FROM Playlist)`).Scan(&some)
-		_ = db.Close()
-		if err != nil || some {
+		rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name IN ('Track','Playlist')`)
+		if err != nil {
+			_ = db.Close()
 			return true
 		}
+		var tables []string
+		for rows.Next() {
+			var tbl string
+			if err := rows.Scan(&tbl); err != nil {
+				_ = rows.Close()
+				_ = db.Close()
+				return true
+			}
+			tables = append(tables, tbl)
+		}
+		rerr := rows.Err()
+		_ = rows.Close()
+		if rerr != nil {
+			_ = db.Close()
+			return true
+		}
+		for _, tbl := range tables {
+			var some bool
+			err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM "`+tbl+`")`).Scan(&some)
+			if err != nil || some {
+				_ = db.Close()
+				return true
+			}
+		}
+		_ = db.Close()
 	}
 	return false
 }
 
+// engineEmptyEntry reports files that Engine can leave in an empty library.
+// The live library and its history are checked separately before a move.
 func engineEmptyEntry(e fs.DirEntry) bool {
 	name := e.Name()
 	if name == "OverviewData" {

@@ -1024,6 +1024,7 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	if err != nil {
 		return "", err
 	}
+	p.res.DeferredTracks += cs.left
 	p.res.TracksChecked, p.res.TracksRead, p.res.PendingSettle = cs.checked, cs.read, cs.pendingSettle
 	p.phase["candidates"] = time.Since(started)
 
@@ -1235,6 +1236,7 @@ type candidateSet struct {
 	mdbIdentOK     bool
 	checked        int
 	read           int
+	left           int // changed, and passed over because nobody knows from where their positions count
 }
 
 type filledStageRow struct {
@@ -1971,6 +1973,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 			if !c.cuesOwed && snap.Mode == rbstate.ModeOnDemand && c.track.Built.Rules == 0 && len(c.track.Written) != 16 && len(c.trackData) > 0 && filled[c.key].id != id {
 				if !sameCueOffset(ctx, dbDir, c.track.Rel) {
 					// Its positions are left for a later insert. Stars have none: they go out, and the row is not noted as seen.
+					out.left++
 					if c.starsEdit {
 						c.starsAlone, c.now.starsOnly = true, true
 						out.rows = append(out.rows, c)

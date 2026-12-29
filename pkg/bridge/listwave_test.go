@@ -127,3 +127,71 @@ func TestListWaveKnownPictureComesDuringALoad(t *testing.T) {
 		t.Errorf("during a load: %v and %v, %v; want the known picture and later", out[0].State, out[1].State, err)
 	}
 }
+
+// A LOAD ends just as a regenerated index is atomically published. The index
+// opened before waiting must not determine the returned picture after the wait.
+func TestListWaveTableReplacedWhileItWaits(t *testing.T) {
+	const uuid = "7f3c2a10-0000-4000-8000-000000000001"
+	mount, data := t.TempDir(), filepath.Join("..", "..", "tools", "ui-mod", "testdata", "listwave")
+	path := filepath.Join(mount, listWaveIndex)
+	for _, dir := range []string{filepath.Dir(path), filepath.Join(mount, "PIONEER")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"bands", "colour"} {
+		files, err := filepath.Glob(filepath.Join(data, name+".*"))
+		if err != nil || len(files) == 0 {
+			t.Fatal(err, files)
+		}
+		for _, p := range files {
+			body, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(mount, "PIONEER", filepath.Base(p)), body, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	oldIndex := "RBB1 " + uuid + " v1:1:2:on-demand:x\nR\t1\nT\t10\t200.123\t44100\t/PIONEER/bands.DAT\n"
+	newIndex := "RBB1 " + uuid + " v1:1:2:on-demand:y\nR\t1\nT\t10\t361.700\t48000\t/PIONEER/colour.DAT\n"
+	if err := os.WriteFile(path, []byte(oldIndex), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".swap", []byte(newIndex), 0644); err != nil {
+		t.Fatal(err)
+	}
+	b := NewOnDemandBuilder()
+	busyChecks := 0
+	result, err := b.ListWaves(t.Context(), mount, uuid, []int64{10}, func() bool {
+		busyChecks++
+		if busyChecks == 1 {
+			if err := os.Rename(path+".swap", path); err != nil {
+				t.Fatal(err)
+			}
+			return true
+		}
+		return false
+	})
+	if err != nil || len(result) != 1 || result[0].State != ListWavePicture {
+		t.Fatalf("wave after load: %+v %v", result, err)
+	}
+	want, err := os.ReadFile(filepath.Join(data, "colour.overview"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := os.ReadFile(filepath.Join(data, "bands.overview"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("first result after replacement: new=%v old=%v; busy checks=%d", bytes.Equal(result[0].Raw, want), bytes.Equal(result[0].Raw, stale), busyChecks)
+	// Control: a fresh request after the wait must see the new index.
+	fresh, err := b.ListWaves(t.Context(), mount, uuid, []int64{10}, nil)
+	if err != nil || !bytes.Equal(fresh[0].Raw, want) {
+		t.Fatalf("fresh control did not see new index: %v", err)
+	}
+	if !bytes.Equal(result[0].Raw, want) {
+		t.Error("obsolete .rb-bridge-browse file was opened before the LOAD turn and used afterwards")
+	}
+}

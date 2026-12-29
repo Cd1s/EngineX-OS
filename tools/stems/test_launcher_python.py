@@ -175,6 +175,13 @@ class LauncherPython(unittest.TestCase):
         self.assertFalse([x for x in did if 'demucs' in x or ' model ' in x], did)
         self.assertIn('3.16 program venv', did)
 
+    def test_listing_playlists_fetches_nothing(self):
+        # Not even the two packages the sound is worked with: without internet the list ended before it had begun.
+        r, did = self.launch({'3.16': ['scipy']}, start='3.16', offline=True, extra=('--list',))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([x for x in did if 'pip' in x], did)
+        self.assertIn('3.16 program venv', did)
+
 
 if __name__ == '__main__':
     unittest.main()

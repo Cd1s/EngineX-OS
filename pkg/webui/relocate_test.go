@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 func relocatePost(t *testing.T, srv *httptest.Server, url, body, token string) (int, map[string]any) {
@@ -134,5 +136,77 @@ func TestRelocateReportsWhatWasDoneBeforeAnotherDriveWasPulled(t *testing.T) {
 	}
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Drives) != 2 || got.Drives[0].Name != "A" || len(got.Drives[0].Moves) == 0 || got.Drives[1].Name != "B" || got.Drives[1].Error == "" || strings.Contains(got.Drives[1].Error, "Nothing was done") {
 		t.Fatalf("first drive changed, second removed: HTTP %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Older callers can send the drive name alone; an unplug during their request must still be noticed before writing.
+func TestRelocateWithoutMountStillGuardsTheDrive(t *testing.T) {
+	for _, pull := range []bool{true, false} {
+		t.Run(map[bool]string{true: "removed", false: "unchanged"}[pull], func(t *testing.T) {
+			base := t.TempDir()
+			media := filepath.Join(base, "media")
+			root := filepath.Join(media, "CARD")
+			testlibrary.ExportDrive(t, root)
+			moved := filepath.Join(root, "Moved")
+			if err := os.Mkdir(moved, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(moved, "song.mp3"), []byte("abc"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const dbRel = "Engine Library/Database2/m.db"
+			db, err := sql.Open("sqlite", filepath.Join(root, dbRel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(`UPDATE Track SET path='../Old/song.mp3', filename='song.mp3', fileBytes=3 WHERE id=1`)
+			if closeErr := db.Close(); err != nil || closeErr != nil {
+				t.Fatalf("fixture track: %v, close: %v", err, closeErr)
+			}
+			before, err := os.ReadFile(filepath.Join(root, dbRel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{MediaRoot: media, StateDir: t.TempDir()}, nil)
+			t.Cleanup(s.Close)
+			if s.mountOf(root) == "" {
+				t.Fatal("fixture has no mount mark")
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/relocate", strings.NewReader(`{"dryRun":false,"drive":"CARD"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			detached := filepath.Join(base, "removed")
+			s.relocateWith(w, req, func(ctx context.Context, opt enginedb.RelocateOptions) (enginedb.RelocateResult, error) {
+				if pull {
+					if err := os.Rename(root, detached); err != nil {
+						t.Fatal(err)
+					}
+					check := rbstate.CheckMount(ctx)
+					if !errors.Is(check, errDriveChanged) {
+						t.Errorf("removal with omitted mount was not guarded: %v", check)
+					}
+					if check != nil {
+						return enginedb.RelocateResult{}, check
+					}
+				}
+				return enginedb.Relocate(ctx, opt)
+			})
+			if pull {
+				after, err := os.ReadFile(filepath.Join(detached, dbRel))
+				if err != nil || !bytes.Equal(after, before) {
+					t.Errorf("detached library changed: %v", err)
+				}
+				if w.Code != http.StatusConflict {
+					t.Errorf("removed mount request: HTTP %d %s, want 409", w.Code, w.Body.String())
+				}
+				return
+			}
+			var got struct {
+				Drives []relocateDrive `json:"drives"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Drives) != 1 || !got.Drives[0].Applied || len(got.Drives[0].Moves) != 1 {
+				t.Fatalf("unchanged mount did not relocate: HTTP %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

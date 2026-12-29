@@ -175,6 +175,15 @@ int main(int argc, char **argv) {
     (void)play(&in, &(struct piece){.seconds = 2, .noise = 0.0005}, DVS_WHY_NOTHING, NULL);
     check("and then one of another", &in, plays, DVS_WHY_RECORD, 7.4, 9.0);
     close_input(&in);
+    open_input(&in, "traktor_a", DVS_MODE_SERATO, 44100u);
+    struct piece long_rec = plays;
+    long_rec.seconds = 140;
+    (void)play(&in, &long_rec, DVS_WHY_KINDS, NULL);
+    if (in.why.word != DVS_WHY_RECORD) { printf("FAIL: saturated control record was %d\n", in.why.word); failed = 1; }
+    struct piece long_music = {.seconds = 60, .music = 0.6, .noise = 0.002};
+    (void)play(&in, &long_music, DVS_WHY_KINDS, NULL);
+    if (in.why.word != DVS_WHY_SOUND) { printf("FAIL: music after saturated record stayed %d\n", in.why.word); failed = 1; }
+    close_input(&in);
     dvs_decoder_free_all_luts();
     printf(failed ? "FAIL: test_dvs_why\n" : "PASS: test_dvs_why\n");
     return failed;

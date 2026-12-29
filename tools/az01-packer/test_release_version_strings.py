@@ -101,6 +101,27 @@ class ReleaseVersionStringsTest(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=wrong):
                     release_links.write(root, wrong)
 
+    def test_release_link_check_refuses_a_stale_site_version_constant(self):
+        """The standalone --check must catch broken site filenames even when TAG is correct."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for f in (*READMES, "docs/site/content.js", "rootfs-overlay/etc/enginex/version.txt", "tools/site/release_links.py"):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(REPO_ROOT / f, root / f)
+            command = [sys.executable, str(root / "tools/site/release_links.py"), "--check"]
+            healthy = subprocess.run(command, text=True, capture_output=True)
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            p = root / "docs/site/content.js"
+            text = p.read_text(encoding="utf-8")
+            stale = "0.0.0.0" if self.version != "0.0.0.0" else "9.9.9.9"
+            text, n = re.subn(r'^  const V = "[^"\n]*";', f'  const V = "{stale}";', text, flags=re.M)
+            self.assertEqual(n, 1)
+            p.write_text(text, encoding="utf-8")
+            self.assertEqual(site_tag(root), site_tag())  # TAG, README links and version.txt still agree.
+            result = subprocess.run(command, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("const V", result.stderr)
+
     def test_website_structured_data_names_the_release_version(self):
         html = (REPO_ROOT / "docs/index.html").read_text(encoding="utf-8")
         m = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)

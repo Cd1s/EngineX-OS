@@ -219,7 +219,12 @@ func (c *cdjStreams) stampOf() string {
 	if f, err := os.Open(dir); err == nil {
 		names, _ := f.Readdirnames(-1)
 		f.Close()
-		fmt.Fprintln(h, len(names))
+		slices.Sort(names)
+		for _, name := range names {
+			if !strings.HasPrefix(name, ".part-") {
+				fmt.Fprintln(h, name)
+			}
+		}
 	}
 	return fmt.Sprintf("%x", h.Sum64())
 }

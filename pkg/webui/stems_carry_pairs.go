@@ -167,8 +167,13 @@ func (p *stemsPair) settle(copyPath string, stream, mine *perfRow) {
 	if dest == nil {
 		return
 	}
+	was := p.Base.Copy
+	if p.To == "stream" {
+		was = p.Base.Stream
+	}
+	// The hook notes a row before Engine has closed its own transaction. A row that still holds what it held before was taken back with it.
 	held := prepDigest(*dest)
-	if held == want || stemsMarked(keys, *dest) && held != (stemsWork{}) {
+	if held == want || stemsMarked(keys, *dest) && held != (stemsWork{}) && held != was {
 		p.remember(mine)
 		p.Base, p.Next, p.To = *p.Next, nil, ""
 	}
@@ -177,6 +182,9 @@ func (p *stemsPair) settle(copyPath string, stream, mine *perfRow) {
 // A fresh analysis can clear a whole bank. Start that bank over, so that
 // setting the next pad cannot turn the missing ones into deletions either.
 func (p *stemsPair) freshBanks(held stemsWork, fresh bool) {
+	if held.Unreadable { // nobody knows what is in it: no sign of a cleared bank
+		return
+	}
 	if fresh || held.Hot == [8]string{} {
 		p.Base.Copy.Hot = [8]string{}
 	}

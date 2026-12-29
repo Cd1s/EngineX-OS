@@ -81,6 +81,16 @@ func (s *Server) relocateWith(w http.ResponseWriter, r *http.Request, run func(c
 			return
 		}
 	}
+	// Older callers omit mount. Capture the known marks before any drive work.
+	var initial map[string]string
+	if selected == nil {
+		initial = make(map[string]string, len(drives))
+		for _, d := range drives {
+			if m := s.mountOf(d.root); m != "" {
+				initial[d.name] = m
+			}
+		}
+	}
 	out := []relocateDrive{}
 	for _, d := range drives {
 		if in.Drive != "" && in.Drive != d.name {
@@ -94,6 +104,8 @@ func (s *Server) relocateWith(w http.ResponseWriter, r *http.Request, run func(c
 			if !ok {
 				continue
 			}
+			ctx, err = s.guardMount(ctx, d.root, &want)
+		} else if want, ok := initial[d.name]; ok {
 			ctx, err = s.guardMount(ctx, d.root, &want)
 		}
 		var res enginedb.RelocateResult

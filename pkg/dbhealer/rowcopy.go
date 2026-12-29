@@ -54,7 +54,7 @@ func (c *rowCopy) open(ctx context.Context, uuid string) {
 		return
 	}
 	seen := map[string]bool{}
-	for _, meta := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+	for _, meta := range []*dbSnapshotMeta{m.Current, m.Previous, m.Round, m.Populated} {
 		if meta == nil || seen[meta.File] || meta.UUID != uuid || !validSnapshotMeta(meta) {
 			continue
 		}

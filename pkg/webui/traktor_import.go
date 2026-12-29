@@ -146,12 +146,6 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("program must be traktor or serato"))
 		return
 	}
-	driveDir, driveErr := validateDrive(s.mediaRoot(), strings.TrimSpace(q.Get("drive")))
-	ctx, err := s.guardMount(r.Context(), driveDir, queryMount(q))
-	if err != nil {
-		refuseChangedDrive(w)
-		return
-	}
 	if !set.Enabled {
 		fail(w, http.StatusConflict, errors.New("the "+programName(source)+" import is turned off"))
 		return
@@ -162,6 +156,12 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Get("source") == traktorNASSource {
 		s.handleTraktorImportNAS(w, r, set, source)
+		return
+	}
+	driveDir, driveErr := validateDrive(s.mediaRoot(), strings.TrimSpace(q.Get("drive")))
+	ctx, err := s.guardMount(r.Context(), driveDir, queryMount(q))
+	if err != nil {
+		refuseChangedDrive(w)
 		return
 	}
 	if driveErr != nil {

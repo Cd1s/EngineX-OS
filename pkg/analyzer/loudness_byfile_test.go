@@ -3,6 +3,7 @@ package analyzer
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,4 +208,62 @@ func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
 	if e, ok := LookupLoudnessEntry(uuid, 7); !ok || e.Guess || e.LUFS != -7 {
 		t.Fatalf("after the measurement: %v %+v", ok, e)
 	}
+}
+
+func TestKeepGoneLoudnessCreatesDirAndCountsOnlySavedWrites(t *testing.T) {
+	dir := bfDir(t)
+	valid := bfReading(1000, 5000, -12, 10)
+	invalid := bfReading(1000, 5000, math.NaN(), 20)
+	t.Run("fresh unit", func(t *testing.T) {
+		LoudnessDir = filepath.Join(dir, "fresh-unit", "loudness")
+		before := LoudnessImports()
+		err := KeepGoneLoudness(map[int64]LoudnessEntry{7: valid, 8: invalid})
+		if err != nil {
+			t.Fatalf("fresh loudness folder: %v, import counter changed by %d", err, LoudnessImports()-before)
+		}
+		if delta := LoudnessImports() - before; delta != 1 {
+			t.Errorf("successful save changed import counter by %d, want 1", delta)
+		}
+		path := filepath.Join(LoudnessDir, loudnessGone)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []sidecarLine
+		if err := scanSidecar(path, func(l sidecarLine) { lines = append(lines, l) }); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(b, []byte("\n")) != 1 || len(lines) != 1 || lines[0].Track != 7 || lines[0].LUFS != valid.LUFS {
+			t.Errorf("want just the valid saved reading: %q", b)
+		}
+	})
+	t.Run("blocked parent", func(t *testing.T) {
+		blocker := filepath.Join(dir, "not-a-directory")
+		if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		LoudnessDir = filepath.Join(blocker, "loudness")
+		before := LoudnessImports()
+		if err := KeepGoneLoudness(map[int64]LoudnessEntry{7: valid}); err == nil {
+			t.Error("save through a file succeeded")
+		}
+		if delta := LoudnessImports() - before; delta != 0 {
+			t.Errorf("failed save changed import counter by %d", delta)
+		}
+	})
+	t.Run("failed append", func(t *testing.T) {
+		LoudnessDir = dir
+		path := filepath.Join(dir, loudnessGone)
+		// A dangling path looks absent to both reads, but the append cannot create its target.
+		if err := os.Symlink(filepath.Join(dir, "absent-parent", "missing"), path); err != nil {
+			t.Fatal(err)
+		}
+		before := LoudnessImports()
+		if err := KeepGoneLoudness(map[int64]LoudnessEntry{7: valid}); err == nil {
+			t.Error("append through missing target succeeded")
+		}
+		if delta := LoudnessImports() - before; delta != 0 {
+			t.Errorf("failed append changed import counter by %d", delta)
+		}
+	})
 }

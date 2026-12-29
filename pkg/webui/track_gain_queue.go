@@ -93,7 +93,8 @@ type trackGainQueue struct {
 	// Totals since the process started.
 	measured, failedTotal int
 	// The backfill's own run (POST .../backfill): counters reset when a new run starts.
-	bf trackGainBackfill
+	bfSeq uint64
+	bf    trackGainBackfill
 }
 
 // trackGainSlot is what the worker is doing.
@@ -108,6 +109,7 @@ type trackGainFailKey struct {
 }
 
 type trackGainBackfill struct {
+	run     uint64
 	state   string // "", scanning, running, done, canceled
 	started time.Time
 	// Found by the scan, and what has become of them.
@@ -182,18 +184,18 @@ func (q *trackGainQueue) enqueue(job *trackGainJob) bool {
 		return false
 	}
 	if cur, ok := q.queued[job.key]; ok {
-		if !q.runningLocked(cur) {
-			cur.check = cur.check || job.check
-		}
-		if cur.bulk && !job.bulk && !q.runningLocked(cur) {
-			for i, b := range q.bulk {
-				if b == cur {
-					q.bulk = append(q.bulk[:i], q.bulk[i+1:]...)
-					break
+		cur.check = cur.check || job.check
+		if cur.bulk && !job.bulk {
+			if !q.runningLocked(cur) {
+				for i, b := range q.bulk {
+					if b == cur {
+						q.bulk = append(q.bulk[:i], q.bulk[i+1:]...)
+						break
+					}
 				}
+				q.urgent = append(q.urgent, cur)
 			}
 			cur.bulk = false
-			q.urgent = append(q.urgent, cur)
 		}
 		return false
 	}
@@ -326,11 +328,22 @@ func (q *trackGainQueue) urgentWaiting() bool {
 	return len(q.urgent) > 0
 }
 
+// isBulk reports whether job is one of the backfill's now: a load of the same song makes it urgent while it waits.
+func (q *trackGainQueue) isBulk(job *trackGainJob) bool {
+	if job == nil {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return job.bulk
+}
+
 // waitIdle blocks until no deck needs the disk for a job (bulk: one of the backfill's), and until the drive its file lies
 // on is not being ejected. ok is false when the queue is closing; preempted is true when a preemptible job stopped waiting
 // because a load's job came in (that one must not wait behind a backfill that waits).
-func (q *trackGainQueue) waitIdle(file string, bulk, preemptible bool) (ok, preempted bool) {
+func (q *trackGainQueue) waitIdle(job *trackGainJob, file string, preemptible bool) (ok, preempted bool) {
 	for {
+		bulk := q.isBulk(job)
 		wait, why := false, ""
 		if q.busy != nil {
 			wait, why = q.busy(bulk)
@@ -342,7 +355,7 @@ func (q *trackGainQueue) waitIdle(file string, bulk, preemptible bool) (ok, pree
 		if !wait {
 			return q.ctx.Err() == nil, false
 		}
-		if preemptible && q.urgentWaiting() {
+		if preemptible && bulk && q.urgentWaiting() {
 			q.setPaused("")
 			return true, true
 		}
@@ -363,11 +376,12 @@ func (q *trackGainQueue) hold(job *trackGainJob) func(context.Context) error {
 			return nil
 		}
 		last = time.Now()
-		if job.bulk && q.urgentWaiting() || q.leaving != nil && q.leaving(job.file) {
+		bulk := q.isBulk(job)
+		if bulk && q.urgentWaiting() || q.leaving != nil && q.leaving(job.file) {
 			return errTrackGainYield
 		}
 		if q.busy != nil {
-			if wait, _ := q.busy(job.bulk); wait {
+			if wait, _ := q.busy(bulk); wait {
 				return errTrackGainYield
 			}
 		}
@@ -412,7 +426,7 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 			q.failedTotal++
 		}
 	}
-	ok, preempted := q.waitIdle(job.file, job.bulk, job.bulk)
+	ok, preempted := q.waitIdle(job, job.file, true)
 	if preempted {
 		q.requeue(job)
 		return false
@@ -431,8 +445,11 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	}
 	stamp := analyzer.StampOf(fi)
 	have := func() (analyzer.LoudnessEntry, bool) {
+		q.mu.Lock()
+		check, bulk := job.check, job.bulk
+		q.mu.Unlock()
 		e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id)
-		return e, ok && trackGainValidFor(e, fi, job.file) && !(e.Guess && (job.check || !job.bulk))
+		return e, ok && trackGainValidFor(e, fi, job.file) && !(e.Guess && (check || !bulk))
 	}
 	was, ok := have()
 	if ok {
@@ -579,7 +596,7 @@ func (s *Server) trackGainJobDone(job *trackGainJob, l *analyzer.TrackLoudness) 
 		if st.key[ch] != job.key {
 			continue
 		}
-		if cur := st.loud[ch]; cur != nil && cur.Source == analyzer.LoudnessBS1770 && cur.LUFS == l.LUFS && cur.PeakKnown {
+		if cur := st.loud[ch]; cur != nil && cur.Source == analyzer.LoudnessBS1770 && cur.LUFS == l.LUFS && cur.PeakKnown && (!l.PeakKnown || cur.PeakDB == l.PeakDB) {
 			continue // already what the deck has
 		}
 		if !trackGainSettledLocked(ch) {

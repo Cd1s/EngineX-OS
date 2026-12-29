@@ -117,6 +117,18 @@ scReStreamed(STREAM); asks()[1].cb(Prompt.AcceptRole);
 assert.deepEqual(log, [['remove', '42']]);
 """)
 
+    def test_a_deck_that_takes_the_streamed_song_after_the_answer_refuses_it_too(self):
+        # Engine asks once more right before it deletes. That last look asked for the copy alone, not for the streamed song it belongs to.
+        for uri, last in (("STREAM", False), ("'streaming://TIDAL/Track/5'", True)):
+            self.flow(r"""
+scReStreamed(STREAM);
+asks()[0].cb(Prompt.AcceptRole);
+assert.deepEqual(log, [['remove', '42']]);
+decks[2] = {loaded: true, loading: false, uri: %s, id: ''};
+scReWarning();
+assert.deepEqual(log, [['remove', '42'], ['continue', %s]]);
+""" % (uri, str(last).lower()))
+
     def test_stream_sync_is_told_what_the_decks_stream(self):
         self.node(PRELUDE + r"""
 const sent = [];

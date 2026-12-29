@@ -310,7 +310,7 @@ func TestCarryRunsBothStartHandlers(t *testing.T) {
 	ours := change(t, oldPage,
 		"    height: 40\n", "    height: 40\n    function load() {}\n    function drop() {}\n    Component.onCompleted: { if (!page.gap) return; load() }\n    Component.onDestruction: function() { drop() }\n")
 	said := func(step string) string {
-		return "catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + \" (\" + e.fileName + \":\" + e.lineNumber + \")\") }"
+		return "catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + (e && e.fileName ? \" (\" + e.fileName + \":\" + e.lineNumber + \")\" : \"\")) }"
 	}
 	got, r := carry(t, oldPage, theirs, ours)
 	if len(r.Left) != 0 {
@@ -346,5 +346,14 @@ func TestCarryRunsBothStartHandlers(t *testing.T) {
 	got, r = carry(t, old, change(t, old, "show(1)", "show(2)"), change(t, old, "show(1)", "show(3)"))
 	if len(r.Left) != 1 || strings.Contains(got, "show(3)") || !strings.Contains(got, "show(2)") {
 		t.Errorf("%q\n%s", r.Left, got)
+	}
+}
+
+func TestCarryLifecycleNullThrowHasSafeDiagnosticGuard(t *testing.T) {
+	theirs := change(t, oldPage, "    height: 40\n", "    height: 40\n    Component.onCompleted: { ran = true }\n")
+	ours := change(t, oldPage, "    height: 40\n", "    height: 40\n    Component.onCompleted: { throw null }\n")
+	got, _ := carry(t, oldPage, theirs, ours)
+	if !strings.Contains(got, "e && e.fileName ?") {
+		t.Fatalf("null lifecycle throws still use unsafe diagnostic formatting:\n%s", got)
 	}
 }

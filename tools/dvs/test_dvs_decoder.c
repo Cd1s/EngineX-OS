@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -77,6 +78,66 @@ static void audio_free(audio_buf_t *b)
     free(b->pcm);
     b->pcm = NULL;
     b->nframes = 0;
+}
+
+static bool synth_lfsr_timecode(const char *profile, unsigned int sample_rate, double duration_sec, audio_buf_t *out);
+
+static int fault_builds;
+static int fault_limited;
+static struct rlimit fault_saved;
+static void fault_build(int begin)
+{
+    if (begin) {
+        fault_builds++;
+        if (fault_builds == 2 && !fault_limited && getrlimit(RLIMIT_AS, &fault_saved) == 0) {
+            struct rlimit low = {.rlim_cur = 1, .rlim_max = fault_saved.rlim_max};
+            if (setrlimit(RLIMIT_AS, &low) == 0) fault_limited = 1;
+        }
+    } else if (fault_limited) {
+        (void)setrlimit(RLIMIT_AS, &fault_saved);
+        fault_limited = 0;
+    }
+}
+
+static void test_failed_mirror_lut_activation(void)
+{
+    dvs_state_t st = {0};
+    struct dvs_decoder *dec = dvs_decoder_create(44100, DVS_MODE_SERATO, NULL, true, NULL);
+    CHECK(dec != NULL, "fault-injection decoder created");
+    if (!dec) return;
+    fault_builds = fault_limited = 0;
+    dvs_decoder_building = fault_build;
+    int16_t sine[256 * 2];
+    for (unsigned block = 0; block < 700; block++) {
+        for (unsigned i = 0; i < 256; i++) {
+            int16_t v = (int16_t)(4000.0 * sin(2.0 * M_PI * 1000.0 * (block * 256u + i) / 44100.0));
+            sine[i * 2] = sine[i * 2 + 1] = v;
+        }
+        dvs_decoder_process(dec, sine, 256, &st);
+        if (st.curve) break;
+    }
+    audio_buf_t s = {0};
+    CHECK(synth_lfsr_timecode("serato_2a", 44100, 10.0, &s), "mirror fault fixture generated");
+    if (s.pcm) {
+        int16_t blk[256 * 2];
+        for (size_t off = 0; off + 256 <= s.nframes; off += 256) {
+            for (size_t i = 0; i < 256; i++) {
+                blk[i * 2] = s.pcm[(off + i) * 2 + 1];
+                blk[i * 2 + 1] = s.pcm[(off + i) * 2];
+            }
+            dvs_decoder_process(dec, blk, 256, &st);
+            if (fault_builds >= 2) {
+                dvs_decoder_process(dec, blk, 256, &st);
+                break;
+            }
+        }
+    }
+    dvs_decoder_building = NULL;
+    CHECK(fault_builds >= 2, "mirror LUT build was attempted");
+    CHECK(!st.locked, "failed mirror LUT leaves decoder unlocked");
+    dvs_decoder_destroy(dec);
+    audio_free(&s);
+    dvs_decoder_free_all_luts();
 }
 
 /* Load a 16-bit stereo PCM WAV file (handles extra chunks cleanly). */
@@ -743,6 +804,7 @@ int main(void)
     CHECK(dvs_mode_from_string("invalid") == DVS_MODE_OFF, "mode invalid");
 
     dvs_decoder_free_all_luts();
+    test_failed_mirror_lut_activation();
 
     printf("\nDVS decoder checks: %d passed, %d failed\n", g_checks - g_failures, g_failures);
     return g_failures ? 1 : 0;
