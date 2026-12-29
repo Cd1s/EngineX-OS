@@ -12213,7 +12213,6 @@ SERVICES_MAIN = """
 		scReStaleUid = (scReOpenAt[uid] && now - scReOpenAt[uid] < 60000) ? uid : ""
 		scReOpenAt[uid] = now
 		scReTimeout.restart()
-		scReResumeJobs()
 		try {
 			root.scStemQueue.removeStemsFromDrive(uid)
 		} catch (e) {
@@ -12227,7 +12226,8 @@ SERVICES_MAIN = """
 		}
 	}
 	// #593: what Engine is doing with its jobs, in its own job words and in numbers only, never a song or a path. A "Remove Stems"
-	// counted in jobs= and not in running= was taken and not run.
+	// counted in jobs= and not in running= was taken and not run, as with suspended=true. Only read: nothing but Engine's own Turn Off
+	// suspends its jobs, and no unit was ever seen that had it otherwise.
 	function scReJobState() {
 		// Engine's job names are fixed phrases that start with one of these words; anything else is "other".
 		const known = /^(Adding|Analyzing|Checking|Cleaning|Clearing|Creating|Deleting|Downloading|Exporting|Fetching|Importing|Loading|Migrating|Moving|Preparing|Reading|Remove|Removing|Render|Reordering|Saving|Searching|Updating)( [A-Za-z -]{1,40})?$/
@@ -12250,18 +12250,6 @@ SERVICES_MAIN = """
 		} catch (e) {
 			return ""
 		}
-	}
-	// #593: while Engine's job controller is suspended a removal is taken and never run: the job waits, nothing is logged, and the
-	// request ends unanswered. Engine suspends it to cancel all jobs for a Turn Off and takes that back with suspended = false. It is
-	// taken back here the same way, unless Engine is quitting.
-	function scReResumeJobs() {
-		try {
-			const jobs = Planck.librarianController.jobController
-			if (jobs.suspended !== true || root.isQuitting) return
-			const was = scReJobState()
-			jobs.suspended = false
-			console.warn("EngineX stems jobs were suspended, resumed: " + was)
-		} catch (e) {}
 	}
 	// When Engine answers with a list, only the exact universal id counts.
 	function scReRemoved(ids) {

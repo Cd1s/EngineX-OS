@@ -17,7 +17,7 @@ FUNCS = ["scRePrepare", "scReUri", "scReNorm", "scReParse", "scStemOriginOf", "s
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
          "scFirstAnswer", "scSlotSongs", "scHighSlot", "scExactText", "scHighSlots", "scHighRowId", "scExactUri", "scExactKeep",  # above library number 31
          "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
-         "scReStartRender", "scReVerified", "scReJobState", "scReResumeJobs", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
+         "scReStartRender", "scReVerified", "scReJobState", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
@@ -352,29 +352,20 @@ Planck.getProperty = path => {
 };
 """
 
-    def test_593_suspended_jobs_are_resumed_before_a_removal(self):
-        # Seen on the real Engine: with jobController.suspended the removal is taken and never run, nothing is logged, and the request
-        # ends unanswered with the old Stems in place.
-        self.js(self.JOBS + r"""
-jobController.suspended = true; allJobs = ['Job_1']; jobNames = {Job_1: 'Remove Stems'};
-const seen = [], remove = root.scStemQueue.removeStemsFromDrive.bind(root.scStemQueue);
-root.scStemQueue.removeStemsFromDrive = id => { seen.push(jobController.suspended); remove(id); };
+    def test_593_engines_job_controller_is_only_read(self):
+        # With jobController.suspended Engine takes a removal and never runs it. Only its own Turn Off sets that, so a removal of ours
+        # leaves the switch as it is, whatever it says, and the line after an unanswered removal shows it.
+        for quitting in ("true", "false"):
+            for suspended in ("true", "false"):
+                self.js(self.JOBS + r"""
+root.isQuitting = QUIT; let writes = 0; const was = SUSP;
+Object.defineProperty(jobController, 'suspended', {get: () => was, set: () => { ++writes; }});
 scMgrStart(recalc());
-assert.deepEqual(seen, [false]);                                 // resumed before the removal is asked for
-assert.equal(said.length, 1, said.join('\n'));
-assert.equal(said[0], 'EngineX stems jobs were suspended, resumed: suspended=true running=0 jobs=1(Remove Stems)');
-""")
-
-    def test_593_a_turn_off_under_way_and_a_running_controller_are_left_alone(self):
-        self.js(self.JOBS + r"""
-jobController.suspended = true; root.isQuitting = true;
-scMgrStart(recalc());
-assert.equal(jobController.suspended, true);                     // Engine is quitting: its jobs stay as it left them
-root.isQuitting = false; jobController.suspended = false; scReFlow = null; log.length = 0;
-scMgrStart(recalc());
-assert.deepEqual(said, []);
+assert.equal(writes, 0);
 assert.deepEqual(log, [['remove', '42']]);
-""")
+assert.deepEqual(said, []);
+assert.ok(scReJobState().startsWith('suspended=SUSP '), scReJobState());
+""".replace("QUIT", quitting).replace("SUSP", suspended))
 
     def test_593_the_line_and_the_request_say_what_engine_was_doing(self):
         body = timer_body(bp.SERVICES_MAIN)
