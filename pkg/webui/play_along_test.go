@@ -1091,3 +1091,66 @@ func TestAlongEnginesTagReaderDoesNotReadTheSong(t *testing.T) {
 		t.Fatal(names, at, st.Size())
 	}
 }
+
+func TestAlongTwoSongsTakeDifferentPlaces(t *testing.T) {
+	p := &alongPage{head: &alongHead{streamers: 4}}
+	var songs [2]os.FileInfo
+	for i := range songs {
+		file := filepath.Join(t.TempDir(), "song")
+		if err := os.WriteFile(file, make([]byte, 4096), 0600); err != nil {
+			t.Fatal(err)
+		}
+		songs[i], _ = os.Stat(file)
+	}
+	for range 10000 {
+		start := make(chan struct{})
+		var places [2]int
+		var both sync.WaitGroup
+		for i, song := range songs {
+			both.Go(func() {
+				<-start
+				places[i] = p.take(song, "song", 1024, 4096, 4)
+			})
+		}
+		close(start)
+		both.Wait()
+		if places[0] == places[1] || p.head.busy != 2 {
+			t.Fatalf("two songs have places %v, busy %d", places, p.head.busy)
+		}
+		for _, i := range places {
+			p.free(i)
+		}
+	}
+}
+
+func TestAlongBrokenSongStillOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "song")
+	if err := os.WriteFile(path, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	p := &alongPage{head: &alongHead{engine: uint32(os.Getpid()), streamers: 2}}
+	i := p.take(st, "song", 1024, 4096, 4)
+	p.end(i, false)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	close(done)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	x := &alongSong{page: p, place: i, lost: true, ctx: ctx, stop: stop, done: done, laid: done, ended: time.Now()}
+	x.over(x.ended.Add(2 * alongStays))
+	u := &alongUnit{page: p}
+	if _, err := f.Seek(2048, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := u.read(f, make([]byte, 256)); err != errHookEIO {
+		t.Fatalf("open deck got %d bytes, %v after expiry", n, err)
+	}
+}

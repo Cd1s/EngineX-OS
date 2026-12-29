@@ -264,7 +264,8 @@ func (h *ComingHead) wav(p *comingPart) error {
 			}
 			h.Channels, h.Rate, h.Bits = int(binary.LittleEndian.Uint16(b[2:])), int(binary.LittleEndian.Uint32(b[4:])), int(binary.LittleEndian.Uint16(b[14:]))
 			h.Float = tag == wavFormatFloat
-			if tag != wavFormatPCM && tag != wavFormatFloat || int(binary.LittleEndian.Uint16(b[12:])) != h.Channels*h.Bits/8 {
+			if tag != wavFormatPCM && tag != wavFormatFloat || h.Channels < 1 || h.Channels > 2 || h.Bits < 8 ||
+				int(binary.LittleEndian.Uint16(b[12:])) != h.Channels*h.Bits/8 {
 				return ErrComingUnfit
 			}
 		case "data":

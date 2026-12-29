@@ -37,6 +37,23 @@ static long sc_stems_carry_age(const char *name) {
     return strncmp(name, "u-", 2) ? sc_stems_carry_ttl : sc_stems_carry_stream_ttl;
 }
 
+/* Publication is statements first, flag last. A publisher that got in just before unlink
+ * already left its statements, so restore the flag if the second look finds any. */
+static int sc_stems_carry_clear(const char *any) {
+    unlink(any);
+    DIR *dir = opendir(sc_stems_carry_dir);
+    int left = !dir;
+    if (dir) {
+        for (const struct dirent *e; !left && (e = readdir(dir));) left = e->d_name[0] != '.' && strcmp(e->d_name, "any");
+        closedir(dir);
+    }
+    if (left) {
+        int fd = open(any, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd >= 0) close(fd);
+    }
+    return left;
+}
+
 /* Whether any statement waits: the only thing done at a read while none does. Once "any" is older than a copy's statements
  * may be, the folder is looked through: what is too old goes, and "any" with it when nothing is left, so that a load that
  * never came does not cost a query at every read from then on. */
@@ -59,7 +76,7 @@ static int sc_stems_carry_waits(void) {
     }
     closedir(dir);
     if (left) utime(any, NULL); /* looked through: not again for a while */
-    else unlink(any);
+    else left = sc_stems_carry_clear(any);
     return left;
 }
 
@@ -153,7 +170,7 @@ static void sc_stems_carry_tidy(void) {
     if (!left) {
         char any[256];
         snprintf(any, sizeof any, "%s/any", sc_stems_carry_dir);
-        unlink(any);
+        sc_stems_carry_clear(any);
     }
 }
 

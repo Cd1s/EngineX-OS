@@ -168,7 +168,7 @@ func (a *alongSongs) inherit(p *alongPage) {
 	if len(places) > 0 {
 		time.AfterFunc(alongStays, func() {
 			for _, i := range places {
-				p.free(i)
+				p.releaseBroken(i)
 			}
 		})
 	}
@@ -979,10 +979,15 @@ func (x *alongSong) over(now time.Time) bool {
 		if now.Sub(x.ended) < alongStays {
 			return false
 		}
-		x.page.free(x.place) // nobody waits in it any more
+		if !x.lost {
+			x.page.free(x.place)
+		}
 	}
 	if x.file != nil {
 		_ = x.file.Close()
+	}
+	if x.place >= 0 && x.lost && x.ctx.Err() == nil {
+		go x.page.releaseBroken(x.place)
 	}
 	x.stop()
 	return true

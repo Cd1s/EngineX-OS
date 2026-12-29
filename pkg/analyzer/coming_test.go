@@ -143,6 +143,15 @@ func TestTheBeginningSaysHowLongTheSongIs(t *testing.T) {
 			return b
 		}(), -1, false},
 		{"WAV", wav(0, nil), wavFrames(wav(0, nil)), false},
+		{"WAV without channels", wav(0, func(b []byte) {
+			clear(b[22:24])
+			clear(b[32:34])
+		}), -1, false},
+		{"WAV with a zero byte frame", wav(0, func(b []byte) {
+			binary.LittleEndian.PutUint16(b[22:], 1)
+			clear(b[32:34])
+			binary.LittleEndian.PutUint16(b[34:], 1)
+		}), -1, false},
 		{"WAV written without an end", wav(0xffffffff, func(b []byte) { binary.LittleEndian.PutUint32(b[4:], 0xffffffff) }), -1, false},
 		{"WAV with an MP3 in it", wav(0, func(b []byte) { b[20], b[21] = 0x55, 0 }), -1, false},
 		{"AIFF", testaudio.AIFF(append(pcm, make([]int32, 100_000)...), 48000, false), int64(len(pcm) + 100_000), false},

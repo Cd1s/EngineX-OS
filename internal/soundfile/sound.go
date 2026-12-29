@@ -41,6 +41,15 @@ func BeginsAsSound(r io.ReadSeeker, size int64) bool {
 	if n < 8 {
 		return false
 	}
+	if at > 0 {
+		// After ID3, SkipID3Seeker can count the first one to four
+		// bytes of an MP4 box length as zero padding.
+		for i := range 4 {
+			if slices.Contains(mp4Starts, string(b[i:i+4])) {
+				return true
+			}
+		}
+	}
 	switch {
 	case slices.Contains(soundStarts, string(b[:4])), slices.Contains(mp4Starts, string(b[4:8])):
 		return true

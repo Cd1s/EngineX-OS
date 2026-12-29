@@ -70,6 +70,7 @@ type smbWalkCache struct {
 	// The songs that the last walk has passed, davWalkSongs at most: what a search knows of folders nobody has opened. Not in the store of single songs
 	// (webdavCache): that holds 5,000, and one large folder pushed the songs of all others out of it.
 	songs atomic.Pointer[[]davFile]
+	cut   atomic.Bool // search retries an incomplete walk after the usual reuse interval
 }
 
 // smbSkipped hides, over SMB and WebDAV, NAS housekeeping: Synology's @eaDir thumbnails and #recycle, Windows' recycle
@@ -175,7 +176,12 @@ func (p *SelfHostedProvider) smbWalkShare(ctx context.Context) ([]Playlist, erro
 			lists = append(lists, Playlist{ID: "./" + f.rel, Title: f.rel, Count: count})
 		}
 	}
-	p.smbWalk.songs.Store(&songs)
+	// A slow refresh must not replace a full index with just the first folders.
+	cut := walkCtx.Err() != nil
+	if !cut || p.smbWalk.songs.Load() == nil {
+		p.smbWalk.songs.Store(&songs)
+	}
+	p.smbWalk.cut.Store(cut)
 	// Each folder right below its parent: Artist, Artist/Album, Next Artist.
 	sort.SliceStable(lists[1:], func(i, j int) bool { return smbOrder(lists[1+i].Title) < smbOrder(lists[1+j].Title) })
 	return lists, nil
@@ -207,7 +213,7 @@ func (p *SelfHostedProvider) smbPlaylistTracks(ctx context.Context, dir string) 
 
 func (p *SelfHostedProvider) smbSearch(ctx context.Context, query string) ([]Track, error) {
 	var err error
-	if p.smbWalk.songs.Load() == nil {
+	if p.smbWalk.songs.Load() == nil || p.smbWalk.cut.Load() {
 		// The folder walk keeps the songs it passes, so search reaches subfolders too.
 		_, err = p.smbPlaylists(ctx)
 	}

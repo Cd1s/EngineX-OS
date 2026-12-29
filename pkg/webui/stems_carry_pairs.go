@@ -21,7 +21,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,74 +30,80 @@ var stemsPairsDir = "/data/enginex/state/stems-pairs" // one note per copy, name
 
 const stemsPairTTL = 366 * 24 * time.Hour // a pair nobody loaded for that long is forgotten, the drive it was on perhaps long gone
 
-// stemsSides is what the two rows hold of the DJ's work (prepDigest).
+// Both sides keep their own positions, including any offset between the files.
+// A changed pad says nothing about the cue point, the grid or the other pads.
+type stemsWork struct {
+	Hot, Loops [8]string
+	Cue, Grid  string
+	Active     float64
+	Unreadable bool
+}
+
 type stemsSides struct {
-	Stream string `json:"stream"`
-	Copy   string `json:"copy"`
+	Stream stemsWork `json:"stream"`
+	Copy   stemsWork `json:"copy"`
 }
 
 type stemsPair struct {
-	UUID string `json:"uuid"` // the streamed row: its library, number and path
-	ID   int64  `json:"id"`
-	Path string `json:"path"`
-	// Shift is how many samples later the copy has the sound than the stream, while the copy's file is the one of CopySize and CopyTime.
-	Shift    int64 `json:"shift"`
-	CopySize int64 `json:"copySize,omitempty"` // 0: the two were never compared
-	CopyTime int64 `json:"copyTime,omitempty"`
+	UUID     string `json:"uuid"` // the streamed row: its library, number and path
+	ID       int64  `json:"id"`
+	Path     string `json:"path"`
+	CopyUUID string `json:"copyUuid"`
+	CopyID   int64  `json:"copyId"`
+	// Shift counts samples and is valid only for this stream analysis and copy.
+	Shift    int64  `json:"shift"`
+	SoundKey string `json:"soundKey,omitempty"`
 	// Base is what the rows held when last alike; Next what they will hold once the statements that wait for To have run.
 	Base stemsSides  `json:"base"`
 	Next *stemsSides `json:"next,omitempty"`
 	To   string      `json:"to,omitempty"` // "copy" or "stream"
 }
 
-// prepDigest names what the DJ has prepared on a row: "<pads, loops and cue point>/<corrected grid>", "" when there is neither.
-func prepDigest(r perfRow) string {
+func prepDigest(r perfRow) (work stemsWork) {
 	cues, errC := decodeQuickCues(r.cues)
 	loops, errL := decodeSavedLoops(r.loops)
 	if errC != nil || errL != nil {
-		return "unreadable"
+		return stemsWork{Unreadable: true}
 	}
-	var b strings.Builder
+	digest := func(text string) string {
+		sum := sha1.Sum([]byte(text))
+		return hex.EncodeToString(sum[:])
+	}
 	for i, c := range cues.slots {
 		if c.pos != -1 {
-			fmt.Fprintf(&b, "hot %d %.3f %q %x\n", i, c.pos, c.name, c.color)
+			work.Hot[i] = digest(fmt.Sprintf("%g %q %x", c.pos, c.name, c.color))
 		}
 	}
 	for i, x := range loops {
 		if x.hasStart || x.hasEnd {
-			fmt.Fprintf(&b, "loop %d %v %.3f %v %.3f %q %x\n", i, x.hasStart, x.start, x.hasEnd, x.end, x.name, x.color)
+			work.Loops[i] = digest(fmt.Sprintf("%v %g %v %g %q %x", x.hasStart, x.start, x.hasEnd, x.end, x.name, x.color))
+			work.Active = r.activeLoops.Float64
 		}
-	}
-	if loops.set() > 0 {
-		fmt.Fprintf(&b, "on %v\n", r.activeLoops.Float64)
 	}
 	if cues.cueSet {
-		fmt.Fprintf(&b, "cue %.3f\n", cues.cue)
+		work.Cue = fmt.Sprint(cues.cue)
 	}
-	name := func(text string) string {
-		if text == "" {
-			return ""
-		}
-		sum := sha1.Sum([]byte(text))
-		return hex.EncodeToString(sum[:])
+	if grid, err := decodeBeatData(r.beat); err == nil && grid.corrected() {
+		work.Grid = digest(string(grid.dj))
 	}
-	work, moved := name(b.String()), ""
-	if len(r.beat) > 0 {
-		if grid, err := decodeBeatData(r.beat); err == nil && grid.corrected() {
-			moved = name(string(grid.dj))
-		}
-	}
-	if work == "" && moved == "" {
-		return ""
-	}
-	return work + "/" + moved
+	return work
 }
 
-// workChanged tells whether the DJ has done something to a row since it held was (both from prepDigest).
-func workChanged(now, was string) bool {
-	work, grid, _ := strings.Cut(now, "/")
-	wasWork, wasGrid, _ := strings.Cut(was, "/")
-	return work != wasWork || grid != "" && grid != wasGrid
+func workChanged(now, was stemsWork) bool {
+	if now.Grid == "" { // Engine can put its own analysis back after the load.
+		now.Grid = was.Grid
+	}
+	return now != was
+}
+
+func (p *stemsPair) sameRow(mine *perfRow) bool {
+	return mine != nil && mine.uuid != "" && mine.id > 0 && p.CopyUUID == mine.uuid && p.CopyID == mine.id
+}
+
+func (p *stemsPair) remember(mine *perfRow) {
+	if mine != nil {
+		p.CopyUUID, p.CopyID = mine.uuid, mine.id
+	}
 }
 
 func analysed(r *perfRow) bool { return r != nil && len(r.track) > 0 && len(r.beat) > 0 }
@@ -144,22 +149,26 @@ func (p *stemsPair) settle(copyPath string, stream, mine *perfRow) {
 	if dest == nil {
 		return
 	}
-	if stemsMarked(keys, *dest) || prepDigest(*dest) == want {
+	held := prepDigest(*dest)
+	if held == want || stemsMarked(keys, *dest) && held != (stemsWork{}) {
+		p.remember(mine)
 		p.Base, p.Next, p.To = *p.Next, nil, ""
 	}
 }
 
-// compared keeps what a comparison found for as long as the copy is that file.
-func (p *stemsPair) compared(copyPath string, shift int64) {
-	p.Shift, p.CopySize, p.CopyTime = shift, 0, 0
-	if st, err := os.Stat(copyPath); err == nil {
-		p.CopySize, p.CopyTime = st.Size(), st.ModTime().UnixNano()
+// A fresh analysis can clear a whole bank. Start that bank over, so that
+// setting the next pad cannot turn the missing ones into deletions either.
+func (p *stemsPair) freshBanks(held stemsWork) {
+	if held.Hot == [8]string{} {
+		p.Base.Copy.Hot = held.Hot
+	}
+	if held.Loops == [8]string{} {
+		p.Base.Copy.Loops, p.Base.Copy.Active = held.Loops, held.Active
 	}
 }
 
-func (p *stemsPair) knowsShift(copyPath string) bool {
-	st, err := os.Stat(copyPath)
-	return err == nil && p.CopySize != 0 && st.Size() == p.CopySize && st.ModTime().UnixNano() == p.CopyTime
+func (p *stemsPair) compared(source perfRow, copyPath string, shift int64) {
+	p.Shift, p.SoundKey = shift, stemsPairKey(source, copyPath)
 }
 
 func loadStemsPair(copyPath string) *stemsPair {
@@ -198,99 +207,108 @@ func saveStemsPair(copyPath string, p *stemsPair) error {
 	return nil
 }
 
-// --- one row's work in place of the other's ----------------------------------------------------------------------------
-
-// stemsReplaceSQL writes what the hook runs to give the row dst, analysed and known as it is now, what the DJ has on src, shift samples
-// later: src's pads and loops in place of dst's, a removed one too, and src's grid if the DJ corrected it. A cue point nobody set does not
-// replace one. after is dst as it will be; statements is "" when dst holds all of it already.
-func stemsReplaceSQL(src, dst perfRow, shift int64) (statements string, after perfRow, what string, err error) {
+// Only fields changed on the departing row follow the song. An empty bank can
+// also mean a fresh analysis. It never clears a bank on the streamed row.
+func stemsReplaceSQL(src, dst perfRow, shift int64, was stemsWork, toCopy bool) (statements string, after perfRow, what string, err error) {
 	from, errC := decodeQuickCues(src.cues)
 	loops, errL := decodeSavedLoops(src.loops)
 	grid, errB := decodeBeatData(src.beat)
 	to, errD := decodeQuickCues(dst.cues)
-	theirLoops, errM := decodeSavedLoops(dst.loops)
+	moved, errM := decodeSavedLoops(dst.loops)
 	if err := errors.Join(errC, errL, errB, errD, errM); err != nil {
 		return "", dst, "", err
 	}
-	_, samples, ok := trackLength(dst.track)
-	if !ok {
+	rate, _, valid := trackLength(src.track)
+	other, samples, ok := trackLength(dst.track)
+	if !ok || !valid || rate != other || was.Unreadable {
 		return "", dst, "", errBlob
 	}
 	by, length := float64(shift), float64(samples)
 	inside := func(p float64) bool { return p >= 0 && p <= length }
-
-	merged := to
-	merged.slots = slices.Clone(from.slots)
-	for i, c := range merged.slots {
-		if c.pos == -1 {
+	now := prepDigest(src)
+	after = dst
+	var set, parts []string
+	hot := 0
+	for i, c := range from.slots {
+		if now.Hot[i] == was.Hot[i] {
 			continue
 		}
-		if merged.slots[i].pos = c.pos + by; shift != 0 && !inside(merged.slots[i].pos) {
-			return "", dst, "", fmt.Errorf("hot cue %d would fall outside the other file", i+1)
-		}
-	}
-	if from.cueSet {
-		merged.cue, merged.cueSet = min(max(from.cue+by, 0), length), true
-	}
-	quick, err := merged.encode()
-	if err != nil {
-		return "", dst, "", err
-	}
-	after = dst
-	after.cues = quick
-	set := []string{"quickCues=" + sqlBlob(quick)}
-
-	if loops.set() > 0 || theirLoops.set() > 0 {
-		moved := slices.Clone(loops)
-		if len(moved) == 0 {
-			moved = make(savedLoops, 8)
-			for i := range moved {
-				moved[i] = savedLoop{start: -1, end: -1}
+		if c.pos != -1 {
+			c.pos += by
+			if shift != 0 && !inside(c.pos) {
+				return "", dst, "", fmt.Errorf("hot cue %d would fall outside the other file", i+1)
 			}
 		}
-		for i, x := range moved {
-			if x.hasStart {
-				moved[i].start = x.start + by
-			}
-			if x.hasEnd {
-				moved[i].end = x.end + by
-			}
-			if shift != 0 && (x.hasStart && !inside(moved[i].start) || x.hasEnd && !inside(moved[i].end)) {
-				return "", dst, "", fmt.Errorf("saved loop %d would fall outside the other file", i+1)
-			}
-		}
-		after.loops, after.activeLoops = moved.encode(), src.activeLoops
-		set = append(set, "loops="+sqlBlob(after.loops), "activeOnLoadLoops="+sqlNumber(src.activeLoops))
+		to.slots[i] = c
+		hot++
 	}
-
-	var beat []byte
-	if grid.corrected() {
-		if beat, err = grid.moved(by, length); err != nil {
-			return "", dst, "", err
-		}
-		after.beat = beat
-		set = append(set, "beatData="+sqlBlob(beat))
+	if hot > 0 {
+		parts = append(parts, strconv.Itoa(hot)+" hot cues")
 	}
-	if prepDigest(after) == prepDigest(dst) {
-		return "", dst, "", nil
-	}
-
-	var out strings.Builder
-	fmt.Fprintf(&out, "UPDATE PerformanceData SET %s WHERE trackId=@ID AND trackId=%d AND (SELECT uuid FROM Information)=%s AND quickCues IS %s AND loops IS %s",
-		strings.Join(set, ", "), dst.id, sqlText(dst.uuid), sqlBlob(dst.cues), sqlBlob(dst.loops))
-	if beat != nil {
-		fmt.Fprintf(&out, " AND beatData IS %s;\n", sqlBlob(dst.beat))
-		fmt.Fprintf(&out, "UPDATE Track SET bpm=%s, bpmAnalyzed=%s WHERE id=@ID AND changes()>0;\n", sqlNumber(src.bpm), sqlNumber(src.bpmAnalyzed))
-	} else {
-		out.WriteString(";\n")
-	}
-
-	parts := []string{strconv.Itoa(from.hotCues()) + " hot cues", strconv.Itoa(loops.set()) + " saved loops"}
-	if from.cueSet {
+	if from.cueSet && now.Cue != was.Cue {
+		to.cue, to.cueSet = min(max(from.cue+by, 0), length), true
 		parts = append(parts, "the cue point")
 	}
-	if beat != nil {
+	if len(parts) > 0 {
+		if after.cues, err = to.encode(); err != nil {
+			return "", dst, "", err
+		}
+		set = append(set, "quickCues="+sqlBlob(after.cues))
+	}
+	changed := 0
+	for i := range now.Loops {
+		if now.Loops[i] == was.Loops[i] {
+			continue
+		}
+		x := savedLoop{start: -1, end: -1}
+		if i < len(loops) {
+			x = loops[i]
+		}
+		if x.hasStart {
+			x.start += by
+		}
+		if x.hasEnd {
+			x.end += by
+		}
+		if shift != 0 && (x.hasStart && !inside(x.start) || x.hasEnd && !inside(x.end)) {
+			return "", dst, "", fmt.Errorf("saved loop %d would fall outside the other file", i+1)
+		}
+		for len(moved) < 8 {
+			moved = append(moved, savedLoop{start: -1, end: -1})
+		}
+		moved[i] = x
+		changed++
+	}
+	if changed > 0 {
+		after.loops = moved.encode()
+		set = append(set, "loops="+sqlBlob(after.loops))
+		parts = append(parts, strconv.Itoa(changed)+" saved loops")
+	}
+	guard := " AND trackData IS " + sqlBlob(dst.track)
+	if now.Active != was.Active {
+		after.activeLoops = src.activeLoops
+		set = append(set, "activeOnLoadLoops="+sqlNumber(src.activeLoops))
+		guard += " AND activeOnLoadLoops IS " + sqlNumber(dst.activeLoops)
+		parts = append(parts, "loops on load")
+	}
+	// Restore the stream's correction when Engine analysed the copy again.
+	regrid := grid.corrected() && (now.Grid != was.Grid || toCopy && prepDigest(dst).Grid == "")
+	if regrid {
+		if after.beat, err = grid.moved(by, length); err != nil {
+			return "", dst, "", err
+		}
+		set = append(set, "beatData="+sqlBlob(after.beat))
+		guard += " AND beatData IS " + sqlBlob(dst.beat)
 		parts = append(parts, "the beat grid")
+	}
+	if len(set) == 0 || prepDigest(after) == prepDigest(dst) {
+		return "", dst, "", nil
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "UPDATE PerformanceData SET %s WHERE trackId=@ID AND trackId=%d AND (SELECT uuid FROM Information)=%s AND quickCues IS %s AND loops IS %s%s;\n",
+		strings.Join(set, ", "), dst.id, sqlText(dst.uuid), sqlBlob(dst.cues), sqlBlob(dst.loops), guard)
+	if regrid {
+		fmt.Fprintf(&out, "UPDATE Track SET bpm=%s, bpmAnalyzed=%s WHERE id=@ID AND changes()>0;\n", sqlNumber(src.bpm), sqlNumber(src.bpmAnalyzed))
 	}
 	return out.String(), after, strings.Join(parts, ", "), nil
 }
@@ -332,10 +350,30 @@ func (s *Server) carryBack(copyPath string) {
 		}
 		return
 	}
+	held := prepDigest(*mine)
+	if note.CopyID != 0 && !note.sameRow(mine) {
+		if workChanged(held, note.Base.Copy) {
+			log.Printf("stream-sync: stems cues: work left on the copy, its library or track number changed")
+		}
+		return
+	}
 	row := note.row(s.streamedRows(ctx, "t.path = ?", []any{note.Path}, func(path, _ string) bool { return path == note.Path }))
 	note.settle(copyPath, row, mine)
-	held := prepDigest(*mine)
+	if note.Next != nil {
+		if workChanged(held, note.Base.Copy) {
+			log.Printf("stream-sync: stems cues: work left on the copy, the previous handover could not be confirmed")
+		}
+		return
+	}
+	note.remember(mine)
+	was := note.Base.Copy
+	note.freshBanks(held)
 	if !workChanged(held, note.Base.Copy) {
+		if was != note.Base.Copy {
+			if err := saveStemsPair(copyPath, note); err != nil {
+				log.Printf("stream-sync: stems cues: %v", err)
+			}
+		}
 		return // nothing new on the copy
 	}
 	switch {
@@ -350,15 +388,15 @@ func (s *Server) carryBack(copyPath string) {
 		return
 	}
 	shift := note.Shift
-	if !note.knowsShift(copyPath) {
+	if note.SoundKey != stemsPairKey(*row, copyPath) {
 		sound, ok := s.soundOfPair(ctx, *row, copies, copyPath, nil)
 		if !ok {
 			return
 		}
 		shift = sound.shift
-		note.compared(copyPath, shift)
+		note.compared(*row, copyPath, shift)
 	}
-	statements, after, what, err := stemsReplaceSQL(*mine, *row, -shift)
+	statements, after, what, err := stemsReplaceSQL(*mine, *row, -shift, note.Base.Copy, false)
 	if err != nil {
 		log.Printf("stream-sync: stems cues: not taken back to the streamed song: %v", err)
 		return

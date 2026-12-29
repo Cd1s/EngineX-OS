@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -24,6 +25,7 @@ const (
 	alongComes
 	alongWhole
 	alongBroken
+	alongClaimed // private until all slot fields are published
 )
 
 type alongSlot struct {
@@ -96,7 +98,7 @@ func (p *alongPage) take(st os.FileInfo, name string, here, tail, frame int64) i
 	}
 	for i := range p.head.slots {
 		s := &p.head.slots[i]
-		if atomic.LoadUint32(&s.state) != alongFree {
+		if !atomic.CompareAndSwapUint32(&s.state, alongFree, alongClaimed) {
 			continue
 		}
 		atomic.AddUint32(&s.turn, 1)
@@ -142,11 +144,57 @@ func (p *alongPage) left() (places []int, names []string) {
 		case alongComes, alongBroken:
 			atomic.StoreUint32(&s.state, alongBroken)
 			places, names = append(places, i), append(names, string(bytes.TrimRight(s.name[:], "\x00")))
-		case alongWhole:
+		case alongWhole, alongClaimed:
 			p.free(i)
 		}
 	}
+	atomic.StoreUint32(&p.head.busy, uint32(len(places)))
 	return places, names
+}
+
+// A broken file has no name left, but a deck or OfflineAnalyzer can still
+// seek in its open descriptor. Keep returning EIO until the last such close.
+// Check off the page keeper's thread, at most once a minute per broken file.
+func (p *alongPage) releaseBroken(i int) {
+	if p.hasReader(i) {
+		time.AfterFunc(alongStays, func() { p.releaseBroken(i) })
+		return
+	}
+	p.free(i)
+}
+
+func (p *alongPage) hasReader(i int) bool {
+	slot := &p.head.slots[i]
+	engine := strconv.Itoa(int(p.head.engine))
+	procs, err := os.ReadDir("/proc")
+	if err != nil {
+		return true
+	}
+	for _, proc := range procs {
+		if name := proc.Name(); name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		dir := filepath.Join("/proc", proc.Name())
+		if proc.Name() != engine {
+			comm, _ := os.ReadFile(filepath.Join(dir, "comm"))
+			if !bytes.Equal(bytes.TrimSpace(comm), []byte("OfflineAnalyzer")) {
+				continue
+			}
+		}
+		fds, err := os.ReadDir(filepath.Join(dir, "fd"))
+		if err != nil && !os.IsNotExist(err) {
+			return true
+		}
+		for _, fd := range fds {
+			st, err := os.Stat(filepath.Join(dir, "fd", fd.Name()))
+			if err == nil && st.Mode().IsRegular() {
+				if dev, ino, ok := fileNumber(st); ok && dev == slot.dev && ino == slot.ino {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // free gives place i back.

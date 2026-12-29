@@ -228,6 +228,57 @@ func TestSMBNASSearchKnowsMoreSongsThanTheStoreHolds(t *testing.T) {
 	}
 }
 
+func TestSMBNASSearchAfterASlowWalk(t *testing.T) {
+	s := testsmb.Start(t)
+	dir := filepath.Join(s.Root, "Album")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Song.mp3"), []byte("ID3 fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	budget, reuse := smbWalkBudget, smbWalkReuse
+	defer func() { smbWalkBudget, smbWalkReuse = budget, reuse }()
+	smbWalkBudget, smbWalkReuse = 0, 0
+	search := func(query string, want int) {
+		t.Helper()
+		if songs, err := p.smbSearch(t.Context(), query); err != nil || len(songs) != want {
+			t.Errorf("%q gave %d, want %d: %v", query, len(songs), want, err)
+		}
+	}
+	search("Album", 0)
+	smbWalkBudget = budget
+	search("Album", 1)
+	if _, err := p.smbPlaylists(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	smbWalkBudget = 0
+	if _, err := p.smbPlaylists(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	search("Album", 1)
+}
+
+func TestSMBNASSearchUsesLiteralFolderNames(t *testing.T) {
+	s := testsmb.Start(t)
+	for _, folder := range []string{"#1 Hits/Artist", "100%Beef"} {
+		dir := filepath.Join(s.Root, folder)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Song.mp3"), []byte("ID3 fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := NewSelfHostedProvider(NASConfig{Protocol: "smb", URL: s.URL, Username: s.User, Password: s.Password}, nil)
+	for _, query := range []string{"artist", "100%beef"} {
+		if songs, err := p.smbSearch(t.Context(), query); err != nil || len(songs) != 1 {
+			t.Errorf("%q gave %d, want 1: %v", query, len(songs), err)
+		}
+	}
+}
+
 func TestSMBNASWalkLimitKeepsTopLevelFolders(t *testing.T) {
 	s := testsmb.Start(t)
 	for _, d := range []string{"A", "B", "C"} {

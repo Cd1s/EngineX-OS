@@ -7,7 +7,11 @@
 #include <utime.h>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function" /* rekordbox_analysis.h comes for its SQLite struct alone */
+#include <unistd.h>
+static int publish_on_unlink(const char *path);
+#define unlink publish_on_unlink
 #include "stems_carry.h"
+#undef unlink
 #pragma GCC diagnostic pop
 
 static unsigned statements; /* calls of exec: what a read costs */
@@ -52,6 +56,16 @@ static void leave(const char *path, const char *text) {
     snprintf(file, sizeof file, "%s/any", carry);
     f = fopen(file, "w");
     assert(f && !fclose(f));
+}
+
+/* The service can publish between the last directory entry and removal of the flag. */
+static int publish;
+static int publish_on_unlink(const char *path) {
+    if (publish && strstr(path, "/any")) {
+        publish = 0;
+        leave(COPY, "SELECT 1;");
+    }
+    return unlink(path);
 }
 
 static int there(const char *dir, const char *leaf) {
@@ -186,6 +200,36 @@ int main(void) {
     statements = 0;
     assert(!sc_stems_carry_fill(&api, db, 1) && statements == 0 && !there(carry, "any"));
     sqlite3_close(db);
+
+    int failures = 0;
+    db = library(file);
+    leave(COPY, fill);
+    unlink(note);
+    assert(sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) == SQLITE_OK);
+    assert(!strcmp(sc_stems_carry_fill(&api, db, 1), "filled"));
+    assert(sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) == SQLITE_OK);
+    /* Engine can undo the row after the hook left its receipt. The next handover
+     * is covered by TestStemsCarryKeepsTheOriginalWork. */
+    if (there(carry, name) || !there(carried, name) ||
+        number(db, "SELECT isAnalyzed FROM Track WHERE id=1")) {
+        fprintf(stderr, "expected only a receipt after rollback\n");
+        failures++;
+    }
+    sqlite3_close(db);
+    for (int expired = 0; expired <= 1; expired++) {
+        leave(COPY, fill);
+        assert(!unlink(stale));
+        publish = 1;
+        if (expired) {
+            assert(!utime(everything, &past));
+            (void)sc_stems_carry_waits();
+        } else sc_stems_carry_tidy();
+        if (publish || !there(carry, name) || !sc_stems_carry_waits()) {
+            fprintf(stderr, "publication lost during %s\n", expired ? "expiry" : "cleanup");
+            failures++;
+        }
+    }
+    assert(!failures);
 
     char rm[96];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);
