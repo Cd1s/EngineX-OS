@@ -158,7 +158,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if *mount != "" && *unitCues {
 		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
-		done, err := bridge.HandOver(ctx, *mount, bridge.MountOptions{OnDemand: rbOnDemandEnabled(), Settings: *uiSettings, Deadline: hookDeadline()})
+		done, err := bridge.HandOver(ctx, *mount, bridge.MountOptions{OnDemand: rbOnDemandEnabled(), Settings: *uiSettings, Deadline: hookDeadline(), Unseen: os.Getenv("ENGINEX_DRIVE_UNSEEN") == "1"})
 		if err == nil && !done {
 			err = errors.New("the unit's cues are not all in rekordbox's files yet")
 		}

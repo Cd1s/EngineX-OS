@@ -893,6 +893,8 @@ type dbCandidate struct {
 type trackChange struct {
 	candidate     dbCandidate
 	refs          map[rbstate.LibraryKind]rekordbox.Track
+	cueNoteDir    string
+	cueNote       *cueState
 	cues          []rekordbox.Cue    // ANLZ layout-repair cues (when anlzCueRepair)
 	anlzCues      [3][]rekordbox.Cue // per-variant merged cues (.DAT, .EXT, .2EX)
 	anlzVariant   [3]bool            // per-variant cue diff flags (.DAT, .EXT, .2EX)
@@ -1145,6 +1147,31 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	}
 	if p.opts.DryRun {
 		return "", nil
+	}
+	// Cue-fill notes describe the files that this pass is about to write. Do not
+	// create them during a preview or before the settled check above; a failed
+	// note leaves this track deferred for a later pass.
+	if len(changes) > 0 {
+		resolved := changes[:0]
+		for _, ch := range changes {
+			if ch.cueNote != nil {
+				if err := noteCueState(ch.cueNoteDir, *ch.cueNote); err != nil {
+					log.Printf("rb-bridge: the cues of %s are not written this time: %v", ch.candidate.track.Rel, err)
+					delete(cs.insync, ch.candidate.key)
+					matched[ch.candidate.key] = false
+					allResolved = false
+					p.res.DeferredTracks++
+					continue
+				}
+			}
+			resolved = append(resolved, ch)
+		}
+		changes = resolved
+		p.res.TracksChanged = len(changes)
+		p.res.Changes = p.res.Changes[:0]
+		for _, ch := range changes {
+			p.res.Changes = append(p.res.Changes, ch.diff)
+		}
 	}
 	if len(changes) == 0 {
 		if (!needRepair || !markRepaired) && !cs.updateCursor && len(cs.insync) == 0 {
@@ -2380,13 +2407,10 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 							}
 						}
 						if (anlzDiff || oneDiff) && agreed {
-							// Noted before the files get it: after a power cut they stand as one of the noted states.
+							// The note is flushed only after the pass settles and accepts a real write.
+							change.cueNoteDir = row.cueFill.dir
 							s := cueState{UUID: row.cueFill.uuid, ID: row.engineID, Cues: row.quickCues, Loops: row.loops, Active: row.activeLoops}
-							if err := noteCueState(row.cueFill.dir, s); err != nil {
-								log.Printf("rb-bridge: the cues of %s are not written this time: %v", row.track.Rel, err)
-								matched[row.key] = false
-								continue
-							}
+							change.cueNote = &s
 						}
 						if anlzDiff || oneDiff {
 							change.anlzCuesDiff = anlzDiff

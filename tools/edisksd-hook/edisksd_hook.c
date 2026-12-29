@@ -3047,7 +3047,9 @@ static int full_drive(const char *mount_path,const char *label_target,const char
         char *const cues[]={(char *)RB_BRIDGE_PATH(),"--mount-path",(char *)mount_path,"--cues-from-unit",NULL};
         if(bind_checked(gen,p,MS_BIND)){note("cannot open the library kept for",label_target,errno);return 0;}
         setenv("ENGINEX_HOOK_REMAINING_MS",ms,1);
+        setenv("ENGINEX_DRIVE_UNSEEN","1",1); // the kept library is bound over the native one only in this private mount
         int rc=run(cues,now_ms()+left/2),err=errno;
+        unsetenv("ENGINEX_DRIVE_UNSEEN");
         unsetenv("ENGINEX_HOOK_REMAINING_MS");
         if(umount2(p,UMOUNT_NOFOLLOW)&&umount2(p,UMOUNT_NOFOLLOW|MNT_DETACH))note("cannot close the library kept for",label_target,errno);
         if(rc)note("the cues of the library kept on the unit wait for the next insert of",label_target,err);

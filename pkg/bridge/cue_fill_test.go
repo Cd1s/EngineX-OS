@@ -391,6 +391,44 @@ func TestWriteBackOfARowWithCuesAloneLeavesEveryRowOfTheLibrary(t *testing.T) {
 	}
 }
 
+func TestDryRunDoesNotWriteCuesFilledNote(t *testing.T) {
+	unsettled := errors.New("the library changed during the read")
+	for _, tc := range []struct {
+		name string
+		dry  bool
+	}{{"preview", true}, {"unsettled", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mount, id := cueFillStick(t)
+			cueFillLoad(t, mount, id)
+			cueFillPad(t, mount, id, 2, 2000)
+			path := filepath.Join(dbDir(mount), cuesFilledName)
+			before := mustReadFile(t, path)
+			files := pioneerFiles(t, mount)
+			opts := WriteBackOptions{DryRun: tc.dry, SkipPreparingCheck: true}
+			if !tc.dry {
+				opts.Settled = func() error { return unsettled }
+			}
+			r, err := WriteBackCues(context.Background(), mount, opts)
+			if tc.dry && (err != nil || r.TracksChanged != 1) || !tc.dry && !errors.Is(err, unsettled) {
+				t.Fatalf("pass: %+v, %v", r, err)
+			}
+			after := mustReadFile(t, path)
+			t.Logf("note bytes before=%d after=%d; reported bytes written=%d", len(before), len(after), r.BytesWritten)
+			if !bytes.Equal(before, after) || r.BytesWritten != 0 || r.FilesUpdated != 0 {
+				t.Error("the pass wrote a note or files")
+			}
+			if got := changedPioneerFiles(t, mount, files); len(got) != 0 {
+				t.Errorf("export changed: %v", got)
+			}
+			cueFillPasses(t, mount)
+			cueFillFiles(t, mount, "actual write after the skipped pass", "A500;C2000;D900;loop1500-1750;")
+			if bytes.Equal(before, mustReadFile(t, path)) {
+				t.Error("the actual write did not record its cue state")
+			}
+		})
+	}
+}
+
 // A file that cannot be read at write-back says nothing about its cues: the row waits, nothing is taken away, and the
 // edit goes out once the file reads again.
 func TestAFileThatCannotBeReadAtWriteBackDeletesNoCue(t *testing.T) {
