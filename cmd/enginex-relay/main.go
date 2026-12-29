@@ -199,6 +199,15 @@ func stripPrefix(h http.Handler) http.Handler {
 		p := r.URL.Path
 		// Keep saved backend URLs working for the same release as command aliases.
 		for _, prefix := range []string{"/enginex", "/" + migration.ProjectName} {
+			if p == prefix && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				// The page's links and forms are relative: without the last slash they would lead out of /enginex.
+				to := prefix + "/"
+				if r.URL.RawQuery != "" {
+					to += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, to, http.StatusFound)
+				return
+			}
 			if p == prefix || strings.HasPrefix(p, prefix+"/") {
 				r2 := r.Clone(r.Context())
 				r2.URL.Path = strings.TrimPrefix(p, prefix)

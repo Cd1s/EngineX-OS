@@ -68,7 +68,7 @@ type options struct {
 	USB                           usb.Backend
 	AirDAddr, EAASAddr            string        // StageLinQ and EAAS UDP listen addresses
 	AirDWait                      time.Duration // how long to listen
-	Subnets                       []string      // "192.168.1" prefixes to scan; nil = this machine's /24s
+	Subnets                       []string      // "192.168.1" prefixes (or whole addresses) to scan; nil = this machine's networks
 	UIPort, SSHPort               int
 	WorkDir                       string
 	WaitUSB                       time.Duration
@@ -341,8 +341,9 @@ func localSubnets() []string {
 
 // subnetsOf names the /24s to look through: the computer's own ones first. Some routers give out one network that is larger (192.168.4.0/22),
 // and the deck gets an address in another part of it (#613): up to a /22 all of it is looked through. Of a larger one only the computer's part.
+// Where two /24s of such a network meet, .255 and .0 are addresses like any other: they stand at the end, one by one.
 func subnetsOf(addrs []net.Addr) []string {
-	var out, more []string
+	var out, more, between []string
 	seen := map[string]bool{}
 	for _, a := range addrs {
 		n, ok := a.(*net.IPNet)
@@ -355,16 +356,35 @@ func subnetsOf(addrs []net.Addr) []string {
 			seen[p], out = true, append(out, p)
 		}
 		if ones, bits := n.Mask.Size(); bits == 32 && ones >= 22 && ones < 24 {
-			first := ip.Mask(n.Mask)
-			for i := 0; i < 1<<(24-ones); i++ {
-				more = append(more, fmt.Sprintf("%d.%d.%d", first[0], first[1], int(first[2])+i))
+			first, parts := ip.Mask(n.Mask), 1<<(24-ones)
+			for i := range parts {
+				p := fmt.Sprintf("%d.%d.%d", first[0], first[1], int(first[2])+i)
+				more = append(more, p)
+				if i > 0 {
+					between = append(between, p+".0")
+				}
+				if i < parts-1 {
+					between = append(between, p+".255")
+				}
 			}
 		}
 	}
-	for _, p := range more {
+	for _, p := range append(more, between...) {
 		if !seen[p] {
 			seen[p], out = true, append(out, p)
 		}
+	}
+	return out
+}
+
+// hostsOf names the addresses of a /24, or the one that was given whole.
+func hostsOf(p string) []string {
+	if strings.Count(p, ".") == 3 {
+		return []string{p}
+	}
+	out := make([]string, 0, 254)
+	for i := 1; i < 255; i++ {
+		out = append(out, fmt.Sprintf("%s.%d", p, i))
 	}
 	return out
 }
@@ -452,11 +472,11 @@ func scanLAN(ctx context.Context, o *options) map[string]string {
 	}
 send:
 	for _, p := range prefixes {
-		for i := 1; i < 255; i++ {
+		for _, h := range hostsOf(p) {
 			select {
 			case <-ctx.Done():
 				break send
-			case jobs <- fmt.Sprintf("%s.%d", p, i):
+			case jobs <- h:
 			}
 		}
 	}

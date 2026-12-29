@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -197,5 +198,84 @@ func TestDeletedStemsLeaveTheServiceStemsList_545(t *testing.T) {
 				t.Fatalf("the copy's audio went: %v", err)
 			}
 		})
+	}
+}
+
+func TestForgetStemmedPrefersExactPathOverHardLink(t *testing.T) {
+	data := t.TempDir()
+	oldRoot := shadowDataRoot
+	shadowDataRoot = data
+	t.Cleanup(func() { shadowDataRoot = oldRoot })
+
+	lib := internalLibrary()
+	if err := os.MkdirAll(filepath.Join(lib, "Database2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(lib, "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, query := range []string{
+		`CREATE TABLE Information (id INTEGER PRIMARY KEY, uuid TEXT)`,
+		`INSERT INTO Information VALUES (1, 'AAAA-1')`,
+		`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT)`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	copyA := filepath.Join(data, "enginex", "Stream", "Stems", "deezer-1", "CopyA.flac")
+	copyB := filepath.Join(data, "enginex", "Stream", "Stems", "deezer-2", "CopyB.flac")
+	aliasB := filepath.Join(data, "enginex", "Stream", "Stems", "deezer-2", "AliasB.flac")
+	if err := os.MkdirAll(filepath.Dir(copyA), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(copyB), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copyA, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(copyA, copyB); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(copyB, aliasB); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id       int
+		path     string
+		filename string
+	}{
+		{1, copyA, "CopyA.flac"},
+		{2, copyB, "CopyB.flac"},
+		{3, aliasB, "AliasB.flac"},
+	} {
+		if _, err := db.Exec(`INSERT INTO Track (id, path, filename) VALUES (?, ?, ?)`, row.id, row.path, row.filename); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := New(Config{AccessToken: smToken, UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	t.Cleanup(func() { s.Close() })
+	for _, entry := range []stemmedTrack{
+		{Track: providers.Track{Provider: "deezer", ID: "1", Title: "Copy A", Artist: "A"}, Path: copyA},
+		{Track: providers.Track{Provider: "deezer", ID: "2", Title: "Copy B", Artist: "A"}, Path: copyB},
+	} {
+		if err := s.addStemmed("deezer", entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s.forgetStemmed(context.Background(), copyA)
+	got := s.stemmed("deezer")
+	if len(got) != 1 || got[0].Track.ID != "2" || got[0].Path != copyB {
+		t.Fatalf("after exact-path removal: %+v, want only copy B", got)
+	}
+	s.forgetStemmed(context.Background(), aliasB)
+	if got := s.stemmed("deezer"); len(got) != 0 {
+		t.Fatalf("after inode fallback removal: %+v, want empty", got)
 	}
 }

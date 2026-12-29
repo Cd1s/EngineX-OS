@@ -1074,6 +1074,22 @@ func TestAppleMusicAutodetectPrivateAndTailnetOnly(t *testing.T) {
 	}
 }
 
+// Typed without its last slash, the address showed the page, and its sign-in went to /login beside /enginex.
+func TestRelayPageWithoutItsLastSlash(t *testing.T) {
+	h := newTestServer(t).routes()
+	for ask, want := range map[string]string{"/enginex": "/enginex/", "/enginex?lang=en": "/enginex/?lang=en"} {
+		w := do(h, "GET", ask, "", nil)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != want {
+			t.Errorf("%s: status %d to %q, want %q", ask, w.Code, w.Header().Get("Location"), want)
+		}
+	}
+	for _, p := range []string{"/", "/enginex/"} {
+		if w := do(h, "GET", p, "", nil); w.Code != 200 {
+			t.Errorf("%s: status %d", p, w.Code)
+		}
+	}
+}
+
 func TestRelayPagesKeepSubpathPrefix(t *testing.T) {
 	s := newTestServer(t)
 	h := s.routes()

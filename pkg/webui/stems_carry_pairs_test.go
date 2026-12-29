@@ -361,27 +361,38 @@ func TestStemsCarryAnUnreadableBankIsNoClear(t *testing.T) {
 	}
 }
 
-// Engine may already have analysed the destination and stored its own cue
-// point, while the first Stems transfer writes only the missing pad bank. A
-// nested rollback must not be treated as committed merely because the old cue
-// point made the destination digest nonempty.
+// Engine may already have analysed the copy, and the DJ may have set a cue
+// point and a grid on it. The first transfer brings the pads and the loops, and
+// nothing over that cue point and grid. The same when it is worked out twice:
+// at a second LOAD before Engine has read the copy, and when Engine has taken
+// it back with its own transaction, which leaves the hook's note behind.
 func TestStemsCarryATransferTakenBackIsMadeAgain(t *testing.T) {
-	d := newCarryDeck(t, carrySong(carryLen))
-	d.exec(t, d.own, "UPDATE PerformanceData SET trackData=?, beatData=?, quickCues=?, loops=? WHERE trackId=1", carryTrackData(t, carryLen), carryBeats(t, carryLen, 500), carryCues(t, nil, 99999, true), carryLoops(nil))
-	d.exec(t, d.own, "UPDATE Track SET isAnalyzed=1 WHERE id=1")
-	d.carry()
-	if d.statements() == "" {
-		t.Fatal("no first handover")
-	}
-	d.exec(t, d.own, "BEGIN")
-	d.fill(t, d.own, stemsCarryKey(d.copyPath), "uuid-own", 1) // mirrors C hook receipt after nested savepoint
-	d.exec(t, d.own, "ROLLBACK")
-	if len(hotOf(t, d.row(t, false))) != 0 || d.statements() != "" || !stemsMarked(stemsCarryKeys(d.copyPath), d.row(t, false)) {
-		t.Fatal("fixture did not leave receipt only")
-	}
-	got := d.loadCopy(t)
-	hot, cue, _, _ := prepared(t, got)
-	if !reflect.DeepEqual(hot, carryHot) || cue != 120007 { // the cue point goes along with the first transfer
-		t.Fatalf("receipt falsely settled rolled-back first transfer; hot=%v cue=%v, want %v cue=120007", hot, cue, carryHot)
+	for _, lost := range []string{"a second load", "taken back", "taken back, and unreadable at the next load"} {
+		d := newCarryDeck(t, carrySong(carryLen))
+		d.exec(t, d.own, "UPDATE PerformanceData SET trackData=?, beatData=?, quickCues=?, loops=? WHERE trackId=1", carryTrackData(t, carryLen), carryBeats(t, carryLen, 777), carryCues(t, nil, 99999, true), carryLoops(nil))
+		d.exec(t, d.own, "UPDATE Track SET isAnalyzed=1 WHERE id=1")
+		before := d.row(t, false)
+		_, _, _, ownGrid := prepared(t, before)
+		d.carry()
+		if d.statements() == "" {
+			t.Fatal("no first handover")
+		}
+		if lost != "a second load" {
+			d.exec(t, d.own, "BEGIN")
+			d.fill(t, d.own, stemsCarryKey(d.copyPath), "uuid-own", 1) // mirrors C hook receipt after nested savepoint
+			d.exec(t, d.own, "ROLLBACK")
+			if len(hotOf(t, d.row(t, false))) != 0 || d.statements() != "" || !stemsMarked(stemsCarryKeys(d.copyPath), d.row(t, false)) {
+				t.Fatal("fixture did not leave receipt only")
+			}
+		}
+		if strings.Contains(lost, "unreadable") {
+			d.exec(t, d.own, "UPDATE PerformanceData SET quickCues=X'FF' WHERE trackId=1")
+			d.carry()
+			d.exec(t, d.own, "UPDATE PerformanceData SET quickCues=? WHERE trackId=1", before.cues)
+		}
+		hot, cue, loops, grid := prepared(t, d.loadCopy(t))
+		if !reflect.DeepEqual(hot, carryHot) || !reflect.DeepEqual(loops, carryLoop) || cue != 99999 || grid != ownGrid {
+			t.Errorf("%q: hot cues %v, loops %v, cue point %v, grid %v; want %v, %v, the copy's own 99999 and %v", lost, hot, loops, cue, grid, carryHot, carryLoop, ownGrid)
+		}
 	}
 }

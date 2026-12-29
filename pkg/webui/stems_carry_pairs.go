@@ -171,9 +171,10 @@ func (p *stemsPair) settle(copyPath string, stream, mine *perfRow) {
 	if p.To == "stream" {
 		was = p.Base.Stream
 	}
-	// The hook notes a row before Engine has closed its own transaction. A row that still holds what it held before was taken back with it.
+	// The hook notes a row before Engine has closed its own transaction. A row that still holds what it held before was taken back with it,
+	// and one that cannot be read says nothing.
 	held := prepDigest(*dest)
-	if held == want || stemsMarked(keys, *dest) && held != (stemsWork{}) && held != was {
+	if held == want || !held.Unreadable && stemsMarked(keys, *dest) && held != (stemsWork{}) && held != was {
 		p.remember(mine)
 		p.Base, p.Next, p.To = *p.Next, nil, ""
 	}
@@ -252,6 +253,9 @@ func stemsReplaceSQL(src, dst perfRow, shift int64, was stemsWork, toCopy bool) 
 	by, length := float64(shift), float64(samples)
 	inside := func(p float64) bool { return p >= 0 && p <= length }
 	now := prepDigest(src)
+	// Nothing has gone over yet: a first transfer that Engine took back is made again. As there, the cue point and the grid that the DJ
+	// has set on the copy itself stay.
+	first, ownGrid := toCopy && was == (stemsWork{}), prepDigest(dst).Grid != ""
 	after = dst
 	var set, parts []string
 	hot := 0
@@ -271,7 +275,7 @@ func stemsReplaceSQL(src, dst perfRow, shift int64, was stemsWork, toCopy bool) 
 	if hot > 0 {
 		parts = append(parts, strconv.Itoa(hot)+" hot cues")
 	}
-	if from.cueSet && now.Cue != was.Cue {
+	if from.cueSet && now.Cue != was.Cue && !(first && to.cueSet) {
 		to.cue, to.cueSet = min(max(from.cue+by, 0), length), true
 		parts = append(parts, "the cue point")
 	}
@@ -318,7 +322,7 @@ func stemsReplaceSQL(src, dst perfRow, shift int64, was stemsWork, toCopy bool) 
 		parts = append(parts, "loops on load")
 	}
 	// Restore the stream's correction when Engine analysed the copy again.
-	regrid := grid.corrected() && (now.Grid != was.Grid || toCopy && prepDigest(dst).Grid == "")
+	regrid := grid.corrected() && (now.Grid != was.Grid || toCopy && !ownGrid) && !(first && ownGrid)
 	if regrid {
 		if after.beat, err = grid.moved(by, length); err != nil {
 			return "", dst, "", err
