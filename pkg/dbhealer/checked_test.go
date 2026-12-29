@@ -530,6 +530,20 @@ func TestEditsGoIntoALibraryWhoseCheckNeverEnds(t *testing.T) {
 
 // A large library whose check comes to its end takes seconds all the same: it is gone through at one in four insertions, the DJ has the
 // drive at once at the others. An edit that waits is no reason to leave the check out.
+func TestTimedOutIndexCheckRespectsVerifiedBackupLimit(t *testing.T) {
+	mount, path := seedVerifiedS4Library(t, 30, 4)
+	editS4DB(t, path, "UPDATE Track SET title='changed' WHERE id=1")
+	slowCheck(t)
+	healWithEdits(t, mount, 1200*time.Millisecond, &fakeEdits{})
+	tr, ok := readTried(checkTriedPath(mount))
+	if !ok || !tr.Cut {
+		t.Fatalf("check marker: %+v, ok=%v", tr, ok)
+	}
+	if tr.Left > leaveBacked {
+		t.Fatalf("cut-off check with a verified backup left %d insertions", tr.Left)
+	}
+}
+
 func TestALargeLibraryIsGoneThroughAtOneInFourInsertions(t *testing.T) {
 	mount, _ := seedPopulatedS4Mount(t, 30, 4)
 	defer func(f time.Duration) { slowFrom = f }(slowFrom)

@@ -156,6 +156,9 @@ func HealInternalHistory(ctx context.Context, root string) (done int, err error)
 		return 0, err
 	}
 	defer history.Close()
+	if err := validateHistorySchema(ctx, history); err != nil {
+		return 0, err
+	}
 	for _, from := range []songsOf{{library: "stm.db", streamed: true, internal: true}, {library: "m.db", internal: true}} {
 		from.library = filepath.Join(dir, from.library)
 		if _, e := os.Stat(from.library); errors.Is(e, fs.ErrNotExist) {

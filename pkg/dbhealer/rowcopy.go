@@ -73,8 +73,11 @@ func (c *rowCopy) value(ctx context.Context, uuid string, id int64, path, column
 	for _, db := range c.copies {
 		var b []byte
 		err := db.QueryRowContext(ctx, "SELECT p."+column+" FROM PerformanceData p JOIN Track t ON t.id=p.trackId WHERE p.trackId=? AND t.path=?", id, path).Scan(&b)
-		if err == nil && len(b) > 8 && len(b) <= maxBlobSize && readable(b) {
-			return b, true
+		if err == nil && readable(b) {
+			if len(b) > 8 && len(b) <= maxBlobSize {
+				return b, true
+			}
+			return nil, false
 		}
 	}
 	return nil, false

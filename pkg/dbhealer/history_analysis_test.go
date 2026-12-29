@@ -128,7 +128,42 @@ func TestASongThatWasAnalysedAfterItWasPlayedIsAnalysedInTheHistory(t *testing.T
 	}
 }
 
-// The history in the unit's own memory has no mount: the same step, before Engine starts. Engine keeps a streamed song that is played without a drive in
+func TestHealInternalHistorySkipsUnsupportedSchemaVersion(t *testing.T) {
+	root, hm := stockHistoryMount(t)
+	dir := filepath.Dir(hm)
+	m := filepath.Join(dir, "m.db")
+	mdb, err := sql.Open("sqlite", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdb.SetMaxOpenConns(1)
+	mustExec(t, mdb, `INSERT INTO Track(id,uri,path,length,isAnalyzed,bpmAnalyzed,key,lastEditTime,originTrackId,originDatabaseUuid) VALUES(110,'in-its-memory.mp3','in-its-memory.mp3',60,1,127.5,23,5,110,'test-library')`)
+	mustExec(t, mdb, `UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=? WHERE trackId=110`, rawTrack(441000), append([]byte("overview "), rawTrack(441000)...), []byte("a grid"))
+	if err := mdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	hdb, err := sql.Open("sqlite", hm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdb.SetMaxOpenConns(1)
+	mustExec(t, hdb, `INSERT INTO Track(id,uri,path,length,isAnalyzed,bpmAnalyzed,key,lastEditTime,originTrackId,originDatabaseUuid) VALUES(203,'in-its-memory.mp3','in-its-memory.mp3',60,0,NULL,-1,5,110,'test-library')`)
+	mustExec(t, hdb, `UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=? WHERE trackId=203`, rawTrack(0), []byte("old overview"), []byte("old grid"))
+	mustExec(t, hdb, `UPDATE Information SET schemaVersionMajor=99`)
+	if err := hdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n, err := HealInternalHistory(t.Context(), root)
+	if err == nil || n != 0 {
+		t.Fatalf("unsupported history schema was updated: n=%d err=%v", n, err)
+	}
+	s := songOf(t, hm, 203)
+	if s.analysed != 0 || s.bpm.Valid {
+		t.Fatalf("history row changed: %+v", s)
+	}
+}
+
+// The history in the unit's own memory has no mount: the same step, before Engine starts. Engine keeps a streamed song that is played from a drive in
 // stm.db, and its row in the history names itself as its origin (rows of the real Engine 5.4.0). A damaged history is not written, and none is no fault.
 func TestTheInternalHistoryGetsItsAnalysisToo(t *testing.T) {
 	root, hm := stockHistoryMount(t)

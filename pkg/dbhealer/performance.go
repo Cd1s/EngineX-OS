@@ -411,9 +411,12 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 					r.Waveforms++
 					r.restoredWaveforms++
 				}
-				if n > 0 || !readable(p.cues) { // what no copy had is looked at again: nothing else would mark it
+				if n > 0 {
 					clean = false
 				}
+			}
+			if !readable(p.track) || !readable(p.beat) || !readable(p.cues) || !readable(p.overview) {
+				clean = false
 			}
 			if !r.history && p.analyzed {
 				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.beat, p.cues, p.loops, free)

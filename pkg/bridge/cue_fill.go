@@ -17,6 +17,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
+	"syscall"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -47,9 +49,11 @@ func cuesOnly(tr *rbstate.Track, perf enginedb.Performance, rgb []byte, err erro
 	}}
 }
 
-// cuesFilledName is the note beside m.db, one JSON object a line. It only grows by a state the stick's files and a row
-// have agreed on: what a load gave the row, then what write-back is about to put into the files.
+// cuesFilledName is the note beside m.db, one JSON object a line.
 const cuesFilledName = ".rb-cues-filled"
+const cuesFilledLimit int64 = 1 << 20
+
+var errCuesFilledTooLarge = errors.New("cue-fill note exceeds size limit")
 
 type cueState struct {
 	UUID    string `json:"u"`
@@ -60,7 +64,78 @@ type cueState struct {
 	Pending bool   `json:"p,omitempty"`
 }
 
-// NoteCuesFilled notes what c is about to put into its row of the library uuid on the stick at mount.
+func sameCueState(a, b cueState) bool {
+	return bytes.Equal(a.Cues, b.Cues) && bytes.Equal(a.Loops, b.Loops) && a.Active == b.Active
+}
+
+func lockCueDir(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func readCuesFilled(dir string) ([]byte, error) {
+	path := filepath.Join(dir, cuesFilledName)
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	if st.Size() > cuesFilledLimit {
+		return nil, errCuesFilledTooLarge
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, cuesFilledLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > cuesFilledLimit {
+		return nil, errCuesFilledTooLarge
+	}
+	return b, nil
+}
+
+func parseCueStates(b []byte, uuid string) (map[int64][]cueState, bool) {
+	var out map[int64][]cueState
+	clean := true
+	for line := range bytes.Lines(b) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var s cueState
+		if json.Unmarshal(line, &s) != nil || s.UUID != uuid || s.ID <= 0 {
+			clean = false
+			continue
+		}
+		if out == nil {
+			out = map[int64][]cueState{}
+		}
+		if s.Pending {
+			out[s.ID] = append(out[s.ID], s)
+		} else {
+			out[s.ID] = []cueState{s}
+		}
+	}
+	return out, clean
+}
+
+// NoteCuesFilled records the state whose cues were put into the row at mount.
 func NoteCuesFilled(mount, uuid string, c *CuesOnly) error {
 	p, err := rbstate.DecodePerf(c.Result.RBXA1)
 	if err != nil {
@@ -69,16 +144,22 @@ func NoteCuesFilled(mount, uuid string, c *CuesOnly) error {
 	return commitCueState(filepath.Join(mount, "Engine Library", "Database2"), cueState{UUID: uuid, ID: c.EngineID, Cues: p.QuickCues, Loops: p.Loops, Active: int64(c.Result.ActiveLoops)})
 }
 
-func sameCueState(a, b cueState) bool {
-	return bytes.Equal(a.Cues, b.Cues) && bytes.Equal(a.Loops, b.Loops) && a.Active == b.Active
-}
-
 // noteCueState appends a pending state before write-back. A state already noted is not noted again.
 func noteCueState(dir string, s cueState) error {
 	if !validStageUUID(s.UUID) || s.ID <= 0 {
 		return os.ErrInvalid
 	}
-	for _, old := range cueStatesOn(dir, s.UUID)[s.ID] {
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	b, err := readCuesFilled(dir)
+	if err != nil {
+		return err
+	}
+	states, _ := parseCueStates(b, s.UUID)
+	for _, old := range states[s.ID] {
 		if sameCueState(old, s) {
 			return nil
 		}
@@ -92,54 +173,92 @@ func noteCueState(dir string, s cueState) error {
 	if err != nil {
 		return err
 	}
-	// A line feed before it too: a line a power cut left half written does not take this one with it.
-	_, err = io.WriteString(f, "\n"+string(line)+"\n")
-	return errors.Join(err, f.Sync(), f.Close())
+	_, werr := io.WriteString(f, "\n"+string(line)+"\n")
+	return errors.Join(werr, f.Sync(), f.Close())
 }
 
-// commitCueState records a state whose files were written successfully.
+// commitCueState atomically compacts the current library's receipt after its files are written.
 func commitCueState(dir string, s cueState) error {
 	if !validStageUUID(s.UUID) || s.ID <= 0 {
 		return os.ErrInvalid
 	}
-	states := cueStatesOn(dir, s.UUID)[s.ID]
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	b, err := readCuesFilled(dir)
+	if err != nil {
+		return err
+	}
+	states, clean := parseCueStates(b, s.UUID)
 	s.Pending = false
-	if len(states) == 1 && !states[0].Pending && sameCueState(states[0], s) {
+	if clean && len(states[s.ID]) == 1 && !states[s.ID][0].Pending && sameCueState(states[s.ID][0], s) {
 		return nil
 	}
-	line, err := json.Marshal(s)
+	if states == nil {
+		states = map[int64][]cueState{}
+	}
+	states[s.ID] = []cueState{s}
+	ids := make([]int64, 0, len(states))
+	for id := range states {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	tmp, err := os.CreateTemp(dir, ".rb-cues-filled.*")
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, cuesFilledName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
+	tmpName := tmp.Name()
+	remove := true
+	defer func() {
+		_ = tmp.Close()
+		if remove {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	for _, id := range ids {
+		for _, state := range states[id] {
+			line, merr := json.Marshal(state)
+			if merr != nil {
+				return merr
+			}
+			if _, werr := io.WriteString(tmp, string(line)+"\n"); werr != nil {
+				return werr
+			}
+		}
+	}
+	if err = tmp.Sync(); err != nil {
 		return err
 	}
-	_, err = io.WriteString(f, "\n"+string(line)+"\n")
-	return errors.Join(err, f.Sync(), f.Close())
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmpName, 0o644); err != nil {
+		return err
+	}
+	if err = os.Rename(tmpName, filepath.Join(dir, cuesFilledName)); err != nil {
+		return err
+	}
+	d, derr := os.Open(dir)
+	if derr == nil {
+		derr = d.Sync()
+		_ = d.Close()
+	}
+	if derr != nil {
+		return derr
+	}
+	remove = false
+	return nil
 }
 
 // cueStatesOn is the noted states of the rows of the library uuid in dir (Database2), oldest first.
 func cueStatesOn(dir, uuid string) map[int64][]cueState {
-	b, err := os.ReadFile(filepath.Join(dir, cuesFilledName))
-	if err != nil {
+	b, err := readCuesFilled(dir)
+	if err != nil || len(b) == 0 {
 		return nil
 	}
-	var out map[int64][]cueState
-	for line := range bytes.Lines(b) {
-		var s cueState
-		if json.Unmarshal(line, &s) != nil || s.UUID != uuid || s.ID <= 0 {
-			continue
-		}
-		if out == nil {
-			out = map[int64][]cueState{}
-		}
-		if s.Pending {
-			out[s.ID] = append(out[s.ID], s)
-		} else {
-			out[s.ID] = []cueState{s}
-		}
-	}
+	out, _ := parseCueStates(b, uuid)
 	return out
 }
 
@@ -180,6 +299,19 @@ func nothingElse(base, files, deck enginedb.DeckCues) bool {
 	return sameMainCue(files, base) || sameMainCue(files, deck)
 }
 
+func nothingElsePresent(base, files, deck enginedb.DeckCues) bool {
+	sr := files.SampleRate
+	for i := range files.HotCues {
+		if files.HotCues[i] != nil && !sameHot(files.HotCues[i], base.HotCues[i], sr) && !sameHot(files.HotCues[i], deck.HotCues[i], sr) {
+			return false
+		}
+		if files.Loops[i] != nil && !sameDeckLoop(files.Loops[i], base.Loops[i], sr) && !sameDeckLoop(files.Loops[i], deck.Loops[i], sr) {
+			return false
+		}
+	}
+	return !files.MainCueAdjusted || sameMainCue(files, base) || sameMainCue(files, deck)
+}
+
 // hadCues reports that deck holds at least one cue or loop of base as it was put there, to the sample and by its name.
 func hadCues(base, deck enginedb.DeckCues) bool {
 	for i := range base.HotCues {
@@ -202,7 +334,7 @@ type cueFill struct {
 // merge picks how the deck's cues of row go into the files, whose cues are theirs: the way every filled row goes
 // (whole) with a deck that leaves an untouched CUE point alone, or only what the deck has beyond every noted state.
 // agreed reports the first.
-func (f *cueFill) merge(row dbCandidate, deck *enginedb.DeckCues, theirs []rekordbox.Cue, offset float64) (agreed bool, err error) {
+func (f *cueFill) merge(row dbCandidate, deck *enginedb.DeckCues, theirs []rekordbox.Cue, offset float64, variants ...[]rekordbox.Cue) (agreed bool, err error) {
 	parse := func(cues, loops []byte, active int64) (enginedb.DeckCues, error) {
 		return enginedb.ParseDeckCuesAndLoops(row.trackData, cues, loops, active)
 	}
@@ -214,6 +346,21 @@ func (f *cueFill) merge(row dbCandidate, deck *enginedb.DeckCues, theirs []rekor
 	if err != nil {
 		return false, err
 	}
+	var variantNow []enginedb.DeckCues
+	for _, cues := range variants {
+		if len(cues) == 0 {
+			continue
+		}
+		vp, verr := enginedb.EncodeCues(rekordbox.Track{SampleRate: int(deck.SampleRate), SampleCount: uint64(deck.SampleCount), StartOffsetSamples: int(offset)}, cues)
+		if verr != nil {
+			return false, verr
+		}
+		v, verr := parse(vp.QuickCues, vp.Loops, int64(vp.ActiveLoops))
+		if verr != nil {
+			return false, verr
+		}
+		variantNow = append(variantNow, v)
+	}
 	var bases []enginedb.DeckCues
 	for _, s := range f.states {
 		b, err := parse(s.Cues, s.Loops, s.Active)
@@ -223,7 +370,15 @@ func (f *cueFill) merge(row dbCandidate, deck *enginedb.DeckCues, theirs []rekor
 		bases = append(bases, b)
 	}
 	for i := len(bases) - 1; i >= 0; i-- {
-		if base := bases[i]; nothingElse(base, now, *deck) && hadCues(base, *deck) {
+		base := bases[i]
+		variantsAgree := true
+		for _, files := range variantNow {
+			if !nothingElsePresent(base, files, *deck) {
+				variantsAgree = false
+				break
+			}
+		}
+		if nothingElse(base, now, *deck) && hadCues(base, *deck) && variantsAgree {
 			if base.MainCueAdjusted && deck.MainCueAdjusted && cueNear(base.MainCue, deck.MainCue, deck.SampleRate) {
 				deck.MainCueAdjusted = false // not the DJ's: no memory cue is made of it, and rekordbox's stay as they are
 			}

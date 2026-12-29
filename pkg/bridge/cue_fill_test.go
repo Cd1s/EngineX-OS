@@ -444,6 +444,76 @@ func TestRestoredComputerCueSurvivesLaterDeckEdit(t *testing.T) {
 	cueFillFiles(t, mount, "adding C keeps computer-restored D", "A500;C2000;D900;loop1500-1750;")
 }
 
+func TestCuesFilledNoteStaysBoundedAndCompact(t *testing.T) {
+	t.Run("compact", func(t *testing.T) {
+		mount, id := cueFillStick(t)
+		cueFillLoad(t, mount, id)
+		for i := 0; i < 12; i++ {
+			cueFillPad(t, mount, id, 2, float64(1000+i*100))
+			cueFillPasses(t, mount)
+		}
+		note := filepath.Join(dbDir(mount), cuesFilledName)
+		st, err := os.Stat(note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Size() >= 1024 {
+			t.Fatalf("receipt grew to %d bytes", st.Size())
+		}
+		states := cueStatesOn(dbDir(mount), snapshot(t, mount).LibraryUUID)
+		if len(states[id]) != 1 {
+			t.Fatalf("got %d states for the track, want one", len(states[id]))
+		}
+	})
+	t.Run("oversized", func(t *testing.T) {
+		mount, id := cueFillStick(t)
+		note := filepath.Join(dbDir(mount), cuesFilledName)
+		if err := os.WriteFile(note, bytes.Repeat([]byte{'x'}, 1<<20+64), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := snapshot(t, mount)
+		if err := noteCueState(dbDir(mount), cueState{UUID: s.LibraryUUID, ID: id}); err == nil {
+			t.Fatal("an oversized receipt was accepted")
+		}
+	})
+}
+
+func TestGridlessWriteBackPreservesConflictingDATCue(t *testing.T) {
+	mount, id := cueFillStick(t)
+	cueFillLoad(t, mount, id)
+	cueFillPasses(t, mount)
+	dat := issue381ANLZRel(cueFillBare, "DAT")
+	ext := issue381ANLZRel(cueFillBare, "EXT")
+	rewriteSingleANLZVariantCues(t, mount, dat, []rekordbox.Cue{
+		{HotCue: 1, TimeMS: 750, Name: "A"},
+		{Loop: true, TimeMS: 1500, EndMS: 1750, Name: "Break"},
+	}, false)
+	cueTextList := func(rel string) string {
+		var list []string
+		for _, c := range readSingleANLZCues(t, mount, rel) {
+			list = append(list, cueText(c))
+		}
+		slices.Sort(list)
+		return strings.Join(list, "")
+	}
+	if got := cueTextList(dat); got != "A750;loop1500-1750;" {
+		t.Fatalf(".DAT before deck edit: %q", got)
+	}
+	if got := cueTextList(ext); got != "A500;D900;loop1500-1750;" {
+		t.Fatalf(".EXT before deck edit: %q", got)
+	}
+	cueFillPad(t, mount, id, 0, -1)
+	cueFillPasses(t, mount)
+	if got := cueTextList(dat); got != "A750;loop1500-1750;" {
+		t.Fatalf("clearing A deleted the conflicting .DAT cue: %q", got)
+	}
+	cueFillPad(t, mount, id, 2, 2000)
+	cueFillPasses(t, mount)
+	if got := cueTextList(dat); got != "A750;C2000;loop1500-1750;" {
+		t.Fatalf("adding C lost the conflicting .DAT cue: %q", got)
+	}
+}
+
 // A file that cannot be read at write-back says nothing about its cues: the row waits, nothing is taken away, and the
 // edit goes out once the file reads again.
 func TestAFileThatCannotBeReadAtWriteBackDeletesNoCue(t *testing.T) {

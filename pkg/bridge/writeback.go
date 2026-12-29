@@ -2338,7 +2338,7 @@ func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstat
 						theirs.Merge(&rekordbox.Analysis{Cues: anlzOrig[0]})
 						theirs.Merge(&rekordbox.Analysis{Cues: anlzOrig[1]})
 						var err error
-						if agreed, err = row.cueFill.merge(row, &deck, theirs.Cues, offset); err != nil {
+						if agreed, err = row.cueFill.merge(row, &deck, theirs.Cues, offset, anlzOrig[0], anlzOrig[2]); err != nil {
 							log.Printf("rb-bridge: the cues of %s cannot be compared: %v", row.track.Rel, err)
 							matched[row.key] = false
 							continue

@@ -18,6 +18,11 @@ import (
 // after a write that was cut off there. It returns the file's bytes.
 func damage(t *testing.T, mount string) []byte {
 	t.Helper()
+	return damageTrackRoot(t, mount)
+}
+
+func damagePageOne(t *testing.T, mount string) []byte {
+	t.Helper()
 	p := filepath.Join(dbDir(mount), "m.db")
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -28,6 +33,113 @@ func damage(t *testing.T, mount string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func damageTrackRoot(t *testing.T, mount string) []byte {
+	t.Helper()
+	db := openStickDB(t, mount)
+	var pageSize, root int
+	if err := db.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT rootpage FROM sqlite_master WHERE type='table' AND name='Track'`).Scan(&root); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dbDir(mount), "m.db")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := (root-1)*pageSize, root*pageSize
+	if start < 0 || end > len(b) {
+		t.Fatalf("Track root page %d outside %d-byte database", root, len(b))
+	}
+	clear(b[start:end])
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestUnownedOrUnreadableLibraryIsNotSetAside(t *testing.T) {
+	t.Run("stale_snapshot_native_uuid", func(t *testing.T) {
+		mount := stick(t)
+		mountNow(t, mount, MountOptions{})
+		db := openStickDB(t, mount)
+		if _, err := db.Exec(`UPDATE Information SET uuid='11111111-2222-3333-4444-555555555555', lastRekordBoxLibraryImportReadCounter=0`); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		broken := damageTrackRoot(t, mount)
+		if err := setAsideDamaged(context.Background(), mount); err == nil {
+			t.Fatal("a library with a stale snapshot identity was set aside")
+		}
+		if _, err := os.Lstat(filepath.Join(dbDir(mount), asideName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the unowned library was renamed: %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db")); err != nil || !bytes.Equal(got, broken) {
+			t.Fatalf("the unowned library changed: %v", err)
+		}
+	})
+	t.Run("unreadable_identity", func(t *testing.T) {
+		mount := stick(t)
+		mountNow(t, mount, MountOptions{})
+		broken := damagePageOne(t, mount)
+		if err := setAsideDamaged(context.Background(), mount); err == nil {
+			t.Fatal("a library whose identity cannot be read was set aside")
+		}
+		if _, err := ConvertDrive(context.Background(), mount, MountOptions{Unseen: true}); !Damaged(err) {
+			t.Fatalf("the unreadable library was not reported damaged: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dbDir(mount), asideName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the unreadable library was renamed: %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db")); err != nil || !bytes.Equal(got, broken) {
+			t.Fatalf("the unreadable library changed: %v", err)
+		}
+	})
+}
+
+func TestPendingEditsAreSetAsideWithDamagedLibrary(t *testing.T) {
+	mount := stick(t)
+	mountNow(t, mount, MountOptions{})
+	db := openStickDB(t, mount)
+	if _, err := db.Exec(`UPDATE Track SET path='../formerly.wav' WHERE id=1`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if err := enginedb.QueuePending(context.Background(), mount, func(p *enginedb.Pending) {
+		p.TrackMetadata = append(p.TrackMetadata, enginedb.PendingTrackMetadata{TrackID: 1, Comment: "for formerly"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	damage(t, mount)
+	for range 2 {
+		if _, err := ConvertDrive(context.Background(), mount, MountOptions{Unseen: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := query(t, mount, `SELECT comment FROM Track WHERE id=1`); len(got) != 1 || len(got[0]) != 1 || got[0][0] == "for formerly" {
+		t.Fatalf("the queued edit landed on the rebuilt track: %v", got)
+	}
+	live := filepath.Join(dbDir(mount), enginedb.PendingFile)
+	if _, err := os.Lstat(live); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the queued edit remained live: %v", err)
+	}
+	kept := filepath.Join(dbDir(mount), enginedb.PendingFile+".damaged")
+	b, err := os.ReadFile(kept)
+	if err != nil || !bytes.Contains(b, []byte("for formerly")) {
+		t.Fatalf("the queued edit was not kept beside the damaged library: %v", err)
+	}
 }
 
 // A library that cannot be read any more (Engine writes before its journal is on the drive) ended every later insertion of a

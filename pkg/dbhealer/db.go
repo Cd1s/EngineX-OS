@@ -1595,6 +1595,11 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			} else if took >= slowFrom {
 				t.Left = leaveSlow
 			}
+			if t.Left > leaveBacked && !lastManifestLoaded {
+				if m, ok, err := loadSnapshotManifest(mount); err == nil {
+					lastManifestLoaded, lastHasManifest, lastManifest = true, ok, m
+				}
+			}
 			if lastManifest.Current != nil {
 				t.Left = min(t.Left, leaveBacked)
 			}

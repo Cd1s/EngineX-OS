@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	asideName  = "m.db.damaged" // a damaged library that is kept: the first under this name, the next under -2 to -5
-	asideState = ".rb-bridge-snapshot.damaged"
-	asideMost  = 5
+	asideName    = "m.db.damaged" // a damaged library that is kept: the first under this name, the next under -2 to -5
+	asideState   = ".rb-bridge-snapshot.damaged"
+	asidePending = enginedb.PendingFile + ".damaged"
+	asideMost    = 5
 )
 
 // freeAside is the number's ending of the first name that holds nothing, so that no kept library or journal is written over: ""
@@ -34,13 +35,14 @@ const (
 func freeAside(dir string) (string, error) {
 	there := func(p string) bool { _, err := os.Lstat(p); return !errors.Is(err, os.ErrNotExist) }
 	journal := there(filepath.Join(dir, "m.db-journal"))
+	pending := there(filepath.Join(dir, enginedb.PendingFile))
 	for n := 1; n <= asideMost; n++ {
 		end := ""
 		if n > 1 {
 			end = fmt.Sprintf("-%d", n)
 		}
 		name := filepath.Join(dir, asideName+end)
-		if !there(name) && !(journal && there(name+"-journal")) {
+		if !there(name) && !(journal && there(name+"-journal")) && !(pending && there(filepath.Join(dir, asidePending+end))) {
 			return end, nil
 		}
 	}
@@ -89,10 +91,15 @@ func setAsideDamaged(ctx context.Context, mount string) error {
 	if st, err := os.Lstat(db); err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is not an ordinary file (%v)", db, err)
 	}
+	commit, uuid, exists, err := liveIdentityRO(ctx, db)
+	if err != nil || !exists || uuid == "" || commit <= 0 {
+		return errors.New("the library's own identity cannot be read")
+	}
 	made := false
 	for _, name := range []string{rbstate.SnapshotName, rbstate.SnapshotName + ".next", rbstate.SwapName} {
-		if h, err := rbstate.ReadHeaderFile(filepath.Join(dir, name)); err == nil && h.LibraryUUID != "" {
+		if h, err := rbstate.ReadHeaderFile(filepath.Join(dir, name)); err == nil && h.LibraryUUID == uuid && h.Commit == commit {
 			made = true
+			break
 		}
 	}
 	if !made {
@@ -121,9 +128,14 @@ func setAsideDamaged(ctx context.Context, mount string) error {
 	if free, ok := stickFree(mount); !ok || free < firstLibraryBytes(files)+firstReserve {
 		return errors.New("the drive has no room for a new one")
 	}
+	// Keep the queued edits with the damaged library too: their numeric IDs may
+	// refer to a different song after the export is rebuilt.
+	kept := asideName + end
+	if err := os.Rename(filepath.Join(dir, enginedb.PendingFile), filepath.Join(dir, asidePending+end)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	// Its journal first: never beside the new library. Then the library: from that rename on the drive has none, and the next window
 	// makes one, whatever happens to the rest.
-	kept := asideName + end
 	if err := os.Rename(db+"-journal", filepath.Join(dir, kept+"-journal")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
