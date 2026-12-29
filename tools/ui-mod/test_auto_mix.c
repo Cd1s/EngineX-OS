@@ -384,6 +384,42 @@ static void test_eq_swap(void)
     puts("auto mix EQ: the basses change hands on their place: PASS");
 }
 
+/* Continue can put the next song on the faded-out deck while the page is stalled.
+ * Its position goes back to zero, but the old fade's eight-second hold is still in force. */
+static void test_out_hold_with_next_song(void)
+{
+    const unsigned rate = 48000;
+    const uint64_t fade = 4000 * MS, hold = 8000 * MS;
+    for (int style = 0; style < 3; style++) {
+        for (int single = 0; single < 2; single++) {
+            anew();
+            struct play p = {.d = 0, .rate = rate, .single = single};
+            float in[EQ_BLOCK], out[EQ_BLOCK], peak = 0.0f;
+            int replaced = 0;
+            eq_rate = style ? rate : 0, eq_swap = 2 * rate, eq_light = style == 2;
+            ask(0, SC_AM_OUT, 4000, 8000);
+            const uint64_t begin = now;
+            while (now - begin < fade + hold + 100 * MS) {
+                const uint64_t elapsed = now - begin;
+                if (!replaced && elapsed >= fade + 500 * MS) {
+                    p.pos = 0.0;
+                    replaced = 1;
+                }
+                next_block();
+                for (int i = 0; i < EQ_BLOCK; i++) in[i] = sinf((float)(2 * M_PI * 50.0 * (p.pos + i) / rate));
+                play_block(&p, in, out, EQ_BLOCK);
+                if (replaced && elapsed < fade + hold)
+                    for (int i = 0; i < EQ_BLOCK; i++) peak = fmaxf(peak, fabsf(out[i]));
+                on(rate);
+            }
+            printf("auto mix hold after load: style %d, single %d, peak %.6f\n", style, single, peak);
+            assert(peak < 1e-6f);
+            assert(memcmp(in, out, sizeof in) == 0); /* the normal release is not prolonged */
+        }
+    }
+    eq_rate = eq_light = 0;
+}
+
 static void test_eq_let_go(void)
 {
     for (unsigned at = 100; at < 8000; at += 530)
@@ -596,6 +632,7 @@ int main(void)
     test_eq_rest();
     test_eq_bands();
     test_eq_swap();
+    test_out_hold_with_next_song();
     test_eq_let_go();
     test_eq_bad_places();
     test_eq_level();

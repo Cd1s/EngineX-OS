@@ -18,7 +18,7 @@
  * and the hardware's own mix stays digital silence, it is set back.
  *
  * And the way back is 10 dB up: with MASTER turned up for the quieter way, that is a blow to the speakers in the middle of a set (#506). So however the
- * second way ends, Engine's sound returns as quiet as it was there, on every output, and comes up by 10 dB in six seconds of music, every second alike. A deck that starts after a
+ * second way ends, the speakers return quietly and come up by 10 dB in six seconds of music, every second alike. A CUE playing alone returns from its own headphone level. A deck that starts after a
  * break comes up as well: until then nobody has heard how loud it is.
  *
  * mi_play, mi_hear, mi_place and mi_sort run on Engine's audio threads: no allocation, no locks, no waits, no I/O, no libm.
@@ -54,6 +54,7 @@ enum {
 #define MI_LOW (MI_MASTER / 10.0f)
 #define MI_RISE 0.19188f   /* 1/s: and the way back is 10 dB up in 6 s of music. Until r10 6 dB in 4 s, by as much of full scale every second: 1.9 dB in the first */
 #define MI_GAIN 5.0f /* the headphones: 14 dB. And the recording, below */
+enum { MI_RISING_MASTER = 1, MI_RISING_CUE = 2 };
 
 /* The headphones get 14 dB back, for a CUE is one song. They are 6 dB quieter than without DVS, whatever their knob says, and the hardware's own Headphone Gain
  * (Settings, -10 to +10 dB) ends at +10. Up to +4 the DJ turns it up by those 6 dB and has them back, clean, for the hardware does it behind this way. Above that there
@@ -99,7 +100,8 @@ struct mixer_inputs {
     int now;                   /* what the output is sorted for */
     float level;               /* the fade, 0 to 1 */
     float rise;                /* Engine's way: the decks come back from the quieter way, MI_LOW (or what a loud mix was turned down to) to 1 */
-    int rising;                /* and are not there yet */
+    float cue_rise;            /* if CUE was heard alone at hand-back: its own gain; 0 follows the common gain */
+    int rising;                /* MI_RISING_MASTER and MI_RISING_CUE, not yet back at full level */
     int lower;                 /* the second way has been heard since */
     uint32_t silent;           /* frames written since the fade ended */
     int loud;                  /* the last block had something to hear in it (above -48 dB) */
@@ -174,6 +176,15 @@ static inline void mi_sort(int32_t *in, uint32_t frames) {
     }
 }
 
+/* Master, Booth and Zone have the same return gain; the CUE uses lanes 4/5. */
+static inline unsigned mi_playing_outputs(const int32_t *in, uint32_t frames, unsigned outputs) {
+    unsigned heard = 0;
+    for (uint32_t i = 0; i < frames * MI_CH && heard != outputs; i++)
+        if (in[i] > 1 << 23 || in[i] < -(1 << 23))
+            heard |= outputs & ((i & 6u) == 4u ? MI_RISING_CUE : MI_RISING_MASTER);
+    return heard;
+}
+
 /* Engine's block for the hardware. `out` may not be `in`: Engine's own buffer stays as it is. */
 static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *out, uint32_t frames, unsigned rate) {
     if (!rate) rate = 44100u;
@@ -186,10 +197,12 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
     const float to_master = MI_MASTER / 2147483648.0f, to_phones = MI_GAIN / 2147483648.0f;
     uint32_t silent = MI_GET(m->silent);
     int loud = 0, rising = m->rising;
-    float rise = m->rise > 0.0f ? m->rise : MI_LOW, up = 1.0f;
-    if (rising && !m->now)
-        for (uint32_t i = 0; i < frames * MI_CH && up == 1.0f; i++) /* master, booth or zone: something comes out of a speaker */
-            if ((i & 6u) != 4u && (in[i] > 1 << 23 || in[i] < -(1 << 23))) up = 1.0f + MI_RISE / (float)rate;
+    float rise = m->rise > 0.0f ? m->rise : MI_LOW, cue_rise = m->cue_rise;
+    const unsigned both = MI_RISING_MASTER | MI_RISING_CUE;
+    const unsigned returning = m->now && !want ? mi_playing_outputs(in, frames, both) : 0;
+    const unsigned heard = rising && !m->now ? mi_playing_outputs(in, frames, rising & MI_RISING_CUE ? both : MI_RISING_MASTER) : 0;
+    const float faster = heard ? 1.0f + MI_RISE / (float)rate : 1.0f;
+    const float up = heard & MI_RISING_MASTER ? faster : 1.0f;
     const int phones = MI_GET(m->phones) & 7;
     const float more = mi_more[phones > MI_PHONES_MORE ? MI_PHONES_MORE : phones], glide = 10.0f / (float)rate; /* 6 dB in a tenth of a second */
     m->room[1].may = mi_bends[phones > MI_PHONES_MORE ? MI_PHONES_MORE : phones];
@@ -229,12 +242,21 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
             } else if (level == 1.0f && !rising) {
                 for (unsigned c = 0; c < MI_CH; c++) o[c] = f[c];
             } else {
-                if (rising) {
+                if (rising & MI_RISING_MASTER) {
                     rise *= up;
-                    if (rise >= 1.0f) rising = 0;
+                    if (rise >= 1.0f) rising &= ~MI_RISING_MASTER;
                 }
-                const float gain = (rising ? level * rise : level) / 2147483648.0f;
+                const float gain = (rising & MI_RISING_MASTER ? level * rise : level) / 2147483648.0f;
                 for (unsigned c = 0; c < MI_CH; c++) o[c] = mi_round((float)f[c] * gain);
+                if (cue_rise > 0.0f) {
+                    if (rising & MI_RISING_CUE) {
+                        cue_rise *= faster;
+                        if (cue_rise >= 1.0f) { cue_rise = 1.0f; rising &= ~MI_RISING_CUE; }
+                    }
+                    const float cue = level * cue_rise / 2147483648.0f;
+                    o[4] = mi_round((float)f[4] * cue);
+                    o[5] = mi_round((float)f[5] * cue);
+                }
             }
         }
         m->level = level;
@@ -246,6 +268,7 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
         if (m->level > 0.0f) MI_SET(m->lower, 1);
     } else {
         m->rise = rise;
+        m->cue_rise = rising ? cue_rise : 0.0f;
         MI_SET(m->rising, rising);
     }
     if (m->level <= 0.0f && m->now != want) { /* in silence only */
@@ -253,8 +276,18 @@ static inline void mi_play(struct mixer_inputs *m, const int32_t *in, int32_t *o
         m->lim[0].env = m->lim[1].env = 0.0f;
         m->room[0] = m->room[1] = (struct sc_room){0};
         if (m->lower && !want) {
-            m->rise = master < phones ? master : phones;
-            MI_SET(m->rising, 1);
+            int back = MI_RISING_MASTER;
+            if (returning == MI_RISING_CUE) {
+                /* Nothing comes out of a speaker. Start CUE where the hardware last played it, not 10 dB down. */
+                const float cue = phones * m->more;
+                m->cue_rise = cue < 1.0f ? cue : 1.0f;
+                m->rise = master;
+                if (cue < 1.0f) back |= MI_RISING_CUE;
+            } else {
+                m->cue_rise = 0.0f;
+                m->rise = master < phones ? master : phones;
+            }
+            MI_SET(m->rising, back);
             MI_SET(m->lower, 0);
         }
         MI_SET(m->now, want);

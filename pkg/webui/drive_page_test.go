@@ -20,6 +20,7 @@ func TestDriveMountPage(t *testing.T) {
 	var code strings.Builder
 	for _, line := range strings.Split(string(page), "\n") {
 		for _, prefix := range []string{"const kinds=", "function renderQueue(", "const runTraktor=", "function dropOne(", "async function dropFiles(", "let relPlan=", "function relRender(", "async function analyzeLibrary(", "const SRV_ERR=", "function srvText(",
+			"let folderDrive=", "const folderQuery=", "async function useFolder(",
 			"$('dropFiles').on", "$('dropZone').on", "$('relApply').on", "$('relScan').on", "$('rbWbBtn').on", "$('tkPreview').on", "$('analyzeBtn').on", "$('analyzePlaylistBtn').on"} {
 			if strings.HasPrefix(line, prefix) {
 				code.WriteString(line + "\n")
@@ -39,8 +40,9 @@ class Element {
 const elements={},$=id=>elements[id]??=new Element(),document={createElement:()=>new Element()}
 const a={name:'USB #1',mount:'u901',kind:'usb',path:'/media/USB #1',free:2**31,queued:{total:1}},b={...a,mount:'u902'}
 let lastDrives=[a],answer=()=>{},afterFile=()=>{},request,task,preview=[a]
-const t=(k,...args)=>[k,...args].join(' '),T={},notice=()=>{},showDrives=async()=>{},showTraktor=()=>{}
-const sent=[],confirm=async()=>{answer();return true},action=f=>task=f()
+const notices=[]
+const t=(k,...args)=>[k,...args].join(' '),T={},notice=m=>notices.push(m),showDrives=async()=>{},showTraktor=()=>{}
+const sent=[],confirm=async()=>{answer();return true},action=f=>task=f(),closeSheet=()=>{}
 const post=async(url,body)=>{
  if(body?.dryRun)return {dryRun:true,drives:preview.map(d=>({...d,missing:1,moves:[{oldPath:'old',newPath:'new'}]}))}
  sent.push({url,body});return {discarded:1}
@@ -64,17 +66,19 @@ function check(i=0){assert.equal(query(i).get('drive'),a.name);assert.equal(quer
 function swap(){lastDrives=[b]}
 `
 	tests := map[string]string{
-		"discard":           `renderQueue();await $('queueRows').children[0].children[1].onclick();check()`,
-		"discard changed":   `renderQueue();answer=swap;await $('queueRows').children[0].children[1].onclick();assert.equal(sent.length,0)`,
-		"writeback":         `await $('rbWbBtn').onclick();check()`,
-		"scan":              `await $('relScan').onclick();answer=()=>{lastDrives=[a,{name:'LATE',mount:'u903'}]};await $('relApply').onclick();assert.deepEqual(sent[0].body,{dryRun:false,drives:[{name:a.name,mount:a.mount}]})`,
-		"rescan":            `await $('relScan').onclick();answer=()=>relRender({dryRun:true,drives:[{...b,missing:1,moves:[{}]}]});await $('relApply').onclick();if(sent.length)assert.equal(sent[0].body.drives[0].mount,a.mount)`,
-		"picker":            `$('dropZone').onkeydown({key:'Enter',preventDefault(){}});$('dropPlaylist').value='Other';$('dropDrive').value='Other';await $('dropFiles').onchange({target:{files}});assert.equal(sent.length,3);sent.forEach((v,i)=>{check(i);assert.equal(query(i).get('playlist'),'Friday & Friends');assert.equal(v.file,files[i].name)})`,
-		"click picker":      `$('dropFiles').click();swap();await $('dropFiles').onchange({target:{files}});assert.equal(sent.length,0)`,
-		"drop":              `afterFile=swap;$('dropZone').ondrop({preventDefault(){},dataTransfer:{files}});await task;assert.equal(sent.length,1);check();assert.match($('dropState').textContent,/savedN 1/)`,
-		"drop 409":          `afterFile=x=>{if(sent.length===2){x.status=409;x.responseText=JSON.stringify({error:'This drive has been taken out or changed in the meantime. Nothing was done.'})}};await dropFiles(files).catch(()=>{});assert.equal(sent.length,2);check(1);assert.match($('dropState').textContent,/savedN 1/);assert.match($('dropState').textContent,/srvErrDriveChanged/)`,
-		"folder analysis":   `await $('analyzeBtn').onclick();assert.equal(sent[0].body.mount,a.mount)`,
-		"playlist analysis": `await $('analyzePlaylistBtn').onclick();assert.deepEqual(sent[0].body,{path:a.path+'/Music',playlist:'Set',mount:a.mount})`,
+		"discard":                          `renderQueue();await $('queueRows').children[0].children[1].onclick();check()`,
+		"discard changed":                  `renderQueue();answer=swap;await $('queueRows').children[0].children[1].onclick();assert.equal(sent.length,0)`,
+		"writeback":                        `await $('rbWbBtn').onclick();check()`,
+		"scan":                             `await $('relScan').onclick();answer=()=>{lastDrives=[a,{name:'LATE',mount:'u903'}]};await $('relApply').onclick();assert.deepEqual(sent[0].body,{dryRun:false,drives:[{name:a.name,mount:a.mount}]})`,
+		"rescan":                           `await $('relScan').onclick();answer=()=>relRender({dryRun:true,drives:[{...b,missing:1,moves:[{}]}]});await $('relApply').onclick();if(sent.length)assert.equal(sent[0].body.drives[0].mount,a.mount)`,
+		"picker":                           `$('dropZone').onkeydown({key:'Enter',preventDefault(){}});$('dropPlaylist').value='Other';$('dropDrive').value='Other';await $('dropFiles').onchange({target:{files}});assert.equal(sent.length,3);sent.forEach((v,i)=>{check(i);assert.equal(query(i).get('playlist'),'Friday & Friends');assert.equal(v.file,files[i].name)})`,
+		"click picker":                     `$('dropFiles').click();swap();await $('dropFiles').onchange({target:{files}});assert.equal(sent.length,0)`,
+		"drop":                             `afterFile=swap;$('dropZone').ondrop({preventDefault(){},dataTransfer:{files}});await task;assert.equal(sent.length,1);check();assert.match($('dropState').textContent,/savedN 1/)`,
+		"drop 409":                         `afterFile=x=>{if(sent.length===2){x.status=409;x.responseText=JSON.stringify({error:'This drive has been taken out or changed in the meantime. Nothing was done.'})}};await dropFiles(files).catch(()=>{});assert.equal(sent.length,2);check(1);assert.match($('dropState').textContent,/savedN 1/);assert.match($('dropState').textContent,/srvErrDriveChanged/)`,
+		"picked folder before replacement": `folderDrive=a.name;folderMount=a.mount;folderAt='Set #1 ';await useFolder();swap();await $('tkRun').onclick();assert.equal(sent.length,0);assert.equal(notices.at(-1),'srvErrDriveChanged');folderMount=b.mount;await useFolder();await $('tkRun').onclick();assert.equal(sent.length,1);assert.equal(query(0).get('folder'),'Set #1 ');assert.equal(query(0).get('mount'),b.mount)`,
+		"picked root before replacement":   `folderDrive=a.name;folderMount=a.mount;folderAt='';await useFolder();swap();await $('tkRun').onclick();assert.equal(sent.length,0);assert.equal(notices.at(-1),'srvErrDriveChanged')`,
+		"folder analysis":                  `await $('analyzeBtn').onclick();assert.equal(sent[0].body.mount,a.mount)`,
+		"playlist analysis":                `await $('analyzePlaylistBtn').onclick();assert.deepEqual(sent[0].body,{path:a.path+'/Music',playlist:'Set',mount:a.mount})`,
 	}
 	for _, program := range []string{"traktor", "serato"} {
 		set := "$('tkProgram').value='" + program + "';"

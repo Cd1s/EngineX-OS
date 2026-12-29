@@ -71,6 +71,8 @@ static struct {
 } out;
 
 static double master_at(long t) { return .11 * sin(TURN * 97.0 * (double)t / FS) + .012; } /* never 0 for long; -18 dB, as one track is */
+static int cue_only;
+static double cue_level;
 static int paused;            /* Engine plays nothing */
 static double phones_at(long t) { return .08 * sin(TURN * 131.0 * (double)t / FS) + .01; }
 static int32_t s32(double v) { return (int32_t)(v * 2147483647.0); }
@@ -93,6 +95,7 @@ static void hw_play(const int32_t *b) {
         }
         if (fabs(p) > .02) {
             const double r = phones / p;
+            cue_level = r;
             if (r < -.001 || r > 1.001) out.wrong = fabs(r) > out.wrong ? fabs(r) : out.wrong;
             if (hw.way != 1 && fabs(m) > .02) {
                 const double all[4] = {main / m, b[2] / 2147483647.0 / m, b[6] / 2147483647.0 / m, r};
@@ -262,6 +265,7 @@ static void block(void) {
         f[0] = f[1] = f[2] = f[3] = f[6] = f[7] = s32(master_at(engine_t));
         f[4] = f[5] = s32(phones_at(engine_t));
         if (paused) memset(f, 0, 4u * MI_CH);
+        if (cue_only) f[0] = f[1] = f[2] = f[3] = f[6] = f[7] = 0;
     }
     for (unsigned long done = 0; done < N;) {
         const long n = snd_pcm_writei(&out_pcm, made + done * MI_CH, N - done);
@@ -1286,6 +1290,45 @@ static void test_pairs(void) {
     }
 }
 
+/* The CUE comes back with the fader down, even if no speaker plays for several seconds. */
+static void test_cue_only_hand_back(const char *dir) {
+    int ok = 1;
+    for (int gain = 0; gain <= 10; gain += 10) {
+        for (unsigned long part = 100; part <= N; part += N - 100) {
+            takes = part;
+            in_second(dir);
+            engine_phones(gain);
+            cue_only = 1;
+            run(1500);
+            assert(hw.way == 1);
+            const double old_cue = cue_level;
+            dvs_on(0);
+            run(1000);
+            assert(hw.way == 2 && mi_change.state == MI_FIRST);
+            const double returned_cue = cue_level;
+            run(7000);
+            const double settled_cue = cue_level;
+            cue_only = 0;
+            look(); before = 0.0;
+            run(240);
+            const double speakers = out.top;
+            const double cue_with_speakers = cue_level;
+            run(6500);
+            assert(out.now > .999 && !mi.armed);
+            printf("CUE +%d, write %lu: before %.6f, returned %.6f, settled %.6f, first speaker peak %.6f, CUE with speakers %.6f\n",
+                   gain, part, old_cue, returned_cue, settled_cue, speakers, cue_with_speakers);
+            ok &= old_cue > (gain ? .990 : .495) && old_cue < (gain ? 1.001 : .505);
+            ok &= returned_cue >= old_cue * .995 && returned_cue < (gain ? 1.001 : .65);
+            ok &= settled_cue > .999 && settled_cue < 1.001;
+            ok &= speakers > .310 && speakers < .400 && cue_with_speakers > .999 && cue_with_speakers < 1.001;
+            stop();
+        }
+    }
+    takes = N;
+    fflush(stdout);
+    assert(ok);
+}
+
 int main(void) {
     char dir[] = "/tmp/mixer-inputs-XXXXXX";
     assert(mkdtemp(dir));
@@ -1313,6 +1356,7 @@ int main(void) {
     test_auto_gain(dir);
     test_loud_mix(dir);
     test_phones(dir);
+    test_cue_only_hand_back(dir);
     test_how_it_is_found(dir);
     test_only_written(dir);
     test_the_journal(dir);

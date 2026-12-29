@@ -208,7 +208,9 @@ static inline void sc_am_block(struct sc_am_deck d[SC_AM_DECKS], struct sc_am_fe
         const uint64_t ns = now > d->since ? now - d->since : 0;
         /* EQ Light goes by equal power: the basses cannot add up, the reason for the lower curve of two songs on a beat is gone. */
         float g = sc_am_at(d->kind, d->from, d->ms, d->keep_ms, d->apart | d->eq_light, ns, &over), high = 1.0f;
-        const uint32_t way = !d->eq_rate ? SC_AM_EQ_NONE : d->kind == SC_AM_IN ? SC_AM_EQ_IN : d->kind == SC_AM_OUT ? SC_AM_EQ_OUT : SC_AM_EQ_NONE;
+        /* After the OUT fade there is only the silent hold. If Continue loads another song, its frame zero must not bring the bass back. */
+        const uint32_t way = !d->eq_rate ? SC_AM_EQ_NONE : d->kind == SC_AM_IN ? SC_AM_EQ_IN
+            : d->kind == SC_AM_OUT && ns < (uint64_t)d->ms * 1000000u ? SC_AM_EQ_OUT : SC_AM_EQ_NONE;
         if (way && !d->eq_light) g = sc_am_eq_gain(d->kind, d->from, d->ms, ns, &high); /* EQ Light: the volume is the plain fade's */
         uint32_t bits;
         memcpy(&bits, &g, sizeof bits);

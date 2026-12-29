@@ -2246,7 +2246,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
     unsigned long done = 0;
     while (done < size) {
         const unsigned long left = size - done, n = left < 2 * MI_CHUNK ? left : 2 * MI_CHUNK;
-        const float level = mi.level, rise = mi.rise;
+        const float level = mi.level, rise = mi.rise, cue_rise = mi.cue_rise;
         const int now = mi.now, rising = mi.rising, lower = mi.lower;
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
@@ -2258,6 +2258,7 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
         if (taken < n) {
             mi.level = level;
             mi.rise = rise;
+            mi.cue_rise = cue_rise;
             MI_SET(mi.lower, lower);
             mi.lim[0] = lim[0];
             mi.lim[1] = lim[1];
