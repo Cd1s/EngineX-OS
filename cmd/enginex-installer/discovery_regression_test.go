@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/installer/azimg"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +144,62 @@ func TestDetectNeverClaimsUSB(t *testing.T) {
 	out := o.Out.(*bytes.Buffer).String()
 	if d.opens != 0 || strings.Contains(out, "private") || !strings.Contains(out, "hub (ignored)") || !strings.Contains(out, "15e4:d007 Denon DJ PRIME 4+") {
 		t.Fatal(out)
+	}
+}
+
+func TestDiscoverTargetsHostFlag(t *testing.T) {
+	o := testOpts(t)
+	o.Host = "not-an-ip"
+	if _, err := discoverTargets(ctxT(t), o); err == nil || !strings.Contains(err.Error(), "invalid --host IP") {
+		t.Fatalf("expected invalid --host IP error, got %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/enginex/ui" {
+			_, _ = w.Write([]byte(`{"Board":"jp07"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	o = testOpts(t)
+	o.Host = "127.0.0.1"
+	o.UIPort = port
+	o.Subnets = []string{}
+	o.AirDWait = time.Millisecond
+	decks, err := discoverTargets(ctxT(t), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decks) != 1 {
+		t.Fatalf("got %d decks, want 1", len(decks))
+	}
+	if decks[0].IP != "127.0.0.1" || !decks[0].Known || decks[0].UIBoard != "jp07" || decks[0].Name != "Denon DJ SC5000" {
+		t.Fatalf("unexpected deck: %+v", decks[0])
+	}
+}
+
+func TestFirewallHintDarwinLocalNetworkAndHost(t *testing.T) {
+	old := goos
+	goos = "darwin"
+	defer func() { goos = old }()
+
+	o := testOpts(t)
+	firewallHint(o)
+	out := o.Out.(*bytes.Buffer).String()
+	if !strings.Contains(out, "Local Network") {
+		t.Fatalf("expected Local Network hint on darwin, got:\n%s", out)
+	}
+	if !strings.Contains(out, "--host") {
+		t.Fatalf("expected --host hint, got:\n%s", out)
 	}
 }

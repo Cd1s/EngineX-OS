@@ -58,6 +58,7 @@ var installerExecutable = os.Executable
 // options are the flags plus the seams the tests point at real local things.
 type options struct {
 	Bundle, Backup, Key, Password string
+	Host                          string
 	Repo, API                     string
 	Yes                           bool
 	Uninstall                     bool
@@ -356,7 +357,7 @@ func localSubnets() []string {
 // Older releases are probed only when the current endpoint is absent.
 func probeDeckUI(ctx context.Context, c *http.Client, host string, port int) (string, bool) {
 	get := func(path string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d%s", host, port, path), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, strconv.Itoa(port))+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -511,6 +512,29 @@ func discover(ctx context.Context, o *options) []deck {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
 	return out
+}
+
+func discoverTargets(ctx context.Context, o *options) ([]deck, error) {
+	host := strings.TrimSpace(o.Host)
+	if host == "" {
+		return discover(ctx, o), nil
+	}
+	if net.ParseIP(host) == nil {
+		return nil, fmt.Errorf("invalid --host IP %q", o.Host)
+	}
+	d := deck{IP: host, Name: host, Known: true}
+	c := &http.Client{
+		Timeout:       2 * time.Second,
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if board, ok := probeDeckUI(ctx, c, host, o.UIPort); ok && board != "" {
+		d.UIBoard = board
+		if m, _, ok := lookupBoard(board); ok {
+			d.Name = m.Name
+		}
+	}
+	return []deck{d}, nil
 }
 
 // ---- bundle -----------------------------------------------------------------
@@ -1210,12 +1234,12 @@ func firewallHint(o *options) {
 	case "windows":
 		how = `netsh advfirewall firewall add rule name="EngineX StageLinQ" dir=in action=allow protocol=UDP localport=51337 && netsh advfirewall firewall add rule name="EngineX EAAS" dir=in action=allow protocol=UDP localport=11224`
 	case "darwin":
-		how = "System Settings → Network → Firewall: allow enginex-installer"
+		how = "System Settings → Network → Firewall: allow enginex-installer; System Settings → Privacy & Security → Local Network: allow Terminal (or your terminal app)"
 	default:
 		how = "sudo ufw allow 51337/udp && sudo ufw allow 11224/udp   (firewalld: sudo firewall-cmd --add-port=51337/udp --add-port=11224/udp)"
 	}
-	o.say("局域网里没有碟机应答。如果电脑开着防火墙，请放行 UDP 51337（StageLinQ）与 11224（EAAS）后重试：\n  "+how+"\n  原厂未解锁的二代机（如 Mixstream Pro+、SC LIVE 系列）也可以直接进入 Firmware Update Mode 并用 USB 线连接后再运行本工具。",
-		"No deck answered on the LAN. If this computer runs a firewall, allow UDP 51337 (StageLinQ) and 11224 (EAAS) and try again:\n  "+how+"\n  A stock 2nd-gen deck (e.g. Mixstream Pro+, SC LIVE) can also be booted into Firmware Update Mode and connected via USB before running this tool.")
+	o.say("局域网里没有碟机应答。如果电脑开着防火墙，请放行 UDP 51337（StageLinQ）与 11224（EAAS）后重试：\n  "+how+"\n  若已知碟机 IP，也可用 --host <IP> 直接指定（如 ./enginex-installer --restore-stock --host 192.168.1.50）。\n  原厂未解锁的二代机（如 Mixstream Pro+、SC LIVE 系列）也可以直接进入 Firmware Update Mode 并用 USB 线连接后再运行本工具。",
+		"No deck answered on the LAN. If this computer runs a firewall, allow UDP 51337 (StageLinQ) and 11224 (EAAS) and try again:\n  "+how+"\n  If you know the deck's IP, you can also pass --host <IP> directly (e.g. ./enginex-installer --restore-stock --host 192.168.1.50).\n  A stock 2nd-gen deck (e.g. Mixstream Pro+, SC LIVE) can also be booted into Firmware Update Mode and connected via USB before running this tool.")
 }
 
 // modeAB: a stock deck is on the LAN but has no SSH. Ask the user to put it in fastboot and wait.
@@ -1746,7 +1770,10 @@ func run(ctx context.Context, o *options) error {
 	var errs []error
 	n := 0
 	var eaas []deck
-	devices := discover(ctx, o)
+	devices, err := discoverTargets(ctx, o)
+	if err != nil {
+		return err
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -1838,7 +1865,10 @@ func detectOnly(ctx context.Context, o *options) error {
 	if len(candidates) == 0 {
 		fmt.Fprintln(o.Out, "No supported USB update interface. Select Firmware Update Mode on the deck.")
 	}
-	decks := discover(ctx, o)
+	decks, discoverErr := discoverTargets(ctx, o)
+	if discoverErr != nil {
+		return errors.Join(usbErr, discoverErr, ctx.Err())
+	}
 	if len(decks) == 0 {
 		fmt.Fprintln(o.Out, "No LAN announcements or EngineX consoles found.")
 	}
@@ -1865,6 +1895,7 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Backup, "userdata-backup", "", "mode B: a backup image of the deck's data partition to inject into (keeps the user's files; if omitted, a fresh partition is created)")
 	fs.StringVar(&o.Key, "key", "", "mode A: SSH private key (default ~/.ssh/id_*; password denon is also tried)")
 	fs.StringVar(&o.Password, "password", "", "mode A: SSH password for root")
+	fs.StringVar(&o.Host, "host", "", "deck IP address on the LAN (skips broadcast/subnet scan when auto-discovery cannot see the deck)")
 	fs.StringVar(&o.Repo, "repo", "Cd1s/EngineX-OS", "GitHub repository to download from")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")
 	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.3.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
