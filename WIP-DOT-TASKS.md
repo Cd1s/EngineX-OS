@@ -1,192 +1,176 @@
-# Tasks for the Dot developers (30 December)
+# Tasks for the Dot developers, third list (30 December)
 
-Base of everything: branch `test/next11-1` at `4b7dbf24e`. The list of finds is issue #610, their places in the code are in `WIP-CODE-CHECK.md` on this branch.
+Base of everything: branch `test/next11-1` at `5db46efa9`. All of your finds and patches so far are in it. The list of finds is issue #610, their places in the code are in `WIP-CODE-CHECK.md` on this branch.
 
-**How to work: each of you runs 5 Dot subtasks at the same time (6.3 Astra).** Everything below your name is yours alone. One point is one subtask; as soon as one ends, start the next, so that five are always running. When your part is empty, take a point from a colleague who has not started it, and say so in the thread.
+**Each of you runs 5 Dot subtasks at the same time (6.3 Astra).** One point is one subtask; as soon as one ends, start the next, so that five are always running. When your part is empty, take a point from a colleague who has not started it, and say so in the thread. liuqidcnx and cnx4282 are not in this list; whoever comes back takes any point nobody has started.
 
-## Rules for the repairs
-- One find, one branch `dot/610-no<number>` from the base above, one commit, `[skip ci]` in the last line of its message. No pull request, no push to `main`, `test/next11-1` or `wip/code-check`.
-- A test that fails without the repair and passes with it; show both results. The smallest change that ends the fault: no new setting, no new feature, nothing tidied up on the side.
-- Never delete or weaken a test, and do not change a helper so that a new condition passes. Hands off `docs/REGRESSION-CHECKLIST.md` and the two built `libengine-ui-hook.so`.
-- When the fault cannot happen to a DJ, or a repair would bring more risk than it takes away, write `LEFT` with the reason. That is a good result, too.
+## What it is about
+Every commit below is a repair of this check (or the correction of one) since the last base. One person has read it, most have a test of their author. That is not enough before a release: **try to break each one with a case its author did not think of, and run it.** Four questions: Was it really a fault? Does the repair do more than it should? Does it take something away that worked in 5.4.0.5 r10? Do two repairs lean on each other, so that only both together look right?
 
-## Rules for the second reading
-These repairs were made during this check and have been read by one person so far. For every commit, read the whole diff and the code around it, then try to break it with a case its author did not think of. Four questions: Was it really a fault? Does the repair do more than it should? Does it take something away that worked in 5.4.0.5 r10? Do two repairs lean on each other, so that only both together look right?
-- Verdict for each commit: `RIGHT`, `WRONG` (it does not end the fault), `OVER` (no fault, or more than needed) or `SIDE` (something else breaks). Anything but `RIGHT` needs a small test of your own that shows it on the base. **"The test suite passes" proves nothing.**
+- Verdict for each commit: `RIGHT`, `WRONG` (it does not end the fault), `OVER` (no fault, or more than needed) or `SIDE` (something else breaks). `RIGHT` says which case of your own you have run. Anything else comes with a small test that shows it on the base.
+- **"The test suite passes" proves nothing**, and neither does reading alone.
+- Say how a DJ gets there. A case that needs the same millisecond, a file nobody has, or a damaged clock is worth one line, no more.
 - Do not repair a wrong repair yourself: show it, and it goes back to its author.
+- Never delete or weaken a test. No pull request, no push to `main`, `test/next11-1` or `wip/code-check`.
 
-## What to send
-One message each in the thread when a point is finished: number or commits, verdict, branch, the two results, what you have not tested. On #610 at most one comment per person, edited in place. If you ever come upon a security hole, write about it in the Slack thread only, never on GitHub.
+One message in the thread for each finished point: commits, verdict, the two results, what you have not tested. If you ever come upon a security hole, write about it in the Slack thread only, never on GitHub.
 
+## Looked at already, and staying as it is
+`234b5ba6e`, `c37bc4df5`, `1ecb5b319`, `0680aabbf`, `3b0c600c4`, `87b6a6cd7`, `cec3ce4c1`, `5cc1d8608`, `c6fb2f1e7`, and everything #610 lists as left as it is. Not again, please.
 
-## liuqidcnx
-
-### Repairs
-- **No. 18** `tools/dvs/dvs_decoder.c`: when the table for a mirrored Serato record cannot be had (no memory), the next block uses a decoder that is not there. You have shown the crash already. One guard; no other change in the sound path.
-- **No. 19** `tools/dvs/dvs_why.h`: the two counters stop at 255, so the words "control record" can stay in the log after another sound came. Only the log is concerned: the smallest change.
-
-### Second reading
-
-1. **Check and repair of the library, its backups** (6)
-   - `1afcda848` fix(dbhealer): cap cut-off check retry interval when a verified backup exists
-   - `1f529b547` fix(dbhealer): treat readable absence in the newest backup as authoritative
-   - `7e807c01d` fix(dbhealer): the backup that the new list names stays when the folder cannot be written
-   - `d2221635a` fix(dbhealer): never cache rows with unreadable performance blobs as clean
-   - `6683e1ee8` fix(dbhealer): validate history schema version before updating internal history
-   - `a9fe81508` fix(dbhealer): do not treat placeholder overviews as finished history analysis
-
-2. **Pro DJ Link and the linked players** (6)
-   - `12b36003e` fix(prolink): do not follow tempo from a replaced linked player
-   - `ca954b1d3` fix(prolink): a computer that is MASTER can still be followed
-   - `9003af2ac` test(prolink): SYNC follows rekordbox on a computer that is MASTER
-   - `c6fb2f1e7` fix(link): avoid replaying the first seek ID after a service restart
-   - `cd4fc91d8` fix(prolink): a CDJ that is MASTER without a tempo no longer stops our deck
-   - `59f2eb4bc` fix(link): drop delayed seeks when the deck is no longer ready
-
-3. **Write-back to a rekordbox stick, its notes** (7)
-   - `48a8a1cb9` fix(rb-bridge): separate partial rating and tag write-back receipts
-   - `d136a4dfb` fix(rb-bridge): keep both exports in sync after a mixed edit is interrupted
-   - `49853cd36` fix(rb-bridge): do not write cue-fill notes during write-back preview or before settling
-   - `cec3ce4c1` fix(rb-bridge): allow gridless cue deletions only from the last committed state
-   - `a0be63682` fix(rb-bridge): compact and bound the gridless cue-fill note
-   - `4f99cbeb4` fix(rb-bridge): preserve conflicting DAT cues on gridless tracks
-   - `5cc1d8608` fix(rb-bridge): append gridless cue loads, compact lazily via fixed temp file, and self-heal oversized notes
-
-## lun
-
-### Repairs
-- **No. 104** `tools/site/release_links.py --check` must also look at the version constant from which the website builds its file names. In the same commit `edisksd_fixture.py`: in the address of the test bus only plain ASCII stays unescaped.
-- **No. 140** `cmd/enginex-installer/main.go`, about line 757: two packages with the same time: the higher `revisionOf` comes first. One line and its test.
-
-### Second reading
-
-1. **Network drives** (6)
-   - `fd8eb4e5e` fix(nas): an M4A with a leading tag stays in the library
-   - `409d1adae` fix(nas): search recovers after a slow network drive answers
-   - `9bcdf7acf` fix(nas): search finds SMB folders with a number sign or percent sign
-   - `8b29e4800` fix(nas): bad media cannot replace a cached song
-   - `c37bc4df5` fix(nas): valid M4A and AAC replacements normalize after song validation
-   - `cfdb3b576` fix(nas): reject cached and peer non-song server answers
-
-2. **Reading sound files** (5)
-   - `90c5f8a04` fix(analyzer): a WAV without channels no longer stops playback
-   - `34768d421` fix(drop): leave a drive unpinned until Wi-Fi Drop receives the first file
-   - `3f2141a66` fix(soundfile): reject WebP RIFF payloads as non-audio
-   - `5355b3f8b` fix(audioheader): preserve the MP4 box start after ID3 padding
-   - `1ecb5b319` fix(audioheader): detect MP4 boxes after arbitrary ID3 padding
-
-3. **Playing while a song comes in, Auto Mix, DVS hand-back** (4)
-   - `122e7826f` fix(auto-mix): keep a replaced deck silent after its EQ fade
-   - `f50c92a1d` fix(playback): two simultaneous loads keep separate slots and a broken song keeps reporting errors
-   - `c1910d64a` fix(dvs): keep a lone headphone cue audible on handback
-   - `8ecee7650` fix(playback): one line deadline survives retries and a truncated part keeps its head
-
-## eco
-
-### Repairs
-- **No. 33** `enginex-start-film.service` looks for `boot_film=0` only; the Web Console and the hook also take `false`. Which program of ours ever writes `false`? If none does, say so (`LEFT`); else the one word.
-- **No. 111** `pkg/webui/mods.go`, about line 79: it reads the stored Performance Mode, not the one in force when `/data` is full. One call.
-- **No. 101, the test on Windows** `tools/stems/test_drive_stems.py`, `LauncherTests.test_no_question_when_there_is_nothing_to_do`: the new line with `drive_only=True` prints nothing on Windows (GitHub run 52593825127). See how its neighbours treat Windows. If a user on Windows would see nothing, repair the program, else the test.
-
-### Second reading
-
-1. **Track Gain, first half** (5)
-   - `34038c5fe` fix(track-gain): limit timestamp-shift matching to FAT filesystems
-   - `dc6ebb12f` fix(track-gain): measure an imported guess on the first deck load
-   - `874be6cff` fix(track-gain): release old Track Gain file indexes on refresh
-   - `41ffeed57` fix(track-gain): avoid comparing every equal-size song with every other take
-   - `6c2d5db29` fix(track-gain): notice a replaced library even when its file number stays the same
-
-2. **Track Gain, second half** (3)
-   - `b18cd0c78` fix(track-gain): stop loudness backfill if the last track disappears with its drive
-   - `406a984f8` fix(track-gain): keep guessed levels off portable Track Gain copies
-   - `45152491f` fix(track-gain): read periodic Track Gain state as a locked snapshot
-
-3. **Import and moved songs** (4)
-   - `d0f0bdc5b` fix(rekordbox): decline ambiguous linked tracks on duplicate drive labels
-   - `211591975` fix(import): keep a picked folder tied to its drive
-   - `5593ec805` fix(relocate): report relocations completed before another drive was removed
-   - `eac2c5096` fix(import): do not broaden an import when its picked folder disappears
-
-## chvivik
-
-### Repairs
-- **No. 20** `tools/ui-mod/screen_gap.h`: opening the browser can be logged as a frozen screen; the counter `run` is read by another thread without being atomic; a request that comes while the time is being taken gives a negative time. Only the log is concerned: the smallest change, no new work in the drawing thread.
-- **No. 96** `engine-ui-guard`: a press on VIEW noted at an earlier start in the same power-on could count later. Can Engine start twice in one power-on with such a note left behind? If that takes something nobody does, say so (`LEFT`).
-
-### Second reading
-
-1. **Linked rekordbox lists, first half** (4)
-   - `75a2cdcab` fix(rekordbox): keep linked list replies with the library open that asked
-   - `b956210a2` fix(rekordbox): two copies of one stick in a player keep their pictures on the linked one
-   - `07d623352` fix(rekordbox): make linked list index reads wait for deck loads
-   - `ed945fe51` fix(rekordbox): recheck a gridless cue result before giving it to the deck
-
-2. **Linked rekordbox lists, second half** (4)
-   - `08646d36d` fix(rekordbox): the pictures this unit already has reach a linked list during a load, too
-   - `80db774fd` fix(rekordbox): forget a linked deck address as soon as a different owner answers
-   - `8a4546d4b` fix(rekordbox): retry starting the linked list worker after a failed start
-   - `dd5d67256` fix(rekordbox): invalidate a reopened linked library before accepting any waveform
-
-3. **Drives, the guardian, the hook** (5)
-   - `770c9cc83` fix(edisksd-hook): spare a full drive’s library when reclaiming cache space
-   - `5b6558282` fix(guardian): resume a slow scan even without enough cached songs
-   - `4d5826abd` fix(guardian): keep the pre-round backup until the song scan finishes
-   - `87d0a4505` fix(hook): keep Stems carry binding independent of rekordbox bridge
-   - `96dafac5a` fix(hook): log Stems-only hook installation distinctly
 
 ## duomi
 
-### Repairs
-- **No. 130, with No. 129** `pkg/webui/boot.go`, `bootReset`: leaving safe mode while `/data` is full: use the same way out as its two neighbours (`writeBootMarker`). With it `pkg/webui/boot_report.go`, about line 284: a lock that somebody else holds (`EWOULDBLOCK`) is no full storage, so it must not go round it through `/run`.
-- **No. 138** `pkg/webui/traktor_import.go`, about line 150, and its three neighbours: the question "is it still the same drive" comes before "does the request name a drive at all". Does our own page ever send that (`mount` together with `source=nas`)? If it does not: put the two lines in the order `traktor_folders.go` has, nothing more.
-- **No. 110** `tools/ui-mod/build_packs.py`, Deck Role: the decks of a third player are looked up only for the pair this player has now, not for the one that is being chosen. (This is QML inside ordinary Python strings: a regular expression needs `\\/` there.)
 
-### Second reading
+1. **Check and repair of the library** (9)
+   - `756960ebe` fix(relocate): guard drives by their initial mount mark when a request omits mount
+   - `e9c9cc50b` fix(enginedb): keep queued relocations on transient stat errors while dropping permanent path errors
+   - `0fd971d60` fix(dbhealer): require integrity check before queued edits when a verified snapshot exists
+   - `974dbe0f5` revert(dbhealer): keep cut-off check edit fallback with a verified backup
+   - `772680b3c` fix(enginedb): keep only failing relocations with PendingFailed so other queued edits still apply
+   - `c23195446` fix(dbhealer,enginedb): recover damaged performance rows before queued hot cues and keep edits on torn blobs
+   - `a12fefc17` fix(edisksd-hook): do not promote a torn verified note to in-use on refused eject
+   - `565c74a26` fix(enginedb): validate relocation target file, exact size, and absent old path before updating Track
+   - `f2eaa49b6` fix(guardian): a check that goes over several insertions keeps the newest copy, too
 
-1. **Stems server and worker** (5)
-   - `b44e5426b` fix(deploy): the Stems server set up by the script can make whole songs, too
-   - `e5412ab93` fix(stems-worker): validate native completion and write whole-song output fully
-   - `96ed3da09` fix(stems): allow whole-song upload cancellation between chunks
-   - `94efeaad6` fix(stems-worker): accept any non-failure native done marker
-   - `a309fbed6` fix(stems): interrupt blocked whole-song pipes on cancellation or silence
+2. **rekordbox drives: lists, rows, export.pdb** (11)
+   - `4a97b2d9a` fix(rekordbox): back off after a missing linked library ID
+   - `b71996ccd` fix(rekordbox): keep known linked library ID during refresh or retry
+   - `4f4f4215d` fix(rb-bridge): do not treat local staging ENOSPC as a full stick
+   - `199cd19dc` test(rekordbox): verify known linked library ID survives refresh and failed retry
+   - `8f2f26acc` fix(rb-bridge): preserve deliberate zero main cue on zero-offset lossless tracks
+   - `69eb65977` fix(rekordbox): a comment written back leaves the pages of export.pdb where they are
+   - `9c21714db` fix(rb-bridge): keep non-empty sm.db and stm.db when a full stick has room again
+   - `df75dcaf7` fix(rb-bridge): restore engineEmptyEntry comment and query only existing side-DB tables
+   - `47fd08d08` fix(hook): with rekordbox off, reading a song by its path does no work of its
+   - `df079d1ca` fix(rb-bridge): the unit's library stays while a changed song of it is passed over
+   - `04a23a05c` fix(rekordbox): a list's table replaced while a linked player waits is read anew
 
-2. **The start programs, Stems and copies of a song** (6)
-   - `8e2873962` revert(stems): a removal leaves Engine's job controller as it is
-   - `dacd7ba0e` fix(ui-mod): include streamed occupancy in final Stems deletion checks
-   - `a8c9afedc` fix(stems): prefer exact Stems copy paths before hard-link identity
-   - `3b0c600c4` fix(stems): accept a folder dragged from the Finder into start-stems.sh
-   - `827926145` fix(stems): list playlists on a drive without installing or loading an engine
-   - `87b6a6cd7` fix(stems): end STEMS-SD.command with an explanation when no drive has work
+3. **Auto Mix** (6)
+   - `664fa301f` fix(auto-mix): a song heard only in the headphones is not played, also before Auto Mix is chosen
+   - `86a733066` fix(auto-mix): a song started long after a transition is no late one of Continue
+   - `23813b6a2` fix(auto-mix): a deck whose channel goes to Line after it was chosen is let go
+   - `785bb3f6b` fix(auto-mix): another song on the free deck in the last moment is not brought in
+   - `fb68aba16` fix(auto-mix): a prepared song left close to its end comes in from its cue point
+   - `de1873aba` fix(auto-mix): no silence when the crossfader stays on the old side to the end
 
-## cnx4282
+## lun
 
-### Repairs
-- **No. 160** `tools/avdec/enginex-avdec.c`, about line 348: the converter is made for the first odd frame and kept for all later ones. Does the format of a song change in the middle in real files (an MP3 joined from two, an AAC that says after its first frame that it is stereo)? Make such a file with ffmpeg. If its length or pitch comes out wrong: make the converter anew when layout, format or rate change, its rest comes out first; and `slice_start + slice_count` must not overflow. If no real file does it, say so (`LEFT`).
+**First, from the last list:** The same second half of Track Gain and "Import and moved songs", the other way round: start at the end of eco's list, so that you meet in the middle.
 
-### Second reading
 
-1. **Cues between a streamed song and its Stems copy** (2)
-   - `128621bae` fix(stems): a copy returns only the pads and settings the DJ changed
-   - `527c7436b` fix(stems): the first load keeps cues when Engine owns the transaction
+1. **Track Gain** (5)
+   - `63e059fa2` fix(track-gain): create the loudness folder before saving gone tracks
+   - `350901d88` fix(track-gain): compare peak when checking whether a deck already holds the reading
+   - `f8708e6d1` fix(track-gain): promote a waiting bulk job in place when a deck loads it
+   - `11cc8ee0c` fix(track-gain): ignore scan completion from an earlier stopped backfill run
+   - `c8c4d2e0d` fix(track-gain): a reading without a peak does not replace one that has it
 
-2. **Live Stems going backwards and in loops** (6)
-   - `c28d4c8e8` fix(stems): backward cues and explicit zero loops keep the right live pieces
-   - `252c224b2` fix(stems): bound unreported backward-loop inference by resident memory
-   - `4a31bc5d9` fix(stems): prefetch the right Stems piece while playback runs in reverse
-   - `0680aabbf` fix(stems): feed live Stems from heartbeat playhead samples
-   - `cefedec2f` fix(stems): keep heartbeat extrapolation out of link-follow state
-   - `234b5ba6e` fix(stems): infer bounded backward loops regardless of telemetry
+2. **Track Info** (5)
+   - `4fbc25827` fix(track-info): serialize metadata edits so a late rejection cannot undo a newer value
+   - `03b4df951` fix(track-info): name the actual destination of a queued metadata edit
+   - `8d7f9dc4a` fix(track-info): expire unanswered metadata save lock after ten seconds
+   - `d9534d5f2` fix(track-info): let metadata edit buttons recover after timeout
+   - `e8f8ca990` test(track-info): cover metadata save 10s expiry and late reply suppression
 
-3. **A full stick, a damaged library** (7)
-   - `e8d39aa57` fix(rb-bridge): keep recovery files when a full stick has room again
-   - `5df325992` fix(rb-bridge): move the unit library over Engine’s empty Database2 files
-   - `fdfbc6662` fix(rb-bridge): keep the full-stick library until cue handover finishes
-   - `220134dd4` fix(rb-bridge): recover a cut-off journal before handing over saved cues
-   - `214da4af5` fix(rb-bridge): set aside pending edits when replacing a damaged library
-   - `d08b42705` fix(rb-bridge): require matching library identity before setting aside a damaged database
-   - `96f00930b` fix(rb-bridge): refuse set-aside only when a readable library UUID disagrees with bridge snapshots
+3. **Playing while a song comes in, Offline** (8)
+   - `d83add530` fix(offline): keep a different playing song when an earlier Offline Load lands
+   - `3f6b951c4` fix(offline): keep tap load permission when playing track identity is unknown
+   - `5f6c71638` fix(play-along): report replacement errors before EOF
+   - `d4f3dfc7d` fix(play-along): transfer file ownership to the newest song
+   - `3ae7ae16d` test(play-along): cover deck presence retry gating
+   - `dcd2c3a35` fix(offline): keep wasPlaying separate from unknown track identity
+   - `60bfa2018` fix(play-along): preserve partial audio and exclude whole files
+   - `67b1d43e7` test(offline): match wasPlaying load dispatch signature
+
+4. **Files of other programs, damaged drives** (6)
+   - `31c9b3b03` fix(id3tag): read Serato and Traktor frames behind plain-sized ID3v2.4 cover pictures
+   - `8f57f3022` fix(import): retry a dependent import after its queued source is discarded
+   - `63b940051` fix(id3tag): walk consecutive ID3v2 tags across inter-tag zero padding
+   - `bc2de4ac1` fix(apfsro): allow sparse holes longer than the container and bound dstream size fields
+   - `d18ca5bdf` fix(djay): resolve Windows drive-letter, backslash and Linux user-media track paths
+   - `52e75036d` fix(import): an import from the network does not ask for a drive in this unit
+
+## eco
+
+**First, from the last list:** `b18cd0c78`, `406a984f8`, `45152491f` (Track Gain, second half), `d0f0bdc5b`, `211591975`, `5593ec805`, `eac2c509` (import and moved songs): with a run of your own for each.
+
+
+1. **Linked players** (13)
+   - `088b5577b` fix(link): use the same track identity for both beat reporters
+   - `2e45b8d19` fix(link): ask the source player’s current deck when re-fetching a shadow waveform
+   - `38b9c2253` fix(prolink): expire stale CDJ status flags when only position packets continue
+   - `ef7d8f178` test(prolink): advance synthetic StatusAt with LastSeen in CDJ sequence test
+   - `0529dba9c` fix(prolink): hash sorted stream filenames and ignore partial downloads in CDJ stamp
+   - `187930eac` fix(link): reconcile cue names and colours independently
+   - `e53afa307` test(link): cover the reverse cue field merge
+   - `8c9576359` fix(link): check prospective deck roles against all peers
+   - `740180c04` fix(link): preserve role compatibility while checking peers
+   - `1531a17fa` style(prolink): the test of the stream folder's stamp as gofmt writes it
+   - `b545e4af3` fix(link): the decks other players hold are counted beside a conflict, too
+   - `1c51db998` fix(link): a cue the other player sets comes with its name and its colour
+   - `6aba6a4e6` fix(link): a hot cue is not undone by the answer to an older report
+
+2. **Turntables, mixer, sound files** (8)
+   - `3907cda21` fix(censor): keep Silent Cue independent of LC6000 support on PRIME 4 G2
+   - `3fa7e192d` fix(fx): keep DJ FX active when a streamed track swaps to its local Stems
+   - `7e932e6dc` fix(mixer): count right-channel output as loud during DVS handback
+   - `481af4992` fix(dvs): clear lock and guard active_def when profile activation fails
+   - `33b5bdc72` fix(dvs): decay dvs_why counters so record diagnosis clears on ordinary sound
+   - `0f7221b10` fix(dvs): a headphone cue after a silent hand-back does not wait for the speakers
+   - `73f349f78` fix(dvs): a record on another input is listened to at once after a backspin
+   - `cee08c5c0` fix(avdec): a song whose sound format changes in the middle keeps its pitch
+
+## chvivik
+
+**First, from the last list:** The first half of the linked rekordbox lists, and of "A full stick, a damaged library": set aside pending edits, matching library identity, refuse set-aside.
+
+
+1. **Stems: the maker in Track Info and its rows** (8)
+   - `e1e14cde3` fix(stems): keep the Track Info Stems maker after reinserting a drive
+   - `5fd4e822b` fix(stems): resolve high Track Info IDs on a timer outside the label binding
+   - `dfb2bdd4f` fix(stems): reject old gateway IDs colliding with TIDAL rows
+   - `661aedb85` fix(stems): decode encoded drive mounts before row checks
+   - `d6f206f19` fix(stems): guard and reset Track Info exact-ID pin outside the label binding
+   - `616f2a59c` fix(stems): match low rows to their mounted drive
+   - `8811963b4` fix(stems): normalize mounted drive names safely
+   - `843f165b4` fix(stems): the last look before a deletion knows the streamed song, too
+
+2. **Stems: the start programs on a computer** (5)
+   - `d171ddbe1` fix(stems): pick only a macOS installer for this Mac from a copied shortcut
+   - `323b9d03b` fix(stems): ignore CDPATH in start-stems.sh
+   - `558d955d7` fix(stems): allow Apple Silicon copied shortcuts to fall back to macos-amd64
+   - `b56f23bf1` fix(stems): saying what there is to do on a drive fetches nothing
+   - `e7a4c8d23` test(stems): a typed answer is only tried where the keyboard is a file
+
+3. **Stems: cues between a song and its copy** (4)
+   - `7419e04a7` fix(stems): guard first cue handover by analysis data
+   - `12f6c16f7` fix(stems): ignore cleared banks from a fresh analysis
+   - `7817db255` fix(stems): cues taken back with Engine's own transaction are carried again
+   - `9e060e686` test(stems): the cue point goes along when a first transfer is made again
+
+4. **The unit itself, Web Console, installer** (19)
+   - `ae3c96f08` fix(perf): align thermal fallback and cover all eight RK3588 cores
+   - `c3fd5aec6` fix(computer-mode): keep the VIEW window open through a busy panel handoff
+   - `37bb591ee` Revert "fix(perf): align thermal fallback and cover all eight RK3588 cores"
+   - `59312fdee` fix(perf): drop CPU full clock at 80 C to match the thermal watchdog
+   - `28c4f3e6e` test(perf): verify exact 80 C thermal edge in Minimal mode
+   - `454eb0722` fix(qmlpage): guard null or undefined throws in merged lifecycle handlers
+   - `2b5495ec6` fix(settings): keep old decks compatible with empty copies
+   - `7c049d1ed` fix(relay): keep relative page, form and language links under /enginex
+   - `e657c2cd9` fix(hook): each way of the song binding names its own switch
+   - `7b7da971a` fix(hook): fix screen_gap browser false positive, timestamp order and atomic streak
+   - `0ffbb89a9` fix(relay): stop counting unknown session polls against new-session quota
+   - `ac151381f` fix(hook): a gap of the screen that nobody has looked into is still written down
+   - `c9ebcac90` fix(boot): safe mode can be left from the Web Console while the memory is full
+   - `9e0fab173` fix(installer): of two packages with the same time the later revision comes first
+   - `836a5cf3d` fix(relay): keep only http and https consoleUrl values with a host
+   - `8787de32a` fix(site): the check of the download links looks at the version the file names are made from
+   - `999f47331` fix(mods): while the memory is full a Mod goes by the Performance Mode in force
+   - `6ae81d922` fix(installer): a deck in another part of a larger home network is found (#613)
+   - `a896f84c6` fix(webui): a network drive has one folder of its own beside the drives
+
 
 ## When everything above is done
-Look for new faults, but only for the serious kind: the music stops or jumps, a song's cues, loops or grid are lost, a drive or a library is damaged, a unit does not start. Places that were read less often than the rest: `tools/ui-mod/rekordbox_browse.h`, `tools/dvs/`, `pkg/bridge/`, `pkg/prolink/`. Each one with a test that fails on the base. Not again: everything that #610 lists as left as it is.
+Look for new faults, but only for the serious kind: the music stops or jumps, a song's cues, loops or grid are lost, a drive or a library is damaged, a unit does not start. Places that were read less often than the rest: `tools/ui-mod/rekordbox_browse.h`, `tools/dvs/`, `pkg/bridge/`, `pkg/prolink/`. Each one with a test that fails on the base, and with the steps by which a DJ gets there.
 
