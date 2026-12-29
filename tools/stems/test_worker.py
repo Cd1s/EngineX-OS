@@ -18,6 +18,61 @@ from render import run
 WORKER_PY = str(Path(__file__).with_name('worker.py'))
 
 class WorkerTests(unittest.TestCase):
+    def test_whole_track_protocol_survives_short_stdout_writes(self):
+        class ShortWriter(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:17])
+
+        class FakeEncoder:
+            def session(self):
+                return b'S' + b's' * 39
+
+            def encode(self, chunk):
+                return [b'P' + b'p' * 70]
+
+            def finish(self):
+                return [b'E' + b'e' * 15]
+
+        x = np.random.default_rng(25).normal(0, .01, (2, 4097)).astype('<f4')
+        req = b'numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n'
+        for off in range(0, x.shape[-1], 1024):
+            b = x[:, off:off+1024]
+            req += b'action=block\nnumSamples=%d\n\n' % b.shape[-1] + np.ascontiguousarray(b).tobytes()
+        req += b'action=done\n\n'
+        for threaded in ('0', '1'):
+            for encoder in (None, FakeEncoder()):
+                with self.subTest(threaded=threaded, aac=encoder is not None):
+                    out = ShortWriter()
+                    with mock.patch.object(worker, 'engine_encoder', return_value=encoder), \
+                         mock.patch.object(worker, '_aac_mode', return_value=0), \
+                         mock.patch.dict(os.environ, {'STEMS_ENCODE_THREAD': threaded}):
+                        serve(Input(io.BytesIO(req)), out)
+                    stream = io.BytesIO(out.getvalue())
+                    replies, audio, aac = [], [], []
+                    while (h := header_read(stream)) is not None:
+                        if b'returnFrames' in h:
+                            n = int(h[b'returnFrames'])
+                            replies.append(n)
+                            audio.append(np.frombuffer(worker.read_exact(stream, n*8*4), '<f4').reshape(4, 2, n))
+                        if b'aac' in h:
+                            aac.append(bytes(worker.read_exact(stream, int(h[b'aac']))))
+                    self.assertEqual(replies[-1], 0)
+                    y = np.concatenate(audio, axis=2)
+                    self.assertEqual(y.shape, (4, 2, x.shape[-1]))
+                    np.testing.assert_allclose(y.sum(axis=0), x, atol=2e-6)
+                    if encoder is not None:
+                        self.assertEqual(aac[0], encoder.session())
+                        self.assertEqual(aac[-1], encoder.finish()[0])
+                        self.assertTrue(all(p == encoder.encode(None)[0] for p in aac[1:-1]))
+                        self.assertGreater(len(aac), 2)
+
+    def test_zero_progress_stdout_write_is_failure(self):
+        class ZeroWriter(io.BytesIO):
+            def write(self, data):
+                return 0
+        with self.assertRaises(BrokenPipeError):
+            worker.header_write(ZeroWriter(), session='test')
+
     def test_cpu_thread_setting_honours_explicit_and_omp_limits(self):
         class FakeTorch:
             def __init__(self):

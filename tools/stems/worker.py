@@ -179,8 +179,18 @@ def header_read(stream):
         fields[key] = value
 
 
+def write_all(stream, data):
+    """Write one protocol record completely, even to an unbuffered pipe."""
+    view = memoryview(data)
+    while view:
+        n = stream.write(view)
+        if not n or n < 0:
+            raise BrokenPipeError('short stems write')
+        view = view[n:]
+
+
 def header_write(stream, **fields):
-    stream.write(b''.join(str(k).encode() + b'=' + str(v).encode() + b'\n'
+    write_all(stream, b''.join(str(k).encode() + b'=' + str(v).encode() + b'\n'
                           for k, v in fields.items()) + b'\n')
     stream.flush()
 
@@ -1100,7 +1110,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
 
     def write_output(data, flush=True):
         with output_lock:
-            dst.write(data)
+            write_all(dst, data)
             if flush:
                 dst.flush()
 
@@ -1112,7 +1122,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                 with encoder_lock:
                     encoder_last_end[0] = pts + dur
             header_write(dst, aac=len(message))
-            dst.write(message)
+            write_all(dst, message)
             if flush or flushing[0]:
                 dst.flush()
 
@@ -1567,7 +1577,7 @@ def serve(src, dst, backend='hpss'):
                 pts, dur = struct.unpack_from('<qq', message, 8)
                 encoder_last_end[0] = pts + dur
             header_write(dst, aac=len(message))
-            dst.write(message)
+            write_all(dst, message)
             if flushing[0]:
                 dst.flush()
 
@@ -1600,7 +1610,7 @@ def serve(src, dst, backend='hpss'):
                 header_write(dst, returnFrames=chunk.shape[-1], pcm=0)
             else:
                 header_write(dst, returnFrames=chunk.shape[-1])
-                dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
+                write_all(dst, chunk.astype('<f4', copy=False).tobytes(order='C'))
             if flushing[0]:
                 dst.flush()
         clock['send'] += time.monotonic() - t
