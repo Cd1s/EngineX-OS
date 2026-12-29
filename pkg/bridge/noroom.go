@@ -359,5 +359,5 @@ func HandOver(ctx context.Context, mount string, o MountOptions) (done bool, err
 		defer cancel()
 	}
 	res, skipped, err := writeBackCues(ctx, mount, WriteBackOptions{SkipPreparingCheck: true})
-	return err == nil && skipped == "" && res.PendingTargets == 0 && res.PendingSettle == 0, err
+	return err == nil && skipped == "" && res.PendingTargets == 0 && res.PendingSettle == 0 && res.DeferredTracks == 0, err
 }

@@ -597,3 +597,26 @@ func TestTrackGainRefindPassBesideTheQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackGainRefindDropsOldNegativeCache(t *testing.T) {
+	f := newTdFix(t, 1)
+	d := f.deck(t, "refind")
+	f.measure(t, d, 1, -11)
+	// This match seeds the normal refind bookkeeping. Checking an already heard guess cannot start a pass.
+	job := &trackGainJob{key: trackGainKey{uuid: tdUUID, id: 1}, file: f.files[1]}
+	stamp := tdStamp(t, f.files[1])
+	record := d.s.trackGainRefind(job, stamp)
+	record(analyzer.FileLoudness{LUFS: -44, PeakDB: -1}) // different sound: initializes state, but does not start background work
+	r := &d.s.refind
+	d.s.trackGainRefindPass(t.Context(), func() bool { return true }, tdUUID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.nothing) != 1 {
+		t.Fatalf("zero-work pass did not record its result: %d", len(r.nothing))
+	}
+	r.at = time.Now().Add(-2 * trackGainRefindFresh)
+	d.s.loudnessFilesLocked()
+	if len(r.nothing) != 0 {
+		t.Fatalf("refreshed readings still retain %d negative results from the old index", len(r.nothing))
+	}
+}

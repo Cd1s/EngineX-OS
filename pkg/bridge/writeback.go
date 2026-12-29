@@ -93,6 +93,7 @@ type WriteBackResult struct {
 	Changes           []WriteBackTrackDiff `json:"changes,omitempty"`
 	FilesUpdated      int                  `json:"filesUpdated"`
 	PendingTargets    int                  `json:"pendingTargets,omitempty"`
+	DeferredTracks    int                  `json:"deferredTracks,omitempty"` // candidates not fully compared this pass
 	OneLibraryUpdated bool                 `json:"oneLibraryUpdated"`
 	SkippedReason     string               `json:"skippedReason,omitempty"`
 	BackupDir         string               `json:"backupDir,omitempty"`
@@ -1132,6 +1133,7 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 			cs.insync[row.key] = n
 		} else {
 			allResolved = false
+			p.res.DeferredTracks++
 		}
 	}
 	if len(changes) > 0 {

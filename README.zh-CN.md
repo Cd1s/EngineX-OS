@@ -800,6 +800,8 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 
 EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。
 
+不花钱也能帮忙：在 GitHub 点一颗 Star，其他 DJ 会更容易找到 EngineX。
+
 <a href="https://enginexdj.com/?lang=s#support"><img src="./docs/assets/support/zh-CN/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
 <a href="https://enginexdj.com/?lang=s#support/wechat"><img src="./docs/assets/support/zh-CN/wechat.png" width="250" alt="微信赞赏: 用微信扫一扫"></a>
 <a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/zh-CN/binance.png" width="250" alt="币安支付: ID 565380652"></a>

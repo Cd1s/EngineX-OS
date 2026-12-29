@@ -458,6 +458,60 @@ func TestStarsWriteBackThroughAPull_567(t *testing.T) {
 	}
 }
 
+func TestMixedTagsAndStarsWriteBackThroughAPull_567(t *testing.T) {
+	mount := bothLibraries(t, [5]byte{3, 5, 0, 4, 2})
+	writeBack(t, mount)
+	onUnit(t, mount, 1, 100)
+	db := openStickDB(t, mount)
+	_, err := db.Exec(`UPDATE Track SET comment='Peak hour' WHERE pdbImportKey IN (1,101)`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, stage := filepath.Dir(mount), os.Getenv(rbstate.StageEnv)
+	var cuts []string
+	writeBackCut = func(step string) {
+		at := filepath.Join(base, fmt.Sprintf("mixed-cut-%d", len(cuts)))
+		copyTree(t, mount, filepath.Join(at, "stick"))
+		if _, err := os.Stat(stage); err == nil {
+			copyTree(t, stage, filepath.Join(at, "stage"))
+		}
+		cuts = append(cuts, step)
+	}
+	defer func() { writeBackCut = func(string) {} }()
+	r := writeBack(t, mount)
+	writeBackCut = func(string) {}
+	if r.FilesUpdated != 2 || !slices.Contains(cuts, "renamed "+filepath.Join(mount, starsOne)) ||
+		!slices.Contains(cuts, "renamed "+filepath.Join(mount, starsPDB)) {
+		t.Fatalf("did not exercise both publications: %+v, cuts=%v", r, cuts)
+	}
+	want := []int{5, 5, 0, 4, 2}
+	for i, step := range cuts {
+		at := filepath.Join(base, fmt.Sprintf("mixed-cut-%d", i))
+		t.Setenv(rbstate.StageEnv, filepath.Join(at, "stage"))
+		again := filepath.Join(at, "stick")
+		CleanWriteBackLeftovers(again)
+		mountNow(t, again, MountOptions{OnDemand: true})
+		writeBack(t, again)
+		lib, err := rekordbox.ReadPDB(filepath.Join(again, starsPDB))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var classicComment string
+		for _, tr := range lib.Tracks {
+			if tr.ID == 1 {
+				classicComment = tr.Comment
+			}
+		}
+		pdb, one := pdbStarsOf(t, again), oneStarsOf(t, again)
+		oneComment := oneRows(t, again)[1]["djComment"]
+		if !slices.Equal(pdb, want) || !slices.Equal(one, want) || classicComment != "Peak hour" || oneComment != "Peak hour" {
+			t.Errorf("cut %d (%s): classic=%v %q, OneLibrary=%v %q; want %v and Peak hour in both", i, step, pdb, classicComment, one, oneComment, want)
+		}
+	}
+	t.Logf("checked %d interruption points", len(cuts))
+}
+
 func TestPartialStarsWriteKeepsIndependentTags(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

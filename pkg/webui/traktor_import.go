@@ -180,10 +180,12 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		Budget:    traktorImportBudget,
 		Pace:      traktorPace,
 	}
-	// A folder picked with Browse may begin or end with a space; a typed one is trimmed.
-	folder := q.Get("folder")
-	if st, err := os.Stat(filepath.Join(driveDir, folder)); filepath.IsAbs(folder) || err != nil || !st.IsDir() {
-		folder = strings.TrimSpace(folder)
+	// A Browse choice is exact, even if the folder disappeared. Older clients may still send an untrimmed typed path.
+	folder, exactFolder := q.Get("folder"), q.Get("folderExact") == "1"
+	if !exactFolder {
+		if st, err := os.Stat(filepath.Join(driveDir, folder)); filepath.IsAbs(folder) || err != nil || !st.IsDir() {
+			folder = strings.TrimSpace(folder)
+		}
 	}
 	if folder != "" {
 		if !filepath.IsAbs(folder) {
@@ -193,6 +195,12 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		if rel, err := filepath.Rel(driveDir, folder); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			fail(w, http.StatusBadRequest, errors.New("the folder is not on this drive"))
 			return
+		}
+		if exactFolder {
+			if st, err := os.Stat(folder); err != nil || !st.IsDir() {
+				fail(w, http.StatusNotFound, errFolderGone)
+				return
+			}
 		}
 		opts.Folder = folder
 	}

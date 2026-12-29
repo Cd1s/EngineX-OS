@@ -113,13 +113,9 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 			}
 		}
 	}
-	// The next insert reads a track that both libraries hold from OneLibrary (BuildView). When export.pdb gets no tags it is
-	// replaced first: pulled between the two, the stick is still read with the stars from before, so the DJ's are written again.
-	kinds := []rbstate.LibraryKind{rbstate.OneLibrary, rbstate.DeviceLibrary}
-	if len(pdbMeta) == 0 {
-		kinds = []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary}
-	}
-	for _, kind := range kinds {
+	// The next insert reads shared tracks from OneLibrary (BuildView). Replace export.pdb first so an interruption
+	// between the two leaves the old baseline in OneLibrary and the next pass still sees the DJ's edit.
+	for _, kind := range []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary} {
 		edits := len(pdbMeta) + len(pdbStars)
 		if kind == rbstate.OneLibrary {
 			edits = len(oneCues) + len(oneMeta) + len(oneGrids) + len(oneStars)

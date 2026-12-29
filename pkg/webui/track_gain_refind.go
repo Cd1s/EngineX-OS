@@ -39,9 +39,9 @@ type trackGainRefindState struct {
 	roots   string                  // ...these drives,
 	imports int64                   // ...this analyzer.LoudnessImports
 	at      time.Time
-	points  map[string]int                     // library uuid -> songs that were old acquaintances
-	running map[string]bool                    // library uuid -> its pass is on
-	nothing map[string]*analyzer.LoudnessFiles // library uuid -> the readings with which its last pass found nothing
+	points  map[string]int  // library uuid -> songs that were old acquaintances
+	running map[string]bool // library uuid -> its pass is on
+	nothing map[string]bool // library uuid -> no matches in the current file index
 }
 
 // trackGainRefind looks for older readings of job's file, which is about to be measured. What it gives is told the new one.
@@ -67,10 +67,10 @@ func (s *Server) trackGainRefind(job *trackGainJob, st analyzer.FileStamp) func(
 			}
 		}
 		if r.points == nil {
-			r.points, r.running, r.nothing = map[string]int{}, map[string]bool{}, map[string]*analyzer.LoudnessFiles{}
+			r.points, r.running, r.nothing = map[string]int{}, map[string]bool{}, map[string]bool{}
 		}
 		r.points[uuid] = max(r.points[uuid]+n, -trackGainRefindPoints)
-		start := r.points[uuid] >= trackGainRefindPoints && !r.running[uuid] && r.nothing[uuid] != r.files
+		start := r.points[uuid] >= trackGainRefindPoints && !r.running[uuid] && !r.nothing[uuid]
 		if start {
 			r.points[uuid], r.running[uuid] = 0, true
 		}
@@ -93,6 +93,7 @@ func (s *Server) loudnessFilesLocked() *analyzer.LoudnessFiles {
 	key, imports := strings.Join(roots, "\x00"), analyzer.LoudnessImports()
 	if r.files == nil || r.roots != key || r.imports != imports || time.Since(r.at) > trackGainRefindFresh {
 		r.files, r.roots, r.imports, r.at = analyzer.LoadLoudnessFiles(roots...), key, imports, time.Now()
+		clear(r.nothing)
 	}
 	return r.files
 }
@@ -214,7 +215,9 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 	}
 	if total == 0 && old != nil {
 		r.mu.Lock()
-		r.nothing[uuid] = old
+		if old == r.files {
+			r.nothing[uuid] = true
+		}
 		r.mu.Unlock()
 	}
 }

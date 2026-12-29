@@ -800,6 +800,8 @@ If something does not work, open an issue on GitHub with your model and version 
 
 EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps.
 
+Helping costs nothing, too: a star on GitHub makes it easier for other DJs to find EngineX.
+
 <a href="https://enginexdj.com/?lang=e#support"><img src="./docs/assets/support/en/kofi.png" width="250" alt="Ko-fi: Support now"></a>
 <a href="https://enginexdj.com/?lang=e#support/wechat"><img src="./docs/assets/support/en/wechat.png" width="250" alt="WeChat Pay: Scan with WeChat"></a>
 <a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/en/binance.png" width="250" alt="Binance Pay: ID 565380652"></a>

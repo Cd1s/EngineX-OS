@@ -33,7 +33,8 @@ window.ENGINEX_INTRO = {
   },
   "cta": {
     "download": { "s": "下载 {v}", "t": "下載 {v}", "e": "Download {v}" },
-    "guide": { "s": "使用指南", "t": "使用指南", "e": "User guide" }
+    "guide": { "s": "使用指南", "t": "使用指南", "e": "User guide" },
+    "star": { "s": "在 GitHub 点 Star", "t": "在 GitHub 按 Star", "e": "Star on GitHub" }
   },
   "hero": {
     "video": "fourdecks",
@@ -712,6 +713,11 @@ window.ENGINEX_INTRO = {
         "s": "EngineX OS 免费、开源。如果你用得开心，欢迎支持它的开发。",
         "t": "EngineX OS 免費、開源。如果你用得開心，歡迎支持它的開發。",
         "e": "EngineX OS is free and open source. If you enjoy using it, consider supporting its development."
+      },
+      "star": {
+        "s": "不花钱也能帮忙：在 GitHub 点一颗 Star，其他 DJ 会更容易找到 EngineX。",
+        "t": "不花錢也能幫忙：在 GitHub 按一顆 Star，其他 DJ 會更容易找到 EngineX。",
+        "e": "Helping costs nothing, too: a star on GitHub makes it easier for other DJs to find EngineX."
       },
       "panel": {
         "form": { "s": "Ko-fi 支持表单", "t": "Ko-fi 支持表單", "e": "Ko-fi form" },

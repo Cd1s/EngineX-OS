@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,44 @@ func TestTraktorImportFromTheConsole(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(s.mediaRoot(), drive, "Music", "a.mp3"))
 	if err != nil || !bytes.Equal(b, mp3) {
 		t.Fatal("the MP3 changed")
+	}
+}
+
+func TestTraktorDoesNotTrimAMissingPickedFolder(t *testing.T) {
+	for _, name := range []string{" Music", " "} {
+		t.Run(url.QueryEscape(name), func(t *testing.T) {
+			s, drive, _ := traktorServer(t)
+			root := filepath.Join(s.mediaRoot(), drive)
+			picked := filepath.Join(root, name)
+			if err := os.Mkdir(picked, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if code, v := traktorCall(t, s.handleTraktorSettings, http.MethodPost, "/api/traktor", `{"enabled":true}`); code != http.StatusOK {
+				t.Fatalf("enable: %d %v", code, v)
+			}
+			q := url.Values{"drive": {drive}, "mount": {s.mountOf(root)}, "folder": {name}}
+			if code, v := traktorCall(t, s.handleTraktorFolders, http.MethodGet, "/api/traktor/folders?"+q.Encode(), ""); code != http.StatusOK {
+				t.Fatalf("browse: %d %v", code, v)
+			}
+			if err := os.Remove(picked); err != nil {
+				t.Fatal(err)
+			}
+			q.Set("overwrite", "1")
+			q.Set("folderExact", "1")
+			code, v := traktorCall(t, s.handleTraktorImport, http.MethodPost, "/api/traktor/import?"+q.Encode(), "")
+			if code != http.StatusNotFound || v["error"] != errFolderGone.Error() {
+				t.Errorf("the missing folder %q was not rejected: %d %v", name, code, v)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(root, "Engine Library", "Database2", "m.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var rows int
+			if err := db.QueryRow(`SELECT count(*) FROM PerformanceData WHERE trackId=1 AND length(quickCues)>0`).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("the untouched Music folder: cue rows %d, %v", rows, err)
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ package webui
 // dryRun:false only previews; applying backs m.db up first (enginedb.Relocate).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -41,6 +42,10 @@ type relocateDrive struct {
 }
 
 func (s *Server) relocate(w http.ResponseWriter, r *http.Request) {
+	s.relocateWith(w, r, enginedb.Relocate)
+}
+
+func (s *Server) relocateWith(w http.ResponseWriter, r *http.Request, run func(context.Context, enginedb.RelocateOptions) (enginedb.RelocateResult, error)) {
 	var in relocateRequest
 	if !input(w, r, &in) {
 		return
@@ -83,22 +88,25 @@ func (s *Server) relocate(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx := r.Context()
 		mount := s.mountOf(d.root)
+		var err error
 		if selected != nil {
 			want, ok := selected[d.name]
 			if !ok {
 				continue
 			}
-			var err error
 			ctx, err = s.guardMount(ctx, d.root, &want)
-			if err != nil {
+		}
+		var res enginedb.RelocateResult
+		if err == nil {
+			res, err = run(ctx, enginedb.RelocateOptions{Root: d.root, DryRun: dry})
+		}
+		if errors.Is(err, errDriveChanged) {
+			if len(out) == 0 {
 				refuseChangedDrive(w)
 				return
 			}
-		}
-		res, err := enginedb.Relocate(ctx, enginedb.RelocateOptions{Root: d.root, DryRun: dry})
-		if errors.Is(err, errDriveChanged) {
-			refuseChangedDrive(w)
-			return
+			out = append(out, relocateDrive{Name: d.name, Mount: mount, Error: "This drive was removed or changed. Remaining drives were not processed."})
+			break
 		}
 		item := relocateDrive{Name: d.name, Mount: mount, RelocateResult: res}
 		if err != nil {

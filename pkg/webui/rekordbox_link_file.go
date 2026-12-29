@@ -73,7 +73,8 @@ func volumeNameOK(volume string) bool {
 // volumeFile is the file inside a drive of this deck, by the name Engine gives the drive on the network. There a real unit
 // writes the socket behind the label ("KDATA (USB 2)"), which the folder of the mount does not have. The folder with just
 // that name comes first: a label can end like that itself. Then the one with the label, or of two drives with one label
-// (the second one's folder has a number behind it) the only one that has the file. With two possible files, Engine reads its own.
+// (the second one's folder has a number behind it) the one that has the file. Two copies of one stick hold the same file: either will do.
+// Two different files by one name: nobody here can tell them apart, and no picture is better than another song's.
 func (s *Server) volumeFile(volume, inside string) string {
 	root := s.onDemandMediaRoot()
 	file := filepath.Join(root, volume, inside)
@@ -96,12 +97,19 @@ func (s *Server) volumeFile(volume, inside string) string {
 		if !regularAudioFile(other) {
 			continue
 		}
-		if file != "" {
+		if file == "" {
+			file = other
+		} else if !sameSize(file, other) {
 			return "" // mount suffixes are not socket IDs, and the request has no track identity
 		}
-		file = other
 	}
 	return file
+}
+
+func sameSize(a, b string) bool {
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	return errA == nil && errB == nil && x.Size() == y.Size()
 }
 
 // peerFileKey is where a deck that has no RekordboxPeerFileRoute is remembered as such, apart from the row fill's note.
