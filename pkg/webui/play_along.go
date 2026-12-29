@@ -213,7 +213,7 @@ func (a *alongSongs) playing(path string) *alongSong {
 	var over, current *alongSong // prefer the newest live download when names overlap
 	for _, x := range a.songs {
 		x.mu.Lock()
-		it, lost := !x.whole && slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
+		it, lost := slices.ContainsFunc(x.names, func(n string) bool { return filepath.Base(n) == filepath.Base(path) }), x.lost
 		x.mu.Unlock()
 		if it && !lost && (current == nil || x.asked.After(current.asked)) {
 			current = x
@@ -931,8 +931,8 @@ func (x *alongSong) puts(name string, id int64) bool {
 		return false
 	}
 	x.a.mu.Lock()
+	defer x.a.mu.Unlock()
 	page := x.a.livePage()
-	x.a.mu.Unlock()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if page == nil || x.refuse || x.lost || x.hidden == "" {
@@ -961,8 +961,22 @@ func (x *alongSong) puts(name string, id int64) bool {
 	if !slices.Contains(x.ids, id) {
 		x.ids = append(x.ids, id)
 	}
+	x.claim(name, id)
 	log.Printf("stream-sync: play-along: track=%d provider=%s kind=%s here=%d of=%d", id, x.ref.track.Provider, x.head.Format, x.here, x.size)
 	return true
+}
+
+// claim gives a file name and row to this song. The caller holds a.mu and x.mu.
+func (x *alongSong) claim(name string, id int64) {
+	for _, other := range x.a.songs {
+		if other == x {
+			continue
+		}
+		other.mu.Lock()
+		other.names = slices.DeleteFunc(other.names, func(n string) bool { return filepath.Base(n) == filepath.Base(name) })
+		other.ids = slices.DeleteFunc(other.ids, func(old int64) bool { return old == id })
+		other.mu.Unlock()
+	}
 }
 
 // engineGone: the Engine of page has ended. Under alongSongs.mu.

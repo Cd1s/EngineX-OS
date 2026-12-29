@@ -862,6 +862,30 @@ func TestAlongBeforeEngineGivesUp(t *testing.T) {
 	}
 }
 
+func TestAlongOtherFileErrorPrecedesEOF(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.mp3")
+	newPath := filepath.Join(dir, "new.mp3")
+	old := bytes.Repeat([]byte("a"), 100_000)
+	if err := os.WriteFile(oldPath, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, bytes.Repeat([]byte("b"), 100_000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newAlongSource()
+	a.comes(oldPath, 300_000)
+	r := a.reader(t.Context())
+	buf := make([]byte, 100_000)
+	if n, err := r.Read(buf); n != len(buf) || err != nil {
+		t.Fatalf("first read %d %v", n, err)
+	}
+	a.comes(newPath, 100_000)
+	if _, err := r.Read(make([]byte, 1)); !errors.Is(err, errAlongOther) {
+		t.Fatalf("retry result=%v, want errAlongOther", err)
+	}
+}
+
 // A DJ changes their mind twice: the song was let go of, and is loaded again while its download still runs. The deck does not wait for the
 // last byte, and nothing is downloaded a second time.
 func TestAlongASongThatIsWantedAgain(t *testing.T) {
@@ -1178,5 +1202,54 @@ func TestAlongBrokenSongStillOpen(t *testing.T) {
 	}
 	if n, err := u.read(f, make([]byte, 256)); err != errHookEIO {
 		t.Fatalf("open deck got %d bytes, %v after expiry", n, err)
+	}
+}
+
+func TestAlongNewSongOwnsNameAndID(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "same.mp3")
+	if err := os.WriteFile(name, []byte("new song"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := &alongSong{names: []string{name}, ids: []int64{7}, lost: true}
+	newSong := &alongSong{names: []string{name}, ids: []int64{7}, whole: true, asked: time.Now()}
+	a := &alongSongs{songs: map[string]*alongSong{"old": old, "new": newSong}}
+	old.a, newSong.a = a, a
+	a.mu.Lock()
+	newSong.mu.Lock()
+	newSong.claim(name, 7)
+	newSong.mu.Unlock()
+	a.mu.Unlock()
+	if len(old.names) != 0 || len(old.ids) != 0 {
+		t.Fatalf("old song still owns name or ID: names=%v ids=%v", old.names, old.ids)
+	}
+	if got := a.playing(name); got != newSong {
+		t.Fatalf("playing song = %p, want replacement %p", got, newSong)
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatalf("replacement file was removed by old ownership: %v", err)
+	}
+}
+
+func TestAlongHasDeckOnlyWhileSongIsWanted(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		left bool
+		lost bool
+		want bool
+	}{
+		{"on a deck", false, false, true},
+		{"left every deck", true, false, false},
+		{"lost from every deck", false, true, false},
+		{"no deck name", false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := &alongSong{names: []string{"/downloads/song.mp3"}, left: c.left, lost: c.lost}
+			if c.name == "no deck name" {
+				x.names = nil
+			}
+			if got := x.hasDeck(); got != c.want {
+				t.Fatalf("hasDeck() = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
