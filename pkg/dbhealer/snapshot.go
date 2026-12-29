@@ -594,16 +594,19 @@ func writeJSONAtomic(path string, v any, perm os.FileMode) error {
 	return nil
 }
 
-func writeSnapshotManifestAtomic(mount string, manifest dbSnapshotManifest) error {
+// writeSnapshotManifestAtomic reports whether the manifest rename became visible,
+// even if the subsequent directory sync fails. Callers must then retain any
+// generation the new manifest references, since either manifest may survive a crash.
+func writeSnapshotManifestAtomic(mount string, manifest dbSnapshotManifest) (renamed bool, err error) {
 	raw, err := json.Marshal(manifest)
 	if err != nil {
-		return err
+		return false, err
 	}
 	dir := snapshotDir(mount)
 	tmpMeta := filepath.Join(dir, ".m.db.meta.tmp")
 	f, err := os.OpenFile(tmpMeta, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, werr := f.Write(raw)
 	serr := f.Sync()
@@ -611,18 +614,18 @@ func writeSnapshotManifestAtomic(mount string, manifest dbSnapshotManifest) erro
 	if werr != nil || serr != nil || cerr != nil {
 		_ = os.Remove(tmpMeta)
 		if werr != nil {
-			return werr
+			return false, werr
 		}
 		if serr != nil {
-			return serr
+			return false, serr
 		}
-		return cerr
+		return false, cerr
 	}
 	if err := os.Rename(tmpMeta, snapshotMetaPath(mount)); err != nil {
 		_ = os.Remove(tmpMeta)
-		return err
+		return false, err
 	}
-	return syncDirFn(dir)
+	return true, syncDirFn(dir)
 }
 
 func loadSnapshotMeta(mount string) (dbSnapshotMeta, bool) {
@@ -2168,7 +2171,7 @@ func persistDeletionFence(mount string, manifest dbSnapshotManifest, uuidVal str
 	}
 	updated.MinAutoRestoreGen = minGen
 	updated.DeletionFenceUUID = uuidVal
-	if err := writeSnapshotManifestAtomic(mount, updated); err != nil {
+	if _, err := writeSnapshotManifestAtomic(mount, updated); err != nil {
 		if r != nil {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("confirmed deletion accepted (%d tracks, %d playlists) but deletion fence could not be persisted: %v",
 				stats.Tracks, stats.Playlists, err))
@@ -2416,7 +2419,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 					updated.Populated = cloneSnapshotMeta(updated.Populated)
 					updated.Populated.SongsPartial = false
 				}
-				_ = writeSnapshotManifestAtomic(mount, updated)
+				_, _ = writeSnapshotManifestAtomic(mount, updated)
 			}
 			return
 		}
@@ -2621,8 +2624,13 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		newManifest.Populated = cloneSnapshotMeta(manifest.Populated)
 	}
 
-	if err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
-		_ = os.Remove(genPath)
+	if renamed, err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
+		// Once the manifest was renamed, its directory sync can fail even
+		// though it already references genPath. Do not delete that generation
+		// or garbage-collect older ones until publication succeeds durably.
+		if !renamed {
+			_ = os.Remove(genPath)
+		}
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
 		}
