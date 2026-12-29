@@ -13,7 +13,6 @@ import (
 // The first four bytes of sound files of the kinds we know, and the names of the boxes that an MP4 or QuickTime file can begin with.
 var (
 	soundStarts = []string{"fLaC", "OggS", "RIFF", "RF64", "BW64", "RIFX", "riff", "FORM", "APET", "ADIF"}
-	mp4Starts   = []string{"ftyp", "styp", "moov", "mdat", "wide", "free", "skip", "pnot"}
 )
 
 // soundScan is how far behind the leading tags the first frame of an MP3 is looked for.
@@ -41,19 +40,10 @@ func BeginsAsSound(r io.ReadSeeker, size int64) bool {
 	if n < 8 {
 		return false
 	}
-	if at > 0 {
-		// After ID3, SkipID3Seeker can count the first one to four
-		// bytes of an MP4 box length as zero padding.
-		for i := range 4 {
-			if slices.Contains(mp4Starts, string(b[i:i+4])) {
-				return true
-			}
-		}
-	}
 	switch {
 	case n >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
 		return false
-	case slices.Contains(soundStarts, string(b[:4])), slices.Contains(mp4Starts, string(b[4:8])):
+	case slices.Contains(soundStarts, string(b[:4])), slices.Contains(audioheader.MP4Starts, string(b[4:8])):
 		return true
 	case b[0] == 0xff && b[1]&0xe0 == 0xe0 && b[1]&0x06 != 0x06: // an MPEG frame of layer II or III, or AAC with its own heads
 		return true

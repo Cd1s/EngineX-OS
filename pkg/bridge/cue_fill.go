@@ -50,10 +50,12 @@ func cuesOnly(tr *rbstate.Track, perf enginedb.Performance, rgb []byte, err erro
 }
 
 // cuesFilledName is the note beside m.db, one JSON object a line.
-const cuesFilledName = ".rb-cues-filled"
-const cuesFilledLimit int64 = 1 << 20
-
-var errCuesFilledTooLarge = errors.New("cue-fill note exceeds size limit")
+const (
+	cuesFilledName       = ".rb-cues-filled"
+	cuesFilledTempName   = ".rb-cues-filled.new"
+	cuesFilledCompactMin = 256 << 10
+	cuesFilledReadLimit  = 16 << 20
+)
 
 type cueState struct {
 	UUID    string `json:"u"`
@@ -80,34 +82,25 @@ func lockCueDir(dir string) (*os.File, error) {
 	return f, nil
 }
 
-func readCuesFilled(dir string) ([]byte, error) {
+func readCuesFilled(dir string) (b []byte, size int64, ok bool) {
 	path := filepath.Join(dir, cuesFilledName)
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, true
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	if st.Size() > cuesFilledLimit {
-		return nil, errCuesFilledTooLarge
+	if err != nil || !st.Mode().IsRegular() || st.Size() > cuesFilledReadLimit {
+		return nil, 0, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, false
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, cuesFilledLimit+1))
-	if err != nil {
-		return nil, err
+	b, err = io.ReadAll(io.LimitReader(f, cuesFilledReadLimit+1))
+	if err != nil || int64(len(b)) > cuesFilledReadLimit {
+		return nil, 0, false
 	}
-	if int64(len(b)) > cuesFilledLimit {
-		return nil, errCuesFilledTooLarge
-	}
-	return b, nil
+	return b, st.Size(), true
 }
 
 func parseCueStates(b []byte, uuid string) (map[int64][]cueState, bool) {
@@ -141,30 +134,10 @@ func NoteCuesFilled(mount, uuid string, c *CuesOnly) error {
 	if err != nil {
 		return err
 	}
-	return commitCueState(filepath.Join(mount, "Engine Library", "Database2"), cueState{UUID: uuid, ID: c.EngineID, Cues: p.QuickCues, Loops: p.Loops, Active: int64(c.Result.ActiveLoops)})
+	return loadCueState(filepath.Join(mount, "Engine Library", "Database2"), cueState{UUID: uuid, ID: c.EngineID, Cues: p.QuickCues, Loops: p.Loops, Active: int64(c.Result.ActiveLoops)})
 }
 
-// noteCueState appends a pending state before write-back. A state already noted is not noted again.
-func noteCueState(dir string, s cueState) error {
-	if !validStageUUID(s.UUID) || s.ID <= 0 {
-		return os.ErrInvalid
-	}
-	lock, err := lockCueDir(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
-	b, err := readCuesFilled(dir)
-	if err != nil {
-		return err
-	}
-	states, _ := parseCueStates(b, s.UUID)
-	for _, old := range states[s.ID] {
-		if sameCueState(old, s) {
-			return nil
-		}
-	}
-	s.Pending = true
+func appendCueLine(dir string, s cueState) error {
 	line, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -177,44 +150,22 @@ func noteCueState(dir string, s cueState) error {
 	return errors.Join(werr, f.Sync(), f.Close())
 }
 
-// commitCueState atomically compacts the current library's receipt after its files are written.
-func commitCueState(dir string, s cueState) error {
-	if !validStageUUID(s.UUID) || s.ID <= 0 {
-		return os.ErrInvalid
-	}
-	lock, err := lockCueDir(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
-	b, err := readCuesFilled(dir)
-	if err != nil {
-		return err
-	}
-	states, clean := parseCueStates(b, s.UUID)
-	s.Pending = false
-	if clean && len(states[s.ID]) == 1 && !states[s.ID][0].Pending && sameCueState(states[s.ID][0], s) {
-		return nil
-	}
-	if states == nil {
-		states = map[int64][]cueState{}
-	}
-	states[s.ID] = []cueState{s}
+func rewriteCueStates(dir string, lock *os.File, states map[int64][]cueState) error {
 	ids := make([]int64, 0, len(states))
 	for id := range states {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	tmp, err := os.CreateTemp(dir, ".rb-cues-filled.*")
+	tmpPath := filepath.Join(dir, cuesFilledTempName)
+	tmp, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
 	remove := true
 	defer func() {
 		_ = tmp.Close()
 		if remove {
-			_ = os.Remove(tmpName)
+			_ = os.Remove(tmpPath)
 		}
 	}()
 	for _, id := range ids {
@@ -234,28 +185,121 @@ func commitCueState(dir string, s cueState) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	if err = os.Chmod(tmpName, 0o644); err != nil {
+	if err = os.Rename(tmpPath, filepath.Join(dir, cuesFilledName)); err != nil {
 		return err
 	}
-	if err = os.Rename(tmpName, filepath.Join(dir, cuesFilledName)); err != nil {
+	if err = lock.Sync(); err != nil {
 		return err
-	}
-	d, derr := os.Open(dir)
-	if derr == nil {
-		derr = d.Sync()
-		_ = d.Close()
-	}
-	if derr != nil {
-		return derr
 	}
 	remove = false
 	return nil
 }
 
-// cueStatesOn is the noted states of the rows of the library uuid in dir (Database2), oldest first.
+func loadCueState(dir string, s cueState) error {
+	if !validStageUUID(s.UUID) || s.ID <= 0 {
+		return os.ErrInvalid
+	}
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	b, _, ok := readCuesFilled(dir)
+	if !ok {
+		return nil
+	}
+	states, _ := parseCueStates(b, s.UUID)
+	if len(states[s.ID]) == 1 && !states[s.ID][0].Pending && sameCueState(states[s.ID][0], s) {
+		return nil
+	}
+	s.Pending = false
+	return appendCueLine(dir, s)
+}
+
+func noteCueState(dir string, s cueState) error {
+	if !validStageUUID(s.UUID) || s.ID <= 0 {
+		return os.ErrInvalid
+	}
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	b, _, ok := readCuesFilled(dir)
+	if !ok {
+		return nil
+	}
+	states, _ := parseCueStates(b, s.UUID)
+	for _, old := range states[s.ID] {
+		if sameCueState(old, s) {
+			return nil
+		}
+	}
+	s.Pending = true
+	return appendCueLine(dir, s)
+}
+
+func commitCueState(dir string, s cueState) error {
+	if !validStageUUID(s.UUID) || s.ID <= 0 {
+		return os.ErrInvalid
+	}
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	b, size, ok := readCuesFilled(dir)
+	s.Pending = false
+	if !ok {
+		return rewriteCueStates(dir, lock, map[int64][]cueState{s.ID: {s}})
+	}
+	states, _ := parseCueStates(b, s.UUID)
+	if states == nil {
+		states = map[int64][]cueState{}
+	}
+	already := len(states[s.ID]) == 1 && !states[s.ID][0].Pending && sameCueState(states[s.ID][0], s)
+	next := make(map[int64][]cueState, len(states))
+	for id, list := range states {
+		next[id] = append([]cueState(nil), list...)
+	}
+	next[s.ID] = []cueState{s}
+	compactBytes := 0
+	for _, list := range next {
+		for _, state := range list {
+			line, merr := json.Marshal(state)
+			if merr == nil {
+				compactBytes += len(line) + 1
+			}
+		}
+	}
+	if size > cuesFilledCompactMin && int64(compactBytes)*2 <= size {
+		return rewriteCueStates(dir, lock, next)
+	}
+	if already {
+		return nil
+	}
+	return appendCueLine(dir, s)
+}
+
+func healUnhealthyCueNote(dir string) {
+	path := filepath.Join(dir, cuesFilledName)
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= cuesFilledReadLimit {
+		return
+	}
+	lock, err := lockCueDir(dir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
+	if _, _, ok := readCuesFilled(dir); !ok {
+		_ = rewriteCueStates(dir, lock, nil)
+	}
+}
+
 func cueStatesOn(dir, uuid string) map[int64][]cueState {
-	b, err := readCuesFilled(dir)
-	if err != nil || len(b) == 0 {
+	b, _, ok := readCuesFilled(dir)
+	if !ok || len(b) == 0 {
 		return nil
 	}
 	out, _ := parseCueStates(b, uuid)

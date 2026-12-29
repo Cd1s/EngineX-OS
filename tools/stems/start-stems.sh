@@ -43,14 +43,19 @@ ask_yes_no() {
 
 # read_drive <question>: a folder that is there, in REPLY.
 read_drive() {
-    local q='["'"'"']' plain
+    local q='["'"'"']' plain before slashes
     while true; do
         echo "Press TAB for folder completion."
         IFS= read -e -r -p "$1" || cancelled
-        # Quotes around it, as a file manager pastes a path; "~"; and the backslashes that TAB puts before a space.
-        if [[ "$REPLY" =~ ^$q.*$q\ *$ ]]; then REPLY="${REPLY%"${REPLY##*[![:space:]]}"}"; REPLY="${REPLY:1:${#REPLY}-2}"; fi
+        # Quotes around it, as a file manager pastes a path; one space behind a folder dragged into Terminal; "~"; and TAB's backslashes.
+        if [[ "$REPLY" =~ ^$q.*$q\ *$ ]]; then
+            REPLY="${REPLY%"${REPLY##*[![:space:]]}"}"; REPLY="${REPLY:1:${#REPLY}-2}"
+        elif [[ ! -d "$REPLY" && "$REPLY" == *" " ]]; then
+            before="${REPLY% }"; slashes="${before##*[!\\]}"
+            (( ${#slashes} % 2 == 1 )) || REPLY="$before"
+        fi
         [[ "$REPLY" != "~" && "$REPLY" != "~/"* ]] || REPLY="$HOME${REPLY:1}"
-        plain="$(printf '%s' "$REPLY" | sed 's/\\\(.\)/\1/g')"
+        plain="$(printf '%s\n' "$REPLY" | sed 's/\\\(.\)/\1/g')"
         [[ -d "$REPLY" ]] || REPLY="$plain"
         if [[ -n "$REPLY" && -d "$REPLY" ]]; then
             REPLY="$(cd -- "$REPLY" && pwd -P)"
@@ -148,7 +153,7 @@ echo "PLAYLISTS"
 echo "---------"
 echo "Reading playlists from the selected drive..."
 echo
-bash "$WORKER" --drive "$DRIVE" --list
+bash "$WORKER" --drive "$DRIVE" --engine "$ENGINE" --list
 echo
 echo "Type the numbers of the playlists, separated by commas."
 echo "Leave empty to process all songs."

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-WANT = {'LAN': 'demucs --high-quality', 'SD': '', 'REMOTE': '--high-quality --with-tunnel'}
+WANT = {'LAN': 'demucs --high-quality', 'SD': '--drive-only', 'REMOTE': '--high-quality --with-tunnel'}
 
 
 @unittest.skipUnless(os.name == 'posix', 'POSIX launcher')
@@ -76,7 +76,7 @@ class LauncherMac(unittest.TestCase):
                 if there:
                     (self.volumes / 'DJ STICK' / 'Engine Library').mkdir(parents=True)
                 rc, out, said = self.start('SD', package, '\n')
-                self.assertEqual((rc, said[-1:]), (0, ['beside ']))
+                self.assertEqual((rc, said[-1:]), (0, ['beside --drive-only']))
                 self.assertEqual('then press Enter' in out, not there)
 
     def test_the_three_look_for_the_helper_the_same_way(self):

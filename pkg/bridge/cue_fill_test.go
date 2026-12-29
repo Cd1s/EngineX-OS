@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -445,35 +446,97 @@ func TestRestoredComputerCueSurvivesLaterDeckEdit(t *testing.T) {
 }
 
 func TestCuesFilledNoteStaysBoundedAndCompact(t *testing.T) {
-	t.Run("compact", func(t *testing.T) {
+	t.Run("3000_songs", func(t *testing.T) {
 		mount, id := cueFillStick(t)
-		cueFillLoad(t, mount, id)
-		for i := 0; i < 12; i++ {
-			cueFillPad(t, mount, id, 2, float64(1000+i*100))
-			cueFillPasses(t, mount)
+		dir, uuid := dbDir(mount), snapshot(t, mount).LibraryUUID
+		var b bytes.Buffer
+		for i := int64(100); i < 3100; i++ {
+			line, err := json.Marshal(cueState{UUID: uuid, ID: i, Cues: []byte("named cue state with a little payload"), Loops: []byte("loop")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteByte('\n')
+			b.Write(line)
+			b.WriteByte('\n')
 		}
-		note := filepath.Join(dbDir(mount), cuesFilledName)
+		note := filepath.Join(dir, cuesFilledName)
+		if err := os.WriteFile(note, b.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before := int64(len(b.Bytes()))
+		cueFillLoad(t, mount, id)
 		st, err := os.Stat(note)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Size() >= 1024 {
-			t.Fatalf("receipt grew to %d bytes", st.Size())
+		if st.Size()-before > 2048 {
+			t.Fatalf("load rewrote too much: before=%d after=%d", before, st.Size())
 		}
-		states := cueStatesOn(dbDir(mount), snapshot(t, mount).LibraryUUID)
-		if len(states[id]) != 1 {
-			t.Fatalf("got %d states for the track, want one", len(states[id]))
+		if len(cueStatesOn(dir, uuid)) != 3001 {
+			t.Fatalf("states=%d", len(cueStatesOn(dir, uuid)))
+		}
+		cueFillPad(t, mount, id, 2, 2000)
+		cueFillPasses(t, mount)
+		cueFillFiles(t, mount, "write-back with 3000 songs", "A500;C2000;D900;loop1500-1750;")
+	})
+	t.Run("2000_edits", func(t *testing.T) {
+		mount, id := cueFillStick(t)
+		cueFillLoad(t, mount, id)
+		dir := dbDir(mount)
+		uuid := snapshot(t, mount).LibraryUUID
+		for i := 0; i < 2000; i++ {
+			s := cueState{UUID: uuid, ID: id, Cues: []byte(fmt.Sprintf("cue-%d", i))}
+			if err := noteCueState(dir, s); err != nil {
+				t.Fatal(err)
+			}
+			if err := commitCueState(dir, s); err != nil {
+				t.Fatal(err)
+			}
+			st, err := os.Stat(filepath.Join(dir, cuesFilledName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Size() > cuesFilledCompactMin+2048 {
+				t.Fatalf("receipt grew to %d", st.Size())
+			}
+		}
+		if len(cueStatesOn(dir, uuid)[id]) != 1 {
+			t.Fatal("more than one current state")
 		}
 	})
-	t.Run("oversized", func(t *testing.T) {
+	t.Run("leftover_new", func(t *testing.T) {
 		mount, id := cueFillStick(t)
-		note := filepath.Join(dbDir(mount), cuesFilledName)
-		if err := os.WriteFile(note, bytes.Repeat([]byte{'x'}, 1<<20+64), 0o644); err != nil {
+		dir := dbDir(mount)
+		uuid := snapshot(t, mount).LibraryUUID
+		line, _ := json.Marshal(cueState{UUID: uuid, ID: id})
+		if err := os.WriteFile(filepath.Join(dir, cuesFilledTempName), line, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		s := snapshot(t, mount)
-		if err := noteCueState(dbDir(mount), cueState{UUID: s.LibraryUUID, ID: id}); err == nil {
-			t.Fatal("an oversized receipt was accepted")
+		if got := cueStatesOn(dir, uuid); got != nil {
+			t.Fatal("read fixed temp note")
+		}
+	})
+	t.Run("17mib_self_heal", func(t *testing.T) {
+		mount, id := cueFillStick(t)
+		note := filepath.Join(dbDir(mount), cuesFilledName)
+		if err := os.WriteFile(note, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(note, 17<<20); err != nil {
+			t.Fatal(err)
+		}
+		cueFillLoad(t, mount, id)
+		cueFillPad(t, mount, id, 3, -1)
+		cueFillPasses(t, mount)
+		cueFillPad(t, mount, id, 2, 2000)
+		cueFillPasses(t, mount)
+		cueFillFiles(t, mount, "oversized note costs no cue", "A500;C2000;D900;loop1500-1750;")
+		st, err := os.Stat(note)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Size() >= cuesFilledCompactMin {
+			t.Fatalf("note not healed: %d", st.Size())
 		}
 	})
 }

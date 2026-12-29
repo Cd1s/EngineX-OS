@@ -27,4 +27,4 @@ echo "Choose the drive, then all songs or only some playlists."
 echo "Keep this window open, the lid open and the power connected. The screen may go dark. Ctrl+C ends it, the next start goes on from there."
 echo "Eject the card or drive in the Finder before you take it out."
 echo
-exec /usr/bin/caffeinate -i -s /bin/sh "$SCRIPT"
+exec /usr/bin/caffeinate -i -s /bin/sh "$SCRIPT" --drive-only

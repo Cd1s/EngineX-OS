@@ -1209,6 +1209,7 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 			}
 		}
 	}
+	healUnhealthyCueNote(dbDir)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

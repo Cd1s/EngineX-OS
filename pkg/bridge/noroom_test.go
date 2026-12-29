@@ -239,7 +239,7 @@ func TestRoomMoveDoesNotSweepOtherDatabaseFiles(t *testing.T) {
 			testfixture.Write(t, dbDir(mount), db+suffix, nil)
 		}
 	}
-	for _, name := range []string{".rb-bridge-browse", ".enginex-checked"} {
+	for _, name := range []string{".rb-bridge-browse", ".enginex-checked", ".rb-cues-filled.new"} {
 		testfixture.Write(t, dbDir(mount), name, []byte("rebuildable note"))
 	}
 	if a := askRoom(t, mount, kept); a != RoomMove {

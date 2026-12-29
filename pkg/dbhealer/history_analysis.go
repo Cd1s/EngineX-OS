@@ -3,6 +3,7 @@ package dbhealer
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,9 +27,21 @@ type songsOf struct {
 // works, or when it was stopped at it, the row has a grid and no tempo, or a tempo of 120, and its overview is empty or ends in the middle: wholeOverview.
 const analysedRow = `(t.isAnalyzed=1 OR t.bpmAnalyzed>0 AND length(p.trackData)>4 AND length(p.beatData)>4)`
 
+func isPlaceholderOverview(raw []byte) bool {
+	if len(raw) != 3099 || binary.BigEndian.Uint64(raw[:8]) != 1024 || binary.BigEndian.Uint64(raw[8:16]) != 1024 {
+		return false
+	}
+	for _, b := range raw[24:] {
+		if b != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 func wholeOverview(blob []byte) bool {
 	raw, err := DecodeQCompress(blob)
-	return err == nil && validOverview(raw)
+	return err == nil && validOverview(raw) && !isPlaceholderOverview(raw)
 }
 
 // healHistoryAnalysis gives the songs of the history the analysis that the library has of them. After thirty seconds of a song Engine copies its row

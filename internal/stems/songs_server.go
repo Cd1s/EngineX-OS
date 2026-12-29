@@ -388,7 +388,12 @@ func (s *songWork) make(ctx context.Context, b *Backend, song [][]byte, size int
 	s.number++
 	n := s.number
 	s.mu.Unlock()
-	if err := p.send(songLine{Song: n, Size: size, Kind: kind, High: model == ModelHigh, Limit: MaxSongStems}, song); err != nil {
+	uploadStop := context.AfterFunc(ctx, p.end)
+	uploadTimer := time.AfterFunc(paced(songSilence, model), p.end)
+	err = p.send(songLine{Song: n, Size: size, Kind: kind, High: model == ModelHigh, Limit: MaxSongStems}, song)
+	uploadTimer.Stop()
+	uploadStop()
+	if err != nil {
 		return failed(fmt.Errorf("the program ended: %w", err))
 	}
 	silence := time.NewTimer(paced(songSilence, model))

@@ -91,18 +91,16 @@ func setAsideDamaged(ctx context.Context, mount string) error {
 	if st, err := os.Lstat(db); err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is not an ordinary file (%v)", db, err)
 	}
-	commit, uuid, exists, err := liveIdentityRO(ctx, db)
-	if err != nil || !exists || uuid == "" || commit <= 0 {
-		return errors.New("the library's own identity cannot be read")
-	}
-	made := false
+	snapUUIDs := map[string]bool{}
 	for _, name := range []string{rbstate.SnapshotName, rbstate.SnapshotName + ".next", rbstate.SwapName} {
-		if h, err := rbstate.ReadHeaderFile(filepath.Join(dir, name)); err == nil && h.LibraryUUID == uuid && h.Commit == commit {
-			made = true
-			break
+		if h, err := rbstate.ReadHeaderFile(filepath.Join(dir, name)); err == nil && h.LibraryUUID != "" {
+			snapUUIDs[h.LibraryUUID] = true
 		}
 	}
-	if !made {
+	if len(snapUUIDs) == 0 {
+		return errors.New("it was not made from this drive's rekordbox export")
+	}
+	if _, uuid, exists, err := liveIdentityRO(ctx, db); err == nil && exists && uuid != "" && !snapUUIDs[uuid] {
 		return errors.New("it was not made from this drive's rekordbox export")
 	}
 	if said, err := quickCheck(ctx, db); err != nil && !Damaged(err) {

@@ -18,11 +18,6 @@ import (
 // after a write that was cut off there. It returns the file's bytes.
 func damage(t *testing.T, mount string) []byte {
 	t.Helper()
-	return damageTrackRoot(t, mount)
-}
-
-func damagePageOne(t *testing.T, mount string) []byte {
-	t.Helper()
 	p := filepath.Join(dbDir(mount), "m.db")
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -92,18 +87,16 @@ func TestUnownedOrUnreadableLibraryIsNotSetAside(t *testing.T) {
 	t.Run("unreadable_identity", func(t *testing.T) {
 		mount := stick(t)
 		mountNow(t, mount, MountOptions{})
-		broken := damagePageOne(t, mount)
-		if err := setAsideDamaged(context.Background(), mount); err == nil {
-			t.Fatal("a library whose identity cannot be read was set aside")
+		broken := damage(t, mount)
+		if _, err := ConvertDrive(context.Background(), mount, MountOptions{Unseen: true}); err != nil {
+			t.Fatalf("the unreadable library was not rebuilt: %v", err)
 		}
-		if _, err := ConvertDrive(context.Background(), mount, MountOptions{Unseen: true}); !Damaged(err) {
-			t.Fatalf("the unreadable library was not reported damaged: %v", err)
+		kept, err := os.ReadFile(filepath.Join(dbDir(mount), asideName))
+		if err != nil || !bytes.Equal(kept, broken) {
+			t.Fatalf("the unreadable library was not kept: %v", err)
 		}
-		if _, err := os.Lstat(filepath.Join(dbDir(mount), asideName)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the unreadable library was renamed: %v", err)
-		}
-		if got, err := os.ReadFile(filepath.Join(dbDir(mount), "m.db")); err != nil || !bytes.Equal(got, broken) {
-			t.Fatalf("the unreadable library changed: %v", err)
+		if got := query(t, mount, `SELECT count(*) FROM Track`); len(got) != 1 || got[0][0] != "5" {
+			t.Fatalf("rebuilt library has wrong tracks: %v", got)
 		}
 	})
 }
