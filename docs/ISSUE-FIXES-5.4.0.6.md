@@ -156,6 +156,146 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **Room in a first-generation image** | `tools/az01-packer/build-release.sh`, `tools/ui-mod/icons/splash/1280x800/*.jpg`, `tools/ui-mod/icons/splash/800x1280/*.jpg` | 1533 | 5fe2970d1, 634f6dda3 | the pictures decoded with two programs: every pixel the same before and after |
 | **The Mod Splash Manager could not be switched on: its port was taken by our own listener** | `pkg/webui/forward.go` | 1534 | 0a137fa2e | its page on a real unit |
 | **#464, Key Lock after a start at a tempo of whole lengths** | `tools/ui-mod/engine_ui_hook.c`, both copies of the hook | 1535 | 40b026394 | the note at -20 % on a real unit |
+| **#610 No. 1: A library that was put aside as damaged could** | `pkg/bridge/noroom.go` | 1536 | e8d39aa57, 5df325992 | - |
+| **#610 No. 2: The last good backup of a song's cues could** | `pkg/dbhealer/checked.go`, `pkg/dbhealer/db.go`, `pkg/dbhealer/snapshot.go`, `pkg/dbhealer/rowcopy.go` | 1537 | 4d5826abd, f2eaa49b6 | - |
+| **#610 No. 3: Stars set on the unit could take a comment** | `pkg/bridge/stars.go`, `pkg/bridge/writeback.go`, `pkg/bridge/writeback_files.go`, `pkg/rbstate/rbstate.go` | 1538 | 48a8a1cb9 | - |
+| **#610 No. 4: The preview of a write-back to rekordbox writes a** | `pkg/bridge/writeback.go` | 1539 | 49853cd36 | - |
+| **#610 No. 5: Cues set while a rekordbox stick was full could** | `pkg/bridge/noroom.go`, `pkg/bridge/writeback.go` | 1540 | fdfbc6662, df079d1ca | - |
+| **#610 No. 6: A cue brought back on the computer could be** | `pkg/bridge/cue_fill.go`, `pkg/bridge/writeback.go` | 1541 | cec3ce4c1 | - |
+| **#610 No. 7: An edit that still waits could land on another** | `pkg/bridge/aside.go` | 1542 | 214da4af5 | - |
+| **#610 No. 9: A song in History could keep an unfinished analysis** | `pkg/dbhealer/history_analysis.go` | 1543 | a9fe81508 | - |
+| **#610 No. 10: Track Gain could keep the level of the old** | `pkg/analyzer/loudness_byfile.go`, `pkg/analyzer/loudness_drive.go`, `pkg/analyzer/loudness_sidecar.go`, `pkg/webui/track_gain.go`, `pkg/webui/track_gain_backfill.go` and 3 more | 1544 | 34038c5fe | - |
+| **#610 No. 11: Track Gain could take a level that was only** | `pkg/webui/track_gain_queue.go` | 1545 | dc6ebb12f | - |
+| **#610 No. 12: Two sticks with the same name in one player** | `pkg/webui/rekordbox_link_file.go` | 1546 | d0f0bdc5b, b956210a2 | - |
+| **#610 No. 13: A song in the list of a linked player's** | `pkg/webui/rekordbox_list_wave.go`, `pkg/bridge/listwave.go` | 1547 | 75a2cdcab, 04a23a05c | - |
+| **#610 No. 14: Relocate in the Web Console says "nothing was done"** | `pkg/webui/relocate.go` | 1548 | 5593ec805 | - |
+| **#610 No. 15: The Track Gain service keeps old tables in memory** | `pkg/webui/track_gain_refind.go` | 1549 | 874be6cff | - |
+| **#610 No. 16: Track Gain could search very long** | `pkg/webui/track_gain_refind.go` | 1550 | 41ffeed57 | - |
+| **#610 No. 17: A card with a completely new library could miss** | `pkg/webui/track_gain_drive.go` | 1551 | 6c2d5db29 | - |
+| **#610 No. 18: The program that reads control records could stop when** | `tools/dvs/dvs_decoder.c` | 1552 | 481af4992 | - |
+| **#610 No. 19: The log could go on saying that a control** | `tools/dvs/dvs_why.h` | 1553 | 33b5bdc72 | - |
+| **#610 No. 20: The log could note a frozen screen when only** | `tools/ui-mod/screen_gap.h` | 1554 | 7b7da971a, ac151381f | - |
+| **#610 No. 22: On a slow drive the check of a library** | `pkg/dbhealer/checked.go` | 1555 | 5b6558282 | - |
+| **#610 No. 23: A drive that was pulled during its check could** | `pkg/dbhealer/db.go` | 1556 | 1afcda848 | - |
+| **#610 No. 24: A damaged library made with Engine DJ could be** | `pkg/bridge/aside.go` | 1557 | d08b42705, 96f00930b | - |
+| **#610 No. 25: The note about cues of songs without a beat** | `pkg/bridge/cue_fill.go`, `pkg/bridge/writeback.go` | 1558 | a0be63682, 5cc1d8608 | - |
+| **#610 No. 26: Opening a list on a linked player could read** | `pkg/bridge/listwave.go` | 1559 | 07d623352, 08646d36d | - |
+| **#610 No. 28: A unit whose own storage is full could take** | `pkg/bridge/apply.go`, `pkg/bridge/next.go`, `pkg/bridge/noroom.go`, `pkg/bridge/source.go` | 1560 | 4f4f4215d | - |
+| **#610 No. 29: A card pulled during the very last song of** | `pkg/webui/track_gain_queue.go` | 1561 | b18cd0c78 | - |
+| **#610 No. 30: A stick pulled while stars and other song information** | `pkg/bridge/writeback_files.go` | 1562 | d136a4dfb | - |
+| **#610 No. 31: A Track Gain level that was only looked up** | `pkg/analyzer/loudness_drive.go`, `pkg/webui/track_gain_drive.go` | 1563 | 406a984f8 | - |
+| **#610 No. 32: PRIME 4 and PRIME 4+: the headphones could stay** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/mixer_inputs.h` | 1564 | c1910d64a | - |
+| **#610 No. 34: A cue set in the Web Console could get** | `pkg/dbhealer/db.go`, `pkg/dbhealer/rowcopy.go`, `pkg/enginedb/pending.go` | 1565 | c23195446 | - |
+| **#610 No. 35: The repair of the unit's own History does not** | `pkg/dbhealer/history_analysis.go` | 1566 | 6683e1ee8 | - |
+| **#610 No. 36: A song without a beat grid could get old** | `pkg/webui/rekordbox_ondemand.go` | 1567 | ed945fe51 | - |
+| **#610 No. 37: The small waveforms of a linked player could stay** | `pkg/webui/rekordbox_list_wave.go` | 1568 | 80db774fd | - |
+| **#610 No. 38: Two parts of the Track Gain service could read** | `pkg/webui/track_gain_drive.go` | 1569 | 45152491f | - |
+| **#610 No. 40: A cue that only one of a song's two** | `pkg/bridge/cue_fill.go`, `pkg/bridge/writeback.go` | 1570 | 4f99cbeb4 | - |
+| **#610 No. 43: Lists of a linked player could stop filling up** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/rekordbox_browse.h` | 1571 | 8a4546d4b | - |
+| **#610 No. 44: An upload from a phone that hangs before its** | `pkg/webui/drop.go` | 1572 | 34768d421 | - |
+| **#610 No. 45: The repair of a song's damaged cues could bring** | `pkg/dbhealer/rowcopy.go` | 1573 | 1f529b547 | - |
+| **#610 No. 46: A song from a network drive that is already** | `pkg/webui/jobs.go` | 1574 | 8b29e4800, c37bc4df5 | - |
+| **#610 No. 47, 48, 49, 50, 52, 75, 127: Deleting the Stems of a streamed song could delete** | `pkg/webui/stems_carry.go`, `pkg/webui/stems_carry_ear.go`, `pkg/webui/stems_carry_pairs.go`, `pkg/webui/stems_carry_sound.go`, `tools/ui-mod/stems_carry.h` | 1575 | 128621bae, 527c7436b | - |
+| **#610 No. 51: On a slow drive a streamed song could start** | `pkg/webui/stems_carry.go`, `pkg/webui/stems_carry_ear.go`, `pkg/webui/stems_carry_pairs.go`, `pkg/webui/stems_carry_sound.go`, `tools/ui-mod/stems_carry.h` | 1576 | 128621bae, 527c7436b, 7817db255 | - |
+| **#610 No. 53, 83: Two decks that load two different streamed songs at** | `pkg/webui/play_along.go`, `pkg/webui/play_along_page_linux.go`, `pkg/webui/play_along_page_other.go` | 1577 | f50c92a1d | - |
+| **#610 No. 54: A damaged WAV file from a network drive could** | `pkg/analyzer/coming.go` | 1578 | 90c5f8a04 | - |
+| **#610 No. 55, 126: A streamed song whose line hangs could keep the** | `pkg/deemixclient/fetch.go`, `pkg/providers/line_retry.go`, `pkg/providers/media_do.go`, `pkg/webui/play_along.go`, `pkg/webui/play_along_source.go` | 1579 | 8ecee7650 | - |
+| **#610 No. 56: A sign-in page of a network drive that was** | `pkg/providers/selfhosted.go`, `pkg/webui/jobs.go`, `pkg/webui/peer_servers.go` | 1580 | cfdb3b576 | - |
+| **#610 No. 57: A picture sent by a network drive in the** | `internal/soundfile/sound.go` | 1581 | 3f2141a66 | - |
+| **#610 No. 58: A good AAC file could be taken for something** | `internal/soundfile/sound.go` | 1582 | fd8eb4e5e | - |
+| **#610 No. 59: The search in a network drive could stay empty** | `pkg/providers/selfhosted_smb.go` | 1583 | 409d1adae | - |
+| **#610 No. 60: The search in a Windows share does not find** | `pkg/providers/webdav_walk.go` | 1584 | 9bcdf7acf | - |
+| **#610 No. 62: A song whose cues are damaged could be passed** | `pkg/dbhealer/performance.go` | 1585 | d2221635a | - |
+| **#610 No. 64: A cue point set at the very start of** | `pkg/bridge/writeback.go` | 1586 | 8f2f26acc | - |
+| **#610 No. 66: A Serato import could be marked as done although** | `pkg/enginedb/traktor_import.go` | 1587 | 8f57f3022 | - |
+| **#610 No. 67, 150: Copying the settings to a unit that still runs** | `pkg/webui/settings_copy.go`, `pkg/webui/settings_file.go` | 1588 | 2b5495ec6 | - |
+| **#610 No. 68: A CDJ that has left could still set the** | `pkg/prolink/export.go`, `pkg/prolink/follow.go` | 1589 | 12b36003e, ca954b1d3 | - |
+| **#610 No. 69: On two linked players a colour changed on one** | `tools/ui-mod/build_packs.py` | 1590 | 187930eac, 1c51db998 | - |
+| **#610 No. 70: An import could go to another card with the** | `pkg/webui/index.html` | 1591 | 211591975 | - |
+| **#610 No. 71: An import could take another folder** | `pkg/webui/index.html`, `pkg/webui/traktor_import.go` | 1592 | eac2c5096 | - |
+| **#610 No. 72: A deck in SYNC with a CDJ could stay** | `pkg/webui/link_follow.go` | 1593 | c6fb2f1e7 | - |
+| **#610 No. 73: The library that the unit keeps for a full** | `tools/edisksd-hook/edisksd_hook.c` | 1594 | 770c9cc83 | - |
+| **#610 No. 74: With REVERSE held on a slow drive, a Stems** | `tools/ui-mod/engine_ui_hook.c` | 1595 | 4a31bc5d9 | - |
+| **#610 No. 76, 161: Deleting the Stems of one streamed song could take** | `pkg/webui/stems_streamed.go` | 1596 | a8c9afedc, 19b5d1a7d | - |
+| **#610 No. 77: Delete Stems could offer the wrong recording** | `pkg/webui/stems_streamed.go` | 1597 | dfb2bdd4f | - |
+| **#610 No. 78, 79: A muted part could come back for a moment** | `internal/stems/live_scheduler.go`, `pkg/webui/stems_live_wiring.go` | 1598 | c28d4c8e8 | - |
+| **#610 No. 80: A swipe in the Folder list could make the** | `tools/ui-mod/build_packs.py` | 1599 | 616f2a59c | - |
+| **#610 No. 81: Making Stems could fail for a drive with a** | `tools/ui-mod/build_packs.py` | 1600 | 661aedb85, 8811963b4 | - |
+| **#610 No. 82: Delete Stems does not notice when the same song** | `tools/ui-mod/build_packs.py` | 1601 | dacd7ba0e, 843f165b4 | - |
+| **#610 No. 84: A drive could be noted as whole although it** | `tools/edisksd-hook/edisksd_hook.c` | 1602 | a12fefc17 | - |
+| **#610 No. 85: With the rekordbox part switched off, a streamed song** | `tools/ui-mod/engine_ui_hook.c` | 1603 | 87d0a4505, 96dafac5a, 47fd08d08, 7d2b30dc7 | - |
+| **#610 No. 87: A streamed song that broke off and was loaded** | `pkg/webui/play_along.go`, `pkg/webui/play_along_source.go` | 1604 | d4f3dfc7d, 60bfa2018 | - |
+| **#610 No. 88: The words "Load it again" could stay on the** | `pkg/webui/play_along.go` | 1605 | d4f3dfc7d | - |
+| **#610 No. 89: The first look into a list of a linked** | `tools/ui-mod/rekordbox_browse.h` | 1606 | 4a97b2d9a, b71996ccd | - |
+| **#610 No. 90: The first row of a list of a linked** | `tools/ui-mod/rekordbox_browse.h` | 1607 | dd5d67256 | - |
+| **#610 No. 91: A streamed song could end too early without a** | `pkg/webui/play_along_source.go`, `pkg/webui/play_along.go` | 1608 | 5f6c71638, 60bfa2018 | - |
+| **#610 No. 92: A streamed song that has left every deck could** | the test alone | 1609 | 3ae7ae16d | - |
+| **#610 No. 93: After a power cut the cues kept on the** | `internal/cli/rbbridge.go`, `tools/edisksd-hook/edisksd_hook.c` | 1610 | 220134dd4 | - |
+| **#610 No. 94: A Mod that fails in an unusual way could** | `internal/qmlpage/carry.go` | 1611 | 454eb0722 | - |
+| **#610 No. 95: Auto Mix does not look whether a song that** | `tools/ui-mod/auto_mix.qml` | 1612 | fb68aba16, 50b13d7a7 | - |
+| **#610 No. 98: The bass of a third song could come in** | `tools/ui-mod/auto_mix.h` | 1613 | 122e7826f | - |
+| **#610 No. 101: On a Mac the shortcut that makes Stems for** | `tools/stems/STEMS-SD.command`, `tools/stems/drive_stems.py`, `tools/stems/run-home-worker.sh` | 1614 | 87b6a6cd7, e7a4c8d23 | - |
+| **#610 No. 102: On a Mac a copied Stems shortcut could pick** | `tools/stems/STEMS-LAN.command`, `tools/stems/STEMS-REMOTE.command`, `tools/stems/STEMS-SD.command` | 1615 | d171ddbe1, 558d955d7 | - |
+| **#610 No. 104: Two of our own tools would not notice a** | `tools/az01-packer/edisksd_fixture.py`, `tools/site/release_links.py` | 1616 | 8787de32a | - |
+| **#610 No. 105: A CDJ-3000 could stand as MASTER on our screen** | `pkg/webui/prolink.go` | 1617 | 38b9c2253 | - |
+| **#610 No. 107: The Stems program for Linux and Mac could refuse** | `tools/stems/start-stems.sh` | 1618 | 323b9d03b | - |
+| **#610 No. 110: With three linked players a change of the Deck** | `tools/ui-mod/build_packs.py` | 1619 | 8c9576359, 740180c04, b545e4af3, 3d5aea732 | - |
+| **#610 No. 111: A Mod could start in spite of the chosen** | `pkg/webui/perf_mode.go` | 1620 | 999f47331 | - |
+| **#610 No. 112: Between 75 and 85 °C a newer model could** | `rootfs-overlay/usr/local/bin/enginex-perf-tune` | 1621 | 59312fdee, 28c4f3e6e | - |
+| **#610 No. 113: On newer models a press on VIEW during the** | `rootfs-overlay/etc/enginex/engine-ui-guard` | 1622 | c3fd5aec6 | - |
+| **#610 No. 114: PRIME 4 G2: with LC6000 support switched off, Silent** | `pkg/webui/hook_features.go`, `tools/ui-mod/engine_ui_hook.c` | 1623 | 3907cda21 | - |
+| **#610 No. 115: Auto Mix could load another song over one that** | `tools/az01-packer/auto_mix_sim.js`, `tools/ui-mod/auto_mix.qml` | 1624 | 664fa301f | - |
+| **#610 No. 117: Auto Mix could end a transition while the crossfader** | `tools/ui-mod/auto_mix.qml` | 1625 | de1873aba | - |
+| **#610 No. 118: A song name or star that could not be** | `tools/ui-mod/build_packs.py` | 1626 | 4fbc25827, 8d7f9dc4a, d9534d5f2 | - |
+| **#610 No. 119: A deck in SYNC with a CDJ could jump** | `tools/ui-mod/build_packs.py` | 1627 | 59f2eb4bc | - |
+| **#610 No. 121: Track Info could say "saved at the next Eject"** | `tools/ui-mod/build_packs.py` | 1628 | 03b4df951 | - |
+| **#610 No. 122: With a linked player on the screen and a** | `tools/ui-mod/build_packs.py` | 1629 | 088b5577b | - |
+| **#610 No. 123: A slow Offline load could still replace a song** | `tools/ui-mod/build_packs.py` | 1630 | d83add530, 3f6b951c4, dcd2c3a35 | - |
+| **#610 No. 124: Before each Stems removal we switched on a queue** | `tools/ui-mod/build_packs.py` | 1631 | 8e2873962 | - |
+| **#610 No. 125: After a jump back to an earlier cue the** | `internal/stems/live_scheduler.go`, `pkg/webui/stems_live_wiring.go` | 1632 | 252c224b2, 234b5ba6e | - |
+| **#610 No. 128: On a player that shows a linked player's decks** | `pkg/webui/shadow.go` | 1633 | 0680aabbf, cefedec2f, 2dec5c39b | - |
+| **#610 No. 129, 130: Two parts of ours could write the report about** | `pkg/webui/boot.go`, `pkg/webui/boot_report.go` | 1634 | c9ebcac90 | - |
+| **#610 No. 132: Track Info no longer says what made a song's** | `tools/ui-mod/build_packs.py` | 1635 | e1e14cde3, 5fd4e822b, d6f206f19 | - |
+| **#610 No. 133: An effect switched on while a streamed song loads** | `tools/ui-mod/build_packs.py` | 1636 | 3fa7e192d | - |
+| **#610 No. 134: On a unit that has never measured a song** | `pkg/analyzer/loudness_byfile.go` | 1637 | 63e059fa2 | - |
+| **#610 No. 135: The large waveform of a linked player's song could** | `pkg/webui/shadow_wave.go` | 1638 | 2e45b8d19 | - |
+| **#610 No. 137: The list of streamed songs that a CDJ sees** | `pkg/webui/cdj_streams.go` | 1639 | 0529dba9c | - |
+| **#610 No. 138: An import from a network drive could be refused** | `pkg/webui/traktor_import.go` | 1640 | 52e75036d | - |
+| **#610 No. 140: Without internet the installer could name the oldest of** | `cmd/enginex-installer/main.go` | 1641 | 9e0fab173 | - |
+| **#610 No. 141: A drive dragged from the Mac's Finder into the** | `tools/stems/start-stems.sh` | 1642 | 3b0c600c4 | - |
+| **#610 No. 142: The Stems program for Mac and Linux first set** | `tools/stems/run-home-worker.sh`, `tools/stems/start-stems.sh`, `tools/stems/run-home-worker.ps1` | 1643 | 827926145, b56f23bf1 | - |
+| **#610 No. 143: A deck that follows a CDJ could be slowed** | `pkg/prolink/follow.go` | 1644 | cd4fc91d8 | - |
+| **#610 No. 144: A new backup of a drive's library could be** | `pkg/dbhealer/snapshot.go` | 1645 | 7e807c01d | - |
+| **#610 No. 145: A song that the DJ puts on the free** | `tools/ui-mod/auto_mix.qml` | 1646 | 785bb3f6b | - |
+| **#610 No. 146: A channel switched to LINE while Auto Mix has** | `tools/ui-mod/auto_mix.qml` | 1647 | 23813b6a2 | - |
+| **#610 No. 147: An M4A song with a tag in front of** | `internal/audioheader/id3.go`, `internal/soundfile/sound.go` | 1648 | 5355b3f8b, 1ecb5b319 | - |
+| **#610 No. 148: An import from Serato or Traktor could overlook the** | `pkg/id3tag/id3tag.go` | 1649 | 31c9b3b03 | - |
+| **#610 No. 149: A Stems server set up with our install script** | `deploy/one-click-backend.sh`, `deploy/stems/install-backend.sh` | 1650 | b44e5426b | - |
+| **#610 No. 151: A Stems program on the computer that hangs while** | `internal/stems/songs_server.go` | 1651 | a309fbed6, 96ed3da09, e807fcf1d | - |
+| **#610 No. 152, 153: A failure that the official Stems program reports at** | `tools/stems/worker.py` | 1652 | e5412ab93, 94efeaad6, 3ff792698 | - |
+| **#610 No. 154: "Find moved songs" does not notice an exchange of** | `pkg/webui/relocate.go` | 1653 | 756960ebe | - |
+| **#610 No. 155: A corrected place of a song that waits for** | `pkg/enginedb/pending.go` | 1654 | e9c9cc50b, 772680b3c | - |
+| **#610 No. 157: An expired sign-in page could block new sign-ins from** | `cmd/enginex-relay/main.go` | 1655 | 0ffbb89a9 | - |
+| **#610 No. 158: Signing in to Beatport and Deezer did not work** | `cmd/enginex-relay/i18n.go`, `cmd/enginex-relay/pages.go`, `cmd/enginex-relay/main.go` | 1656 | 7c049d1ed, 352b91382 | - |
+| **#610 No. 160: A song whose sound format changes in the middle** | `tools/avdec/enginex-avdec.c` | 1657 | cee08c5c0 | - |
+| **#610 No. 179: On a stick from rekordbox 5 or older, a** | `pkg/bridge/writeback.go`, `pkg/rekordbox/pdb_write.go` | 1658 | 69eb65977 | - |
+| **#610 No. 180: A Mac drive (APFS) could be refused as a** | `internal/apfsro/apfsro.go` | 1659 | bc2de4ac1 | - |
+| **#610 No. 181: An import from Traktor could overlook the cues of** | `pkg/id3tag/id3tag.go`, `pkg/serato/serato.go`, `pkg/traktor/traktor.go` | 1660 | 63b940051 | - |
+| **#610 No. 182: Playlists from djay on Windows, or on a Linux** | `pkg/djay/djay.go` | 1661 | d18ca5bdf | - |
+| **#610 No. 188: The first time cues go over to a song's** | `pkg/webui/stems_carry.go` | 1662 | 7419e04a7 | - |
+| **#610 No. 189: A corrected place of a song that waits for** | `pkg/enginedb/pending.go` | 1663 | 565c74a26 | - |
+| **#610 No. 190: Cues of a streamed song could be lost when** | `pkg/webui/stems_carry_pairs.go` | 1664 | 12f6c16f7 | - |
+| **#610 No. 191: Track Gain could keep a looked-up peak when the** | `pkg/webui/track_gain_queue.go` | 1665 | 350901d88, c8c4d2e0d | - |
+| **#610 No. 192: Up to three minutes after an Auto Mix transition** | `tools/ui-mod/auto_mix.qml` | 1666 | 86a733066, 50b13d7a7 | - |
+| **#610 No. 193: When DVS is switched off while nothing plays at** | `tools/ui-mod/mixer_inputs.h` | 1667 | 0f7221b10 | - |
+| **#610 No. 194: PRIME 4 and PRIME 4+ with DVS: a check** | `tools/ui-mod/mixer_inputs.h` | 1668 | 7e932e6dc | - |
+| **#610 No. 195: A song whose Track Gain is just being measured** | `pkg/webui/track_gain_backfill.go`, `pkg/webui/track_gain_queue.go` | 1669 | f8708e6d1 | - |
+| **#610 No. 196: A Track Gain run that is stopped and started** | `pkg/webui/track_gain_backfill.go`, `pkg/webui/track_gain_queue.go` | 1670 | 11cc8ee0c | - |
+| **#610 No. 197: A stick whose own library is empty is taken** | `pkg/bridge/noroom.go` | 1671 | 9c21714db, df75dcaf7 | - |
+| **#610 No. 198: After a fast backspin a record on another input** | `tools/dvs/dvs_decoder.c` | 1672 | 73f349f78 | - |
+| **#610 No. 199: A hot cue could be undone a moment later** | `tools/ui-mod/build_packs.py` | 1673 | 6aba6a4e6 | - |
+| **#610 No. 200: A cue point and a beat grid that the** | `pkg/webui/stems_carry_pairs.go` | 1674 | 06745b1cd | - |
+| **#613, the way back to the official firmware finds the unit** | `cmd/enginex-installer/main.go` | 1675 | 6ae81d922, 09abdbee8, f891df884 | the reporter's own network |
 
 ## 1b. Deferred to the next update
 

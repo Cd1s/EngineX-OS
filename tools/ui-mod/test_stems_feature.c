@@ -2298,7 +2298,7 @@ static int drive_load(sqlite_bind_int64_fn entry, const char *dir) {
     return drive_load_kind(entry, NULL, dir, 0);
 }
 
-static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage) {
+static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage, int stems) {
     enum { lock = 0x1e85860, prepare = 0x1e85d74, close_v2 = 0x1e52234, filename = 0x1de14d4,
            bind = 0x1e102d0, bind_int = 0x1e10368, bind_text = 0x1e1017c, db_handle = 0x1dca950, sql_text = 0x1dca9e0,
            step = 0x1ea0638, last_insert = 0x1dcc348, analyze = 0xf15130, load = 0xe268c0,
@@ -2377,8 +2377,9 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     install_rekordbox_analysis(base, page);
     const int usearch = hf_on(HF_UNICODE_SEARCH);
     assert(!!rbx_prepare_original == (gateway || usearch));
-    assert(!!rbx_bind_original == (gateway || shadow || stage));
-    assert(!!rbx_bind_text_original == stage);
+    assert(!!rbx_bind_original == (gateway || shadow || stage || stems));
+    assert(!!rbx_bind_text_original == (stage || stems));
+    assert(sc_rbs_enabled == stage);
     assert((memcmp(image + lock, lock_code, sizeof lock_code) != 0) == (gateway || usearch));
     install_shadow_analysis(base, page);
     // Offline Library copies fill with the gateway alone; peer copies need four-deck.
@@ -2387,9 +2388,9 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     assert((memcmp(image + analyze, lock_code, sizeof lock_code) != 0) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == (uintptr_t)shadow_loaded_on_deck) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == base + loaded_fn) == !shadow);
-    if (gateway || shadow || stage) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
+    if (gateway || shadow || stage || stems) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
     else assert(!memcmp(image + bind, bind_code, sizeof bind_code));
-    if (stage) assert(((const uint32_t *)(base + bind_text))[1] == (uintptr_t)rbx_bind_text);
+    if (stage || stems) assert(((const uint32_t *)(base + bind_text))[1] == (uintptr_t)rbx_bind_text);
     else assert(!memcmp(image + bind_text, bind_text_code, sizeof bind_text_code));
     // The stock consumers use the prepared statement's SQLite handle and SQL.
     // Use libsqlite adapters for the test statements while keeping the patched
@@ -3459,19 +3460,22 @@ int main(int argc, char **argv) {
     test_alsa_boot_hook();
     test_stems_rendered_log();
     for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_rekordbox_rows_site(argv[i]); }
-    // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
-    // it is left as Engine has it.
-    static const struct { const char *off; int gateway, shadow, stage; } cases[] = {
-        {"", 1, 1, 1}, {"gateway", 0, 1, 1}, {"four-deck", 1, 0, 1}, {"gateway,four-deck", 0, 0, 1},
-        {"rb-bridge", 1, 1, 0}, {"gateway,rb-bridge", 0, 1, 0}, {"four-deck,rb-bridge", 1, 0, 0},
-        {"gateway,four-deck,rb-bridge", 0, 0, 0},
-        {"gateway,four-deck,rb-bridge,unicode-search", 0, 0, 0},
+    // rb-bridge (the stage fill for a drive's rows) and the Stems (the cues that follow a song to its copy) own the bind
+    // site, too: with all four off it is left as Engine has it. The Stems keep it without the bridge, and fill no row of a drive.
+    static const struct { const char *off; int gateway, shadow, stage, stems; } cases[] = {
+        {"", 1, 1, 1, 1}, {"gateway", 0, 1, 1, 1}, {"four-deck", 1, 0, 1, 1}, {"gateway,four-deck", 0, 0, 1, 1},
+        {"rb-bridge,stems", 1, 1, 0, 0}, {"gateway,rb-bridge,stems", 0, 1, 0, 0}, {"four-deck,rb-bridge,stems", 1, 0, 0, 0},
+        {"gateway,four-deck,rb-bridge,stems", 0, 0, 0, 0},
+        {"gateway,four-deck,rb-bridge,unicode-search,stems", 0, 0, 0, 0},
+        {"rb-bridge", 1, 1, 0, 1}, {"gateway,rb-bridge", 0, 1, 0, 1}, {"four-deck,rb-bridge", 1, 0, 0, 1},
+        {"gateway,four-deck,rb-bridge", 0, 0, 0, 1}, {"gateway,four-deck,rb-bridge,unicode-search", 0, 0, 0, 1},
+        {"stems", 1, 1, 1, 0}, {"gateway,four-deck,stems", 0, 0, 1, 0},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         fflush(NULL);
         pid_t child = fork(); assert(child >= 0);
         if (!child) {
-            test_analysis_dispatch(cases[i].off, cases[i].gateway, cases[i].shadow, cases[i].stage);
+            test_analysis_dispatch(cases[i].off, cases[i].gateway, cases[i].shadow, cases[i].stage, cases[i].stems);
             exit(0);
         }
         int status;

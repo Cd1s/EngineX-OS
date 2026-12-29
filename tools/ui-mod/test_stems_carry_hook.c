@@ -30,8 +30,11 @@ static int number(const char *sql) {
     return v;
 }
 
-int main(void) {
-    char dir[] = "/tmp/stems-carry-hook-XXXXXX", carry[64], carried[64], file[128], key[128];
+// The bridge for rekordbox sticks and the Stems each have a switch of their own (hook-disable.conf). The cues follow the song as long as
+// the Stems are on, with the bridge switched off as well: No. 85 of the code check.
+static void play(int bridge, int stems) {
+    const int fills = bridge || stems;
+    char dir[] = "/tmp/stems-carry-hook-XXXXXX", carry[64], carried[64], file[128], key[128], conf[64];
     assert(mkdtemp(dir));
     snprintf(carry, sizeof carry, "%s/carry", dir);
     snprintf(carried, sizeof carried, "%s/carried", dir);
@@ -49,7 +52,13 @@ int main(void) {
     rbx_statement_db = statement_db;
     rbx_statement_sql = statement_sql;
     rbx_bind_text_original = bind_stock;
-    sc_rbs_enabled = 1;
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+    FILE *off = fopen(conf, "w");
+    assert(off && fprintf(off, "%s%s", bridge ? "" : "rb-bridge\n", stems ? "" : "stems\n") >= 0 && !fclose(off));
+    hf_path = conf;
+    hf_reload();
+    assert(!!hf_on(HF_RB_BRIDGE) == bridge && !!hf_on(HF_STEMS) == stems);
+    sc_rbs_enabled = bridge; // as install_rekordbox_analysis sets it
     // What stream-sync leaves for the copy, named by the last two parts of its path (stemsCarryKey): 64-bit FNV-1a.
     uint64_t h = 14695981039346656037ULL;
     for (const char *p = "official-tidal-7/Artist - L'ete.flac"; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ULL;
@@ -68,12 +77,28 @@ int main(void) {
     // The copy's read by path, the name not ended where the text is: filled before Engine steps the read.
     static const char text[] = COPY "tail";
     assert(!rbx_bind_text(&bound, 1, text, (int)sizeof COPY - 1, NULL));
-    assert(number("SELECT isAnalyzed FROM Track WHERE id=1") == 1 && number("SELECT isAnalyzed FROM Track WHERE id=2") == 0);
-    assert(access(key, F_OK) && bound == 3);
+    assert(number("SELECT isAnalyzed FROM Track WHERE id=1") == fills && number("SELECT isAnalyzed FROM Track WHERE id=2") == 0);
+    assert(!access(key, F_OK) == !fills && bound == 3);
     sqlite3_close(engine_db);
     char rm[96];
     snprintf(rm, sizeof rm, "rm -rf %s", dir);
     assert(!system(rm));
+}
+
+int main(void) {
+    static const int ways[][2] = {{1, 1}, {0, 1}, {1, 0}, {0, 0}};
+    for (size_t i = 0; i < sizeof ways / sizeof *ways; i++) {
+        fflush(NULL);
+        const pid_t child = fork(); // what the hook keeps in mind starts anew
+        assert(child >= 0);
+        if (!child) {
+            play(ways[i][0], ways[i][1]);
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+        printf("bridge %d, stems %d: ok\n", ways[i][0], ways[i][1]);
+    }
     puts("test_stems_carry_hook: ok");
     return 0;
 }
