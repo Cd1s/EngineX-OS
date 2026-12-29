@@ -438,10 +438,12 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 		libDir := filepath.Dir(filepath.Dir(mdb))
 		for _, id := range conflicts {
 			var fi os.FileInfo
+			var fatTime bool
 			if f := s.trackGainTrackFile(libDir, paths[id]); f != "" {
 				fi, _ = os.Stat(f)
+				fatTime = fi != nil && trackGainFATTime(f)
 			}
-			if d, i := drive[id], internal[id]; analyzer.PreferLoudness(d, i, fi) {
+			if d, i := drive[id], internal[id]; analyzer.PreferLoudness(d, i, fi, fatTime) {
 				imports[id] = d
 			} else if !i.Own {
 				exports[id] = i

@@ -141,6 +141,17 @@ func TestLinkedDeckNamesTheSocketBehindTheDrive(t *testing.T) {
 	if want, got := song("TWIN_1", "Contents/twin/second.mp3"), a.volumeFile("TWIN (USB 2)", "Contents/twin/second.mp3"); got != want {
 		t.Errorf("two drives of one label: %s, want %s", got, want)
 	}
+	// A numbered mount name does not describe the physical socket, and equal sizes do not identify a song.
+	p := song("TWIN", "Contents/twin/collision.mp3")
+	song("TWIN_1", "Contents/twin/collision.mp3")
+	for _, contents := range []string{"different audio", "other"} {
+		if err := os.WriteFile(p, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.volumeFile("TWIN (USB 2)", "Contents/twin/collision.mp3"); got != "" {
+			t.Errorf("two different songs at the same path: chose %s instead of declining", filepath.Dir(got))
+		}
+	}
 	if want, got := song("STICK (USB 2)", "Contents/own/a.mp3"), a.volumeFile("STICK (USB 2)", "Contents/own/a.mp3"); got != want {
 		t.Errorf("a label that ends like a socket: %s, want %s", got, want)
 	}

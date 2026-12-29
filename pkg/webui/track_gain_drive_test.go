@@ -274,6 +274,41 @@ func TestLoudnessDriveTwoDecksShareACard(t *testing.T) {
 	}
 }
 
+// A fresh deck knows nothing until its first load imports a guess from a card written by an older version.
+func TestTrackGainFirstLoadMeasuresGuessFromCard(t *testing.T) {
+	f := newTdFix(t, 1)
+	b := f.deck(t, "B")
+	guess := analyzer.LoudnessEntry{TrackLoudness: analyzer.TrackLoudness{LUFS: -7, PeakDB: -1, PeakKnown: true, Source: analyzer.LoudnessBS1770},
+		Stamp: tdStamp(t, f.files[1]), When: time.Now().Unix() - 60, Guess: true}
+	f.putDrive(t, map[int64]analyzer.LoudnessEntry{1: guess})
+	var measured atomic.Int32
+	done := make(chan struct{}, 1)
+	b.s.trackGainQ = newTrackGainQueue(trackGainQueueSeams{
+		guard: func() *resourceguard.Guard { return resourceguard.New(resourceguard.Config{Disabled: true}) },
+		measure: func(string, analyzer.Ticker) (analyzer.FileLoudness, error) {
+			measured.Add(1)
+			return analyzer.FileLoudness{LUFS: -23, PeakDB: -2}, nil
+		},
+		busy:        func(bool) (bool, string) { return false, "" },
+		done:        func(_ *trackGainJob, _ *analyzer.TrackLoudness) { done <- struct{}{} },
+		driveImport: b.s.loudnessDriveImportUUID,
+	})
+	srv := httptest.NewServer(b.s)
+	t.Cleanup(func() { srv.Close(); b.s.trackGainQ.close() })
+	code, r := tgPost(t, srv.URL, fmt.Sprintf("deck=1&play=0&line=0&databaseUuid=%s&trackId=1", tdUUID))
+	if code != 200 || r.Known {
+		t.Fatalf("first load: %d %+v (no local reading yet)", code, r)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first job did not finish")
+	}
+	if e, ok := analyzer.LookupLoudnessEntry(tdUUID, 1); !ok || e.Guess || e.LUFS != -23 || measured.Load() != 1 {
+		t.Fatalf("measurements=%d, reading=%+.2f LUFS, guess=%v, present=%v; want one measurement at -23 LUFS", measured.Load(), e.LUFS, e.Guess, ok)
+	}
+}
+
 // After a new export deck A knows a song by its file only, and the card carries that mark. The song is heard on deck A and
 // is as loud as it was: the card says so from then on, and deck B takes a reading that needs no second measurement.
 func TestLoudnessDriveAHeardGuessIsMeasuredForTheOthersToo(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -323,6 +324,19 @@ func (s *Server) trackGainTrackFile(libDir, p string) string {
 	return ""
 }
 
+// trackGainFATTime checks the filesystem of the audio itself, not the library or mount name. Tests can stand in for a FAT card.
+var trackGainFATTime = func(file string) bool {
+	var fs unix.Statfs_t
+	if runtime.GOOS != "linux" || unix.Statfs(file, &fs) != nil {
+		return false
+	}
+	return fs.Type == 0x4d44 || fs.Type == 0x2011bab0 // MSDOS_SUPER_MAGIC, EXFAT_SUPER_MAGIC
+}
+
+func trackGainValidFor(e analyzer.LoudnessEntry, fi os.FileInfo, file string) bool {
+	return e.ValidFor(fi, false) || e.ValidFor(fi, true) && trackGainFATTime(file)
+}
+
 // trackGainReading says whether the sidecar holds a reading for the track that still stands for its file.
 func trackGainReading(key trackGainKey, file string) (*analyzer.TrackLoudness, bool) {
 	if e, ok := trackGainEntry(key, file); ok {
@@ -334,7 +348,7 @@ func trackGainReading(key trackGainKey, file string) (*analyzer.TrackLoudness, b
 func trackGainEntry(key trackGainKey, file string) (analyzer.LoudnessEntry, bool) {
 	e, ok := analyzer.LookupLoudnessEntry(key.uuid, key.id)
 	if ok && file != "" {
-		if fi, err := os.Stat(file); err == nil && !e.ValidFor(fi) {
+		if fi, err := os.Stat(file); err == nil && !trackGainValidFor(e, fi, file) {
 			ok = false // the file is not the one that was measured
 		}
 	}

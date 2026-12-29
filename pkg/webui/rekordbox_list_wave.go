@@ -62,8 +62,11 @@ type rbListRequest struct {
 	IDs   []int64 `json:"ids"`
 }
 
+// A newly opened overlay can have the same UUID and row IDs but different pictures.
+type rbListLibrary struct{ owner, uuid, epoch string }
+
 type rbListKey struct {
-	lib string // owner and library
+	lib rbListLibrary
 	id  int64
 }
 
@@ -83,8 +86,7 @@ type rbListState struct {
 	mu      sync.Mutex
 	tick    uint64
 	kept    map[rbListKey]*rbListEntry
-	epochs  map[string]string
-	noLib   map[string]time.Time
+	noLib   map[rbListLibrary]time.Time
 	heard   map[string]time.Time // by owner: the deck's last answer
 	silent  map[string]time.Time // by owner: the last question it did not answer, since that answer
 	flights map[rbListKey]*rbListFlight
@@ -216,26 +218,13 @@ func (s *Server) serveRekordboxListWaves(w http.ResponseWriter, r *http.Request)
 		fail(w, http.StatusNotFound, errListUnsupported)
 		return
 	}
-	lib := owner + " " + req.UUID
+	lib := rbListLibrary{owner, req.UUID, req.Epoch}
 	l := &s.rbList
 	out := make([]bridge.ListWave, len(req.IDs))
 	var wanted []int64
 	var waits []*rbListFlight
 	now := time.Now()
 	l.mu.Lock()
-	// Engine opened the library again: the stick may have been to a computer in between.
-	if req.Epoch != l.epochs[lib] {
-		for k := range l.kept {
-			if k.lib == lib {
-				delete(l.kept, k)
-			}
-		}
-		delete(l.noLib, lib)
-		if l.epochs == nil || len(l.epochs) >= 16 && l.epochs[lib] == "" {
-			l.epochs = map[string]string{}
-		}
-		l.epochs[lib] = req.Epoch
-	}
 	if until, gone := l.noLib[lib]; gone && now.Before(until) {
 		l.mu.Unlock()
 		w.Header().Set("X-RB-Status", "no_library")
@@ -264,7 +253,7 @@ func (s *Server) serveRekordboxListWaves(w http.ResponseWriter, r *http.Request)
 			l.flights[rbListKey{lib, id}] = f
 		}
 		waits = append(waits, f)
-		go s.fetchListWaves(f, owner, rbListRequest{Owner: owner, Vol: vol, UUID: req.UUID, IDs: wanted})
+		go s.fetchListWaves(f, lib, rbListRequest{Owner: owner, Vol: vol, UUID: req.UUID, IDs: wanted})
 	}
 	l.mu.Unlock()
 
@@ -335,11 +324,11 @@ func listPeerKey(owner string) string { return owner + " " + RekordboxPeerListWa
 
 // fetchListWaves asks the deck with the stick once and keeps what it says. It has a time limit of its own: the hook's
 // question may have been answered "later" long before.
-func (s *Server) fetchListWaves(f *rbListFlight, owner string, req rbListRequest) {
+func (s *Server) fetchListWaves(f *rbListFlight, lib rbListLibrary, req rbListRequest) {
+	owner := lib.owner
 	ctx, cancel := context.WithTimeout(context.Background(), s.rbLinkBudget())
 	defer cancel()
 	waves, err := s.askListWaves(ctx, owner, req)
-	lib := owner + " " + req.UUID
 	l := &s.rbList
 	now := time.Now()
 	l.mu.Lock()
@@ -366,7 +355,7 @@ func (s *Server) fetchListWaves(f *rbListFlight, owner string, req rbListRequest
 	switch {
 	case errors.Is(err, errListNoLibrary):
 		if l.noLib == nil || len(l.noLib) >= 16 {
-			l.noLib = map[string]time.Time{}
+			l.noLib = map[rbListLibrary]time.Time{}
 		}
 		l.noLib[lib] = now.Add(rbListKeepNoLib)
 	case err == nil:

@@ -77,10 +77,9 @@ type LoudnessEntry struct {
 }
 
 // ValidFor says whether the reading still stands for the file fi. A line without a stamp (a library analysis
-// writes none) is trusted, as it always was; one with a stamp holds only while the file has the same size and
-// modification time (sameFileTime: as a FAT32 drive tells it).
-func (e LoudnessEntry) ValidFor(fi os.FileInfo) bool {
-	return e.Stamp == FileStamp{} || e.Stamp.Size == fi.Size() && sameFileTime(e.Stamp.MTime, fi.ModTime().Unix())
+// writes none) is trusted, as it always was. On FAT, a local timestamp may move with the time zone.
+func (e LoudnessEntry) ValidFor(fi os.FileInfo, fatTime bool) bool {
+	return e.Stamp == FileStamp{} || e.Stamp.SameFile(StampOf(fi), fatTime)
 }
 
 func sidecarPath(dir, uuid string) string {

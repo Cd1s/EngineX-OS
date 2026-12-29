@@ -67,7 +67,7 @@ func TestLoudnessFilesFind(t *testing.T) {
 		{"a streamed song's download", FileStamp{4000, at}, false, false, 0},
 		{"a reading without a stamp", FileStamp{}, false, false, 0},
 	} {
-		e, sure, ok := f.Find(c.st)
+		e, sure, ok := f.Find(c.st, true)
 		if sure != c.sure || ok != c.ok || e.When != c.when {
 			t.Errorf("%s: %+v sure=%v ok=%v", c.name, e, sure, ok)
 		}
@@ -116,7 +116,7 @@ func TestLoudnessOfGoneTracksIsKept(t *testing.T) {
 	}
 	f := LoadLoudnessFiles(drive)
 	for size, want := range map[int64]float64{100: -1, 200: -2, 300: -3, 600: -6, 900: -9, 2000: -20, 7000: -11} {
-		if e, sure, ok := f.Find(FileStamp{Size: size, MTime: 5000}); !ok || !sure || e.LUFS != want {
+		if e, sure, ok := f.Find(FileStamp{Size: size, MTime: 5000}, false); !ok || !sure || e.LUFS != want {
 			t.Errorf("a file of %d bytes: %+v sure=%v ok=%v, want %v", size, e, sure, ok, want)
 		}
 	}
@@ -156,7 +156,7 @@ func TestLoudnessOfGoneTracksIsBounded(t *testing.T) {
 		size int64
 		want bool
 	}{{1_000_000, false}, {int64(1_000_000 + n - 1), true}, {50_000_001, true}, {50_000_010, true}} {
-		if _, _, ok := f.Find(FileStamp{Size: c.size, MTime: 5000}); ok != c.want {
+		if _, _, ok := f.Find(FileStamp{Size: c.size, MTime: 5000}, false); ok != c.want {
 			t.Errorf("a file of %d bytes: found %v, want %v", c.size, ok, c.want)
 		}
 	}
@@ -189,7 +189,7 @@ func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
 	if m, st := ParseDriveLoudness(b, uuid); st != DriveOK || !m[7].Guess || m[8].Guess {
 		t.Fatalf("the drive copy: %v %+v", st, m)
 	}
-	if _, _, ok := LoadLoudnessFiles().Find(guess.Stamp); ok {
+	if _, _, ok := LoadLoudnessFiles().Find(guess.Stamp, false); ok {
 		t.Error("a reading that was found by its file is found again")
 	}
 	if err := KeepGoneLoudness(map[int64]LoudnessEntry{7: guess}); err != nil {
@@ -198,7 +198,7 @@ func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, loudnessGone)); err == nil {
 		t.Error("it was put aside")
 	}
-	if !PreferLoudness(measured, guess, nil) || PreferLoudness(guess, measured, nil) {
+	if !PreferLoudness(measured, guess, nil, false) || PreferLoudness(guess, measured, nil, false) {
 		t.Error("a measured reading does not beat one that was found by its file")
 	}
 	if err := RecordFileLoudness(uuid, 7, FileLoudness{LUFS: -7, PeakDB: -1}, guess.Stamp); err != nil {

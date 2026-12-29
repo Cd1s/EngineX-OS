@@ -135,10 +135,10 @@ func (d *rfDeck) has(t *testing.T, vol, uuid string, id int64, name string) bool
 	}
 	b, _ := os.ReadFile(p)
 	e, ok := analyzer.LookupLoudnessEntry(uuid, id)
-	if ok && e.ValidFor(fi) && !analyzer.SameSound(e.TrackLoudness, analyzer.TrackLoudness{LUFS: rfLUFS(b), PeakDB: -1}) {
+	if ok && e.ValidFor(fi, false) && !analyzer.SameSound(e.TrackLoudness, analyzer.TrackLoudness{LUFS: rfLUFS(b), PeakDB: -1}) {
 		t.Fatalf("%s has the reading of another sound: %.2f, its own is %.2f", name, e.LUFS, rfLUFS(b))
 	}
-	return ok && e.ValidFor(fi)
+	return ok && e.ValidFor(fi, false)
 }
 
 func rfSongs(n int) ([]string, map[string][]byte) {
@@ -316,11 +316,53 @@ func TestTrackGainReadingsGoToTheirOwnSongsOnly(t *testing.T) {
 	})
 }
 
+// A replacement at the same path and size on a filesystem with absolute timestamps is still a new file.
+func TestTrackGainMeasuresSameSizeReplacement(t *testing.T) {
+	for _, action := range []string{"load", "backfill"} {
+		t.Run(action, func(t *testing.T) {
+			media := t.TempDir()
+			vol := filepath.Join(media, "CARD")
+			at := time.Unix(1_800_000_000, 0)
+			names := []string{"mix"}
+			songs := map[string][]byte{"mix": rfSong("old mix", 4000)}
+			rfCard(t, vol, rfUUID, 1, at, names, songs)
+			d := newRfDeck(t, media)
+			d.load(t, vol, rfUUID, 1, "mix")
+			if d.measured() != 1 || !d.has(t, vol, rfUUID, 1, "mix") {
+				t.Fatal("the old mix was not measured")
+			}
+			songs["mix"] = rfSong("new mix", len(songs["mix"]))
+			p := filepath.Join(vol, "Engine Library", "Music", "mix.mp3")
+			if err := os.WriteFile(p, songs["mix"], 0600); err != nil {
+				t.Fatal(err)
+			}
+			d.at(t, vol, "mix", at.Add(time.Hour))
+			if action == "load" {
+				if r := d.put(t, d.serve(t), vol, "mix"); r.Known {
+					t.Errorf("load treated the old %.2f LUFS as known", r.LUFS)
+				}
+			} else {
+				d.s.startBackfill(d.q)
+				d.rest(t)
+			}
+			if n := d.measured() - 1; n != 1 {
+				t.Fatalf("%d measurements of the replacement, want 1", n)
+			}
+			if !d.has(t, vol, rfUUID, 1, "mix") {
+				t.Fatal("the replacement has no measurement of its own")
+			}
+		})
+	}
+}
+
 // A FAT32 card keeps local times without a zone: the same files are an hour older or newer once the deck has learned its time zone. They stay what
 // they are, and nothing is measured again.
 func TestTrackGainReadingsStayWhenTheTimeZoneMovesTheFiles(t *testing.T) {
 	media := t.TempDir()
 	vol := filepath.Join(media, "CARD")
+	check := trackGainFATTime
+	trackGainFATTime = func(file string) bool { return strings.HasPrefix(file, vol+string(filepath.Separator)) }
+	t.Cleanup(func() { trackGainFATTime = check })
 	names, songs := rfSongs(8)
 	then := time.Date(2026, 11, 2, 14, 3, 20, 0, time.UTC)
 	rfCard(t, vol, rfUUID, 1, then, names, songs)

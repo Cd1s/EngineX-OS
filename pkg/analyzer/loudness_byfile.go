@@ -48,9 +48,9 @@ func sameFileTime(a, b int64) bool {
 	return d <= loudnessTimeZoneMax+2 && (r <= 2 || r >= 898)
 }
 
-// SameFile says whether two stamps can be of one file: its size, and times that mean the same moment.
-func (a FileStamp) SameFile(b FileStamp) bool {
-	return a.Size == b.Size && sameFileTime(a.MTime, b.MTime)
+// SameFile compares size and modification time. Allow timezone shifts only when the caller knows the file is on FAT.
+func (a FileStamp) SameFile(b FileStamp, fatTime bool) bool {
+	return a.Size == b.Size && (a.MTime == b.MTime || fatTime && sameFileTime(a.MTime, b.MTime))
 }
 
 // SameSound says whether two readings are of the same sound. The same file gives the same numbers each time.
@@ -114,11 +114,11 @@ func (f *LoudnessFiles) Add(e LoudnessEntry) {
 // Find gives the newest reading that was made from a file of st's size. sure: from one of st's time as well. ok is false when
 // there is none, or when the readings that fit are of different sounds (loops of one length have one size): then nobody
 // knows which it is.
-func (f *LoudnessFiles) Find(st FileStamp) (e LoudnessEntry, sure, ok bool) {
+func (f *LoudnessFiles) Find(st FileStamp, fatTime bool) (e LoudnessEntry, sure, ok bool) {
 	fits := f.bySize[st.Size]
 	var timed []LoudnessEntry
 	for _, c := range fits {
-		if sameFileTime(c.Stamp.MTime, st.MTime) {
+		if c.Stamp.SameFile(st, fatTime) {
 			timed = append(timed, c)
 		}
 	}

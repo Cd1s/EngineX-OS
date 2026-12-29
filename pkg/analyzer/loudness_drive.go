@@ -236,9 +236,9 @@ func SameLoudness(a, b LoudnessEntry) bool {
 // number beats one that was only found by the file (Guess), and then the newer reading wins. Equal
 // times are settled by the readings themselves (a stamped reading first, then the stamp and the values), so every deck
 // that merges the same two copies keeps the same one and the copies settle instead of trading places.
-func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo) bool {
+func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo, fatTime bool) bool {
 	if fi != nil {
-		if va, vb := a.ValidFor(fi), b.ValidFor(fi); va != vb {
+		if va, vb := a.ValidFor(fi, fatTime), b.ValidFor(fi, fatTime); va != vb {
 			return va
 		}
 	}

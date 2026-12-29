@@ -239,7 +239,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			q.bf.local++
 			q.mu.Unlock()
 			en, ok := idx[r.id]
-			if ok && en.ValidFor(fi) {
+			if ok && trackGainValidFor(en, fi, file) {
 				have++
 				q.mu.Lock()
 				q.bf.have++

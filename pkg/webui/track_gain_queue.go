@@ -432,7 +432,7 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	stamp := analyzer.StampOf(fi)
 	have := func() (analyzer.LoudnessEntry, bool) {
 		e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id)
-		return e, ok && e.ValidFor(fi) && !(e.Guess && job.check)
+		return e, ok && trackGainValidFor(e, fi, job.file) && !(e.Guess && (job.check || !job.bulk))
 	}
 	was, ok := have()
 	if ok {

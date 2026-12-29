@@ -268,7 +268,7 @@ func TestTrackGainMeasuresATrackWithoutSidecar(t *testing.T) {
 	}
 	l, ok := analyzer.LookupLoudnessEntry(tgLibUUID, 1)
 	fi, _ := os.Stat(f.drive)
-	if !ok || !l.ValidFor(fi) || l.Stamp != analyzer.StampOf(fi) || l.Source != analyzer.LoudnessBS1770 {
+	if !ok || !l.ValidFor(fi, false) || l.Stamp != analyzer.StampOf(fi) || l.Source != analyzer.LoudnessBS1770 {
 		t.Fatalf("sidecar: %+v ok=%v", l, ok)
 	}
 	// The next load finds it in the sidecar and measures nothing.

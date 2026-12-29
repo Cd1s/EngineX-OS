@@ -309,3 +309,64 @@ func TestOwnLinkIDComesWithTheScreensPoll(t *testing.T) {
 		t.Fatalf("own id %q, want %q", id, linkFileOwner)
 	}
 }
+
+// A delayed answer from before a reopen must not feed the new library epoch, even for the same UUID and row.
+func TestLinkedDecksListIgnoresPreviousOpen(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var asks atomic.Int32
+	d := listLinkedDecks(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != RekordboxPeerListWavesRoute {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var req rbListRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) != 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			n := asks.Add(1)
+			if n == 1 {
+				close(entered)
+				<-release
+			}
+			w.Header().Set("X-RB-Owner", linkFileOwner)
+			writeListWaves(w, []bridge.ListWave{{ID: req.IDs[0], State: bridge.ListWavePicture, Raw: bytes.Repeat([]byte{byte(n)}, bridge.ListWaveLen)}})
+		})
+	})
+	old := d.request(d.ids[0])
+	oldDone := make(chan struct{})
+	go func() { defer close(oldDone); d.ask(old) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("old list question did not reach the owner")
+	}
+	// Capture the flight before releasing it so the assertion after its completion checks publication, not only HTTP arrival.
+	d.b.rbList.mu.Lock()
+	var flight *rbListFlight
+	for _, f := range d.b.rbList.flights {
+		flight = f
+	}
+	d.b.rbList.mu.Unlock()
+	fresh := old
+	fresh.Epoch = "1-2"
+	code, got := d.ask(fresh)
+	close(release)
+	<-oldDone
+	if flight == nil {
+		t.Fatal("old list question had no flight")
+	}
+	select {
+	case <-flight.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("old list flight did not complete")
+	}
+	if code != http.StatusOK || len(got) != 1 || !bytes.Equal(got[0].Raw, bytes.Repeat([]byte{2}, bridge.ListWaveLen)) {
+		t.Errorf("reopened list while old answer waited: status %d, %s, %d peer requests; want new picture", code, states(got), asks.Load())
+	}
+	if code, got := d.ask(fresh); code != http.StatusOK || len(got) != 1 || !bytes.Equal(got[0].Raw, bytes.Repeat([]byte{2}, bridge.ListWaveLen)) {
+		t.Errorf("reopened list after old answer arrived: status %d, %s, %d peer requests; want new picture", code, states(got), asks.Load())
+	}
+}

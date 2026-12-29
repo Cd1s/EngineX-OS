@@ -47,9 +47,10 @@ type trackGainRefindState struct {
 // trackGainRefind looks for older readings of job's file, which is about to be measured. What it gives is told the new one.
 func (s *Server) trackGainRefind(job *trackGainJob, st analyzer.FileStamp) func(analyzer.FileLoudness) {
 	r, uuid := &s.refind, job.key.uuid
+	fatTime := trackGainFATTime(job.file)
 	r.mu.Lock()
 	files := s.loudnessFilesLocked()
-	old, sure, ok := files.Find(st)
+	old, sure, ok := files.Find(st, fatTime)
 	r.mu.Unlock()
 	return func(fl analyzer.FileLoudness) {
 		is := analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770} // as it is stored
@@ -145,7 +146,11 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
 			continue
 		}
-		missing := map[int64]analyzer.FileStamp{}
+		type missingFile struct {
+			stamp   analyzer.FileStamp
+			fatTime bool
+		}
+		missing := map[int64]missingFile{}
 		seen, bySize := map[string]bool{}, map[int64][]analyzer.FileStamp{}
 		for _, row := range rows {
 			if !pause() {
@@ -164,21 +169,22 @@ func (s *Server) trackGainRefindPass(ctx context.Context, pause func() bool, uui
 				seen[file] = true
 				bySize[st.Size] = append(bySize[st.Size], st)
 			}
-			if e, ok := idx[row.id]; !ok || !e.ValidFor(fi) {
-				missing[row.id] = st
+			if e, ok := idx[row.id]; !ok || !trackGainValidFor(e, fi, file) {
+				missing[row.id] = missingFile{st, trackGainFATTime(file)}
 			}
 		}
 		found, moved := map[int64]analyzer.LoudnessEntry{}, map[int64]analyzer.LoudnessEntry{}
 		r.mu.Lock() // to the end of the search: the queue adds what it measures
 		old = s.loudnessFilesLocked()
-		for id, st := range missing {
-			e, sure, ok := old.Find(st)
+		for id, m := range missing {
+			st := m.stamp
+			e, sure, ok := old.Find(st, m.fatTime)
 			if !ok {
 				continue
 			}
 			n := 0
 			for _, o := range bySize[st.Size] {
-				if !sure || o.SameFile(st) {
+				if !sure || o.SameFile(st, m.fatTime) {
 					n++
 				}
 			}

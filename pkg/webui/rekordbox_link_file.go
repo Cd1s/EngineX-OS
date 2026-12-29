@@ -73,7 +73,7 @@ func volumeNameOK(volume string) bool {
 // volumeFile is the file inside a drive of this deck, by the name Engine gives the drive on the network. There a real unit
 // writes the socket behind the label ("KDATA (USB 2)"), which the folder of the mount does not have. The folder with just
 // that name comes first: a label can end like that itself. Then the one with the label, or of two drives with one label
-// (the second one's folder has a number behind it) the one that has the file.
+// (the second one's folder has a number behind it) the only one that has the file. With two possible files, Engine reads its own.
 func (s *Server) volumeFile(volume, inside string) string {
 	root := s.onDemandMediaRoot()
 	file := filepath.Join(root, volume, inside)
@@ -85,16 +85,21 @@ func (s *Server) volumeFile(volume, inside string) string {
 		return file
 	}
 	label := volume[:i]
-	file = filepath.Join(root, label, inside)
-	if regularAudioFile(file) {
-		return file
-	}
+	file = ""
 	drives, _ := os.ReadDir(root)
 	for _, d := range drives {
 		number, same := strings.CutPrefix(d.Name(), label)
-		if other := filepath.Join(root, d.Name(), inside); same && d.IsDir() && strings.Trim(number, " _-.()0123456789") == "" && regularAudioFile(other) {
-			return other
+		if !same || !d.IsDir() || strings.Trim(number, " _-.()0123456789") != "" {
+			continue
 		}
+		other := filepath.Join(root, d.Name(), inside)
+		if !regularAudioFile(other) {
+			continue
+		}
+		if file != "" {
+			return "" // mount suffixes are not socket IDs, and the request has no track identity
+		}
+		file = other
 	}
 	return file
 }
