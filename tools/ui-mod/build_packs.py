@@ -4684,10 +4684,11 @@ SERVICES_MAIN = """
 		e.seeks = (e.seeks || 0) + 1
 	}
 	// The DJ took the deck (play, CUE, a touch on the jog): the keeper stops moving it. Sampled by the timer as a backup;
-	// the same three signals end the hold the moment they change (scLineKeepDj).
-	function scLineKeepDjActs(d) {
+	// the same three signals end the hold the moment they change (scLineKeepDj). Ignore only Engine's
+	// automatic PlayState during the initial landing grace; CUE and platter touch already belong to the DJ.
+	function scLineKeepDjActs(d, ignorePlay) {
 		const ps = scLineKeepGet(d, "/PlayState"), cue = scLineKeepGet(d, "/Track/CueAction"), touch = scLineKeepGet(d, "/ExternalScratchWheelTouch")
-		return !!(ps && ps.state) || !!(cue && Number(cue.value) > 0) || !!(touch && touch.state)
+		return (!ignorePlay && !!(ps && ps.state)) || !!(cue && Number(cue.value) > 0) || !!(touch && touch.state)
 	}
 	function scLineKeepDone(d, e) {
 		const l = scLineKeepGet(d, "/Track/TrackLength"), sr = scLineKeepGet(d, "/Track/SampleRate")
@@ -4703,7 +4704,7 @@ SERVICES_MAIN = """
 	// A DJ action on the deck while the keeper holds it: play, CUE, a touch on the jog, even a tap between two timer ticks.
 	function scLineKeepDj(d, now) {
 		const e = scLineKeepDeck[d]
-		if (!e || e.phase !== "seek" || now - e.landed <= 300 || !scLineKeepDjActs(d)) return
+		if (!e || e.phase !== "seek" || !scLineKeepDjActs(d, now - e.landed <= 300)) return
 		scLineKeepRelease(d, e, now)
 	}
 	// The track's analysis: seen not done after ours landed, then done. After that end Engine puts the deck at its cue
@@ -4779,7 +4780,7 @@ SERVICES_MAIN = """
 				// The analysis must be done: its end can move the deck to its cue again.
 				const analysed = !an || !!an.state
 				scLineKeepAnalysed(d, now)
-				if (now - e.landed > 300 && scLineKeepDjActs(d)) { scLineKeepRelease(d, e, now); continue }
+				if (scLineKeepDjActs(d, now - e.landed <= 300)) { scLineKeepRelease(d, e, now); continue }
 				if (off > 0.05) {
 					// Before the track first stands in place, Engine's load position is moved. After that only Engine's own
 					// known moves are undone: to the cue, within 2 s of the landing (its load cue, about 0.9 s after it on
