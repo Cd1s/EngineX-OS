@@ -221,11 +221,21 @@ func TestID3Variants(t *testing.T) {
 	if m, err := parseFile(t, v24); err != nil || len(m.Cues) != 3 {
 		t.Fatalf("ID3v2.4 after a large cover: %v", err)
 	}
-	// ID3v2.4 frame sizes written as plain integers (a known writer bug).
+	// ID3v2.4 frame sizes written as plain integers (a known writer bug), including a cover picture
+	// whose bytes at the wrong syncsafe offset happen to be zero.
 	tag := tf.ID3Tag(4, tf.ID3Frame{ID: "TXXX", Content: bytes.Repeat([]byte{'a'}, 200)}, tf.PrivFrame("TRAKTOR4", payload))
 	tag[10+4], tag[10+5], tag[10+6], tag[10+7] = 0, 0, 0, 200
 	if m, err := parseFile(t, append(tag, tf.MP3Stream44k(8, 576)...)); err != nil || len(m.Cues) != 3 {
 		t.Fatalf("plain sizes in ID3v2.4: %v", err)
+	}
+	cover := bytes.Repeat([]byte{0xff, 0xd8}, 0x00010203/2+1)[:0x00010203]
+	for i := range 16 {
+		cover[((1<<14)|(2<<7)|3)+i] = 0
+	}
+	plainCoverTag := tf.ID3Tag(4, tf.ID3Frame{ID: "APIC", Content: cover}, tf.PrivFrame("TRAKTOR4", payload))
+	plainCoverTag[10+4], plainCoverTag[10+5], plainCoverTag[10+6], plainCoverTag[10+7] = 0, 1, 2, 3
+	if m, err := parseFile(t, append(plainCoverTag, tf.MP3Stream44k(8, 576)...)); err != nil || len(m.Cues) != 3 {
+		t.Fatalf("plain cover size with zeros at syncsafe offset in ID3v2.4: %v (m=%+v)", err, m)
 	}
 	// ID3v2.3 with the whole tag unsynchronised.
 	priv := tf.PrivFrame("TRAKTOR4", payload)

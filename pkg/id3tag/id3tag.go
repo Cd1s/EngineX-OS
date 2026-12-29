@@ -181,17 +181,19 @@ func Walk(r io.ReaderAt, size, at int64, visit func(Frame) (stop bool, err error
 		if major == 3 {
 			n = int64(binary.BigEndian.Uint32(fh[4:8]))
 		} else {
-			v, ok := Syncsafe(fh[4:8])
-			if !ok || !frameFits(src, pos+10+int64(v), limit) {
-				// Some writers store a plain 32-bit size in ID3v2.4. Use it only when it, and not
-				// the syncsafe reading, lands on the next frame or the end of the tag.
-				plain := int64(binary.BigEndian.Uint32(fh[4:8]))
-				if !frameFits(src, pos+10+plain, limit) {
-					return end, fmt.Errorf("%w: frame size", ErrMalformed)
-				}
-				n = plain
-			} else {
+			// Some writers store a plain 32-bit size in ID3v2.4. When both readings fit, a real frame
+			// header beats padding, and padding requires zeros to the end of the tag or for 10 bytes.
+			plain := int64(binary.BigEndian.Uint32(fh[4:8]))
+			pf := frameFit(src, pos+10+plain, limit)
+			sf := fitNone
+			if v, ok := Syncsafe(fh[4:8]); ok {
+				sf = frameFit(src, pos+10+int64(v), limit)
 				n = int64(v)
+			}
+			if pf > sf {
+				n = plain
+			} else if sf == fitNone {
+				return end, fmt.Errorf("%w: frame size", ErrMalformed)
 			}
 		}
 		if n < 0 || pos+10+n > limit {
@@ -206,23 +208,43 @@ func Walk(r io.ReaderAt, size, at int64, visit func(Frame) (stop bool, err error
 	return end, nil
 }
 
-// frameFits reports whether next is the end of the tag, padding, or a plausible frame header.
-func frameFits(src io.ReaderAt, next, limit int64) bool {
+type fitKind int
+
+const (
+	fitNone  fitKind = iota
+	fitLoose         // accepted before (one zero byte or <10 bytes with a frame ID), kept when nothing better fits
+	fitPad           // end of the tag, or zero padding up to the end or for at least 10 bytes
+	fitFrame         // a 10-byte frame header with a valid ID
+)
+
+// frameFit classifies next as the end of the tag or zero padding, a full frame header, or neither.
+func frameFit(src io.ReaderAt, next, limit int64) fitKind {
 	if next == limit {
-		return true
+		return fitPad
 	}
 	if next > limit {
-		return false
+		return fitNone
 	}
-	var id [4]byte
-	k := min(int64(4), limit-next)
-	if _, err := src.ReadAt(id[:k], next); err != nil {
-		return false
+	var buf [10]byte
+	k := min(int64(len(buf)), limit-next)
+	if _, err := src.ReadAt(buf[:k], next); err != nil {
+		return fitNone
 	}
-	if id[0] == 0 {
-		return true
+	if buf[0] == 0 {
+		for _, c := range buf[:k] {
+			if c != 0 {
+				return fitLoose
+			}
+		}
+		return fitPad
 	}
-	return k == 4 && ValidFrameID(id[:])
+	if k >= 4 && ValidFrameID(buf[:4]) {
+		if k == int64(len(buf)) {
+			return fitFrame
+		}
+		return fitLoose
+	}
+	return fitNone
 }
 
 // ValidFrameID reports whether id is made of capital letters and digits.

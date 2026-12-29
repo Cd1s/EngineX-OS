@@ -288,10 +288,17 @@ func TestTagShapes(t *testing.T) {
 	// Both tags read: nothing behind them is looked at.
 	broken := append(tf.ID3Tag(4, frames...), "ID3\x04\x00\x00\x7f\x7f\x7f\x7f junk"...)
 
+	// ID3v2.4 cover picture with a plain 32-bit size (< 0x80 per byte) and zero bytes at the wrong syncsafe offset.
+	cover := bytes.Repeat([]byte{0xff, 0xd8}, 0x00010203/2+1)[:0x00010203]
+	cover[(1<<14)|(2<<7)|3] = 0
+	plainCover := tf.ID3Tag(4, append([]tf.ID3Frame{{ID: "APIC", Content: cover}}, frames...)...)
+	plainCover[10+4], plainCover[10+5], plainCover[10+6], plainCover[10+7] = 0, 1, 2, 3
+
 	for name, mp3 := range map[string][]byte{
 		"a broken tag behind": broken, "a broken tag behind the new tag alone": onlyNew,
 		"ID3v2.3": v23, "v2.3 unsynchronised": append(whole, audio...), "v2.4 unsynchronised frames": append(v24, audio...),
-		"extended header": append(extended, audio...), "two tags": append(stacked, audio...), "with Traktor data": both,
+		"v2.4 plain cover size": append(plainCover, audio...),
+		"extended header":       append(extended, audio...), "two tags": append(stacked, audio...), "with Traktor data": both,
 		"UTF-16 descriptions": append(tf.ID3Tag(3, wide...), audio...),
 	} {
 		p, _, err := Read(bytes.NewReader(mp3), int64(len(mp3)))

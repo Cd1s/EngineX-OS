@@ -3,6 +3,7 @@
 # type a long command. For Linux and macOS, in a terminal: ./start-stems.sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
+unset CDPATH
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WORKER="$HERE/run-home-worker.sh"

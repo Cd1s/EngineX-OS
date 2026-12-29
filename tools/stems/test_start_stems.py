@@ -30,13 +30,16 @@ class StartStems(unittest.TestCase):
         for d in (self.plain, self.space, self.top / 'home'):
             d.mkdir()
 
-    def go(self, *keys, shell=None, term='xterm'):
+    def go(self, *keys, shell=None, term='xterm', extra_env=None, script=None):
         """Types each of `keys` once the script is waiting; returns (exit code, screen, the calls of the helper)."""
         import pty
         self.said.unlink(missing_ok=True)
         boss, end = pty.openpty()
-        p = subprocess.Popen([shell or SHELLS[-1], str(self.stems / SCRIPT.name)], cwd=self.top, stdin=end, stdout=end, stderr=end, start_new_session=True,
-                             env={'PATH': '/usr/bin:/bin', 'HOME': str(self.top / 'home'), 'TERM': term})
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.top / 'home'), 'TERM': term}
+        if extra_env:
+            env.update(extra_env)
+        p = subprocess.Popen([shell or SHELLS[-1], script or str(self.stems / SCRIPT.name)], cwd=self.top, stdin=end, stdout=end, stderr=end, start_new_session=True,
+                             env=env)
         os.close(end)
         out, asked = b'', 0
 
@@ -146,6 +149,15 @@ class StartStems(unittest.TestCase):
         mac = platform.system() == 'Darwin' and platform.machine() == 'arm64'
         self.assertEqual('MLX' in out, mac)
         self.assertEqual('Please type a number from 1 to 2.' in out, not mac, out)
+
+    def test_cdpath_does_not_divert_relative_paths(self):
+        elsewhere = self.top / 'elsewhere'
+        (elsewhere / 'the package' / 'stems').mkdir(parents=True)
+        (elsewhere / 'PLAIN').mkdir(parents=True)
+        for shell in SHELLS:
+            with self.subTest(shell):
+                rc, out, calls = self.go('2\n', 'PLAIN\n', shell=shell, extra_env={'CDPATH': f'{elsewhere}:.'}, script='the package/stems/start-stems.sh')
+                self.assertEqual((rc, calls), (0, [['--drive', str(self.plain), '--list']]), out)
 
     def test_not_in_a_terminal(self):
         r = subprocess.run([SHELLS[-1], str(self.stems / SCRIPT.name)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)

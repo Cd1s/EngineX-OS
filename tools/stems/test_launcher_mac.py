@@ -2,12 +2,17 @@
 helper beside it with its own words, keeps the Mac awake, and finds the newest installer when it was copied to the Desktop. Stand-ins only."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
 WANT = {'LAN': 'demucs --high-quality', 'SD': '--drive-only', 'REMOTE': '--high-quality --with-tunnel'}
+ARCH = 'arm64' if (os.uname().machine in ('arm64', 'aarch64') or
+                   (os.uname().sysname == 'Darwin' and
+                    subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.optional.arm64'], capture_output=True, text=True).stdout.strip() == '1')) else 'amd64'
+OTHER_ARCH = 'amd64' if ARCH == 'arm64' else 'arm64'
 
 
 @unittest.skipUnless(os.name == 'posix', 'POSIX launcher')
@@ -49,16 +54,27 @@ class LauncherMac(unittest.TestCase):
                 self.assertIn('Keep this window open', out)
 
     def test_a_copy_on_the_desktop_finds_the_newest_installer(self):
-        for i, (where, name) in enumerate((('Downloads/EngineX-Installer-5.4.0.6-macos-arm64/stems', 'old'),
-                                           ('Documents/EngineX-Installer-5.4.0.8-macos-arm64/EngineX-Installer-5.4.0.8-macos-arm64/stems', 'newest'),
-                                           ('Downloads/EngineX-Installer-5.4.0.7-macos-arm64/stems', 'newer'))):
+        for where, name, dt in ((f'Downloads/EngineX-Installer-5.4.0.6-macos-{ARCH}/stems', 'old', 0),
+                                (f'Documents/EngineX-Installer-5.4.0.8-macos-{ARCH}/EngineX-Installer-5.4.0.8-macos-{ARCH}/stems', 'newest', 200),
+                                (f'Downloads/EngineX-Installer-5.4.0.7-macos-{ARCH}/stems', 'newer', 100),
+                                (f'Downloads/EngineX-Installer-5.4.0.9-macos-{OTHER_ARCH}/stems', 'wrong-cpu', 300),
+                                ('Downloads/EngineX-Installer-5.4.0.9-linux-amd64/stems', 'linux', 400),
+                                ('Desktop/EngineX-Installer-5.4.0.9-windows-amd64/stems', 'windows', 500)):
             f = self.helper(self.home / where, name) / 'run-home-worker.command'
-            t = 1_700_000_000 + {'old': 0, 'newer': 100, 'newest': 200}[name]
+            t = 1_700_000_000 + dt
             os.utime(f, (t, t))
         for name, words in WANT.items():
             with self.subTest(name):
                 rc, out, said = self.start(name, self.home / 'Desktop')
                 self.assertEqual((rc, said[-1:]), (0, ['newest ' + words]), out)
+        for p in (self.home / f'Downloads/EngineX-Installer-5.4.0.6-macos-{ARCH}',
+                  self.home / f'Documents/EngineX-Installer-5.4.0.8-macos-{ARCH}',
+                  self.home / f'Downloads/EngineX-Installer-5.4.0.7-macos-{ARCH}'):
+            shutil.rmtree(p)
+        for name in WANT:
+            with self.subTest(only_foreign=name):
+                rc, out, said = self.start(name, self.home / 'Desktop', '\n')
+                self.assertEqual((rc, said), (1, []), out)
 
     def test_without_an_installer_it_says_where_to_get_one(self):
         for name in WANT:
