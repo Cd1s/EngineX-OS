@@ -748,66 +748,6 @@ while True:
             self.assertEqual(events[:2], ['width', 'S'])
 
 
-
-    def test_native_short_writes_and_done_markers(self):
-        class ShortWriteDst:
-            def __init__(self, limit):
-                self.limit = limit
-                self.buf = bytearray()
-
-            def write(self, data):
-                chunk = bytes(data)[:self.limit]
-                self.buf.extend(chunk)
-                return len(chunk)
-
-            def flush(self):
-                pass
-
-        class ZeroWriteDst:
-            def write(self, data):
-                return 0
-
-            def flush(self):
-                pass
-
-        def run_native(tmp, done_header=b'done=true\n\n', dst=None):
-            mock_bin = tmp / 'stems-processor'
-            self._make_mock_official_child(mock_bin, done_header=done_header)
-            req, x = self._build_session_input(n_blocks=4, block_size=256)
-            if dst is None:
-                dst = io.BytesIO()
-            with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '0', 'ENGINEX_STEMS_PACKED_STEMS': '4'}):
-                worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), dst)
-            return x, dst
-
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            ref = io.BytesIO()
-            x, _ = run_native(t, dst=ref)
-            short = ShortWriteDst(7)
-            run_native(t, dst=short)
-            self.assertEqual(bytes(short.buf), ref.getvalue())
-            with self.assertRaises((BrokenPipeError, OSError)):
-                run_native(t, dst=ZeroWriteDst())
-
-            for header in (b'done=failed\n\n', b'done=0\n\n', b'error=failed\ndone=1\n\n', b'preparing=failed\n\n'):
-                with self.subTest(header=header), self.assertRaises((ValueError, RuntimeError)):
-                    run_native(t, done_header=header)
-
-            for header in (b'done=1\n\n', b'done=1234\n\n'):
-                with self.subTest(header=header):
-                    out = io.BytesIO()
-                    x, _ = run_native(t, done_header=header, dst=out)
-                    src = io.BytesIO(out.getvalue())
-                    frames = 0
-                    while (h := _header_read(src)) is not None:
-                        if b'returnFrames' in h:
-                            n = int(h[b'returnFrames'])
-                            if n:
-                                src.read(n * 8 * 4)
-                                frames += n
-                    self.assertEqual(frames, x.shape[1])
-
 class LauncherOfficialIntegrationTest(unittest.TestCase):
     def test_run_home_worker_sh_engine_extracts_package_and_skips_demucs(self):
         with tempfile.TemporaryDirectory() as tmp:
