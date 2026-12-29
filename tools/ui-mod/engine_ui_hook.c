@@ -8697,6 +8697,11 @@ static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does 
  * got there first or went somewhere else. Main thread only. rate: of the track, 0: not known. */
 static struct { int asked; int32_t place; } stems_next[LS_INDEX_DECKS]; // the main thread's
 static void ls_take_single(size_t page);
+static int32_t stems_track_place(const void *sas, int32_t raw, int back) {
+    double place;
+    return back && ls_turned(sas, raw, &place) && place >= INT32_MIN && place <= INT32_MAX ? (int32_t)place : raw;
+}
+
 static void stems_ask(unsigned i, void *sas, double rate, size_t page) {
     const struct ls_hook_deck *d = &ls_hook_decks[i];
     const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
@@ -8704,8 +8709,9 @@ static void stems_ask(unsigned i, void *sas, double rate, size_t page) {
         ls_take_single(page); // it stands, or it runs without key lock and was never asked where it is: it is, from now on
         return;
     }
-    const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100, place = __atomic_load_n(&d->place, __ATOMIC_RELAXED);
+    const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
     const int back = ls_in_reverse(sas);
+    const int32_t place = stems_track_place(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED), back);
     const int64_t left = back ? (int64_t)place - stems_next[i].place : (int64_t)stems_next[i].place - place;
     if (stems_next[i].asked && left > 0 && left <= second) return; // on its way there
     stems_next[i].place = place + (back ? -second : second);
@@ -9179,7 +9185,9 @@ static void stems_ahead(void) {
         if (__atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) - __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE) > SFX_STOOD_STILL) continue; // it stands
         const double rate = sfx_rate(sas);
         const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
-        stems_keep(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED) + (ls_in_reverse(sas) ? -second : second), STEMS_COMING);
+        const int back = ls_in_reverse(sas);
+        const int32_t place = stems_track_place(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED), back);
+        stems_keep(sas, place + (back ? -second : second), STEMS_COMING);
     }
 }
 
@@ -19192,7 +19200,7 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
 #endif
 
 // A linked list's rows the screen thread asked for first are fetched on a thread of their own.
-static void rbb_ahead_begin(void) { start_thread(sc_rbb_ahead_run); }
+static int rbb_ahead_begin(void) { return start_thread_arg(sc_rbb_ahead_run, NULL); }
 
 // Engine's column reads of a rekordbox stick's list rows (rekordbox_browse.h).
 static void install_rekordbox_browse(uintptr_t base, size_t page) {
@@ -19890,7 +19898,7 @@ static void sc_jp24_add_lc6000(void *cfg) {
 // 0xea5178, 0xea52b0, 0xea5614 and 0xea572c, and SYSTEM ONE's own configuration sets it at 0x1712044.
 static void sc_jp24_config(void *cfg) {
     if (cfg && hf_on(HF_SILENT_CUE)) ((unsigned char *)cfg)[0x37eu] = 1;
-    sc_jp24_add_lc6000(cfg);
+    if (hf_on(HF_LC6000_USB_HUB)) sc_jp24_add_lc6000(cfg);
 }
 
 // "paciasp; sub sp, sp, #0x1d0; mov x0, x8; adrp x1, GOT; ldr x1, [x1, #imm]":
@@ -19917,8 +19925,9 @@ static void *jp24_config_trampoline(uintptr_t entry, size_t page) {
 }
 
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
+    const int lc6000 = hf_on(HF_LC6000_USB_HUB);
     if (!build || !build->jp24_config_fn || !build->jp24_str_ctor_fn ||
-        !build->jp24_vec_assign_fn || !build->jp24_str_dtor_fn || !hf_on(HF_LC6000_USB_HUB))
+        !build->jp24_vec_assign_fn || !build->jp24_str_dtor_fn || (!lc6000 && !hf_on(HF_SILENT_CUE)))
         return 0;
     uintptr_t cfg = base + build->jp24_config_fn;
     uintptr_t sctor = base + build->jp24_str_ctor_fn;
@@ -19957,7 +19966,8 @@ static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
     jp24_str_dtor = (jp24_str_dtor_fn)sdtor;
     jp24_config_tramp = tramp;
     jp24_config_wrap = wrap;
-    redirect_function(HF_LC6000_USB_HUB, cfg, wrap, page);
+    if (lc6000) redirect_function(HF_LC6000_USB_HUB, cfg, wrap, page);
+    else redirect_function(HF_SILENT_CUE, cfg, wrap, page);
     fprintf(stderr, "engine-ui-hook: JP24 LC6000 Deck 3/4 config hook installed\n");
     return 1;
 }

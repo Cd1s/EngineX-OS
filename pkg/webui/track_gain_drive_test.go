@@ -893,3 +893,37 @@ func TestLoudnessDriveImportsWhileADeckPlays(t *testing.T) {
 		t.Fatalf("after the decks stopped: %+v", got)
 	}
 }
+
+func TestLoudnessDriveDueDuringConcurrentImport(t *testing.T) {
+	f := newTdFix(t, 1)
+	a := f.deck(t, "A")
+	mdb := filepath.Join(f.vol, "Engine Library", "Database2", "m.db")
+	mdbSig := fileSigOf(mdb)
+	state := &a.s.loudDrive
+	a.s.loudnessDriveRemember(mdb, mdbSig, tdUUID, fileSig{}, fileSig{}, true, false)
+	begin := make(chan struct{})
+	var done sync.WaitGroup
+	done.Add(2)
+	go func() {
+		defer done.Done()
+		<-begin
+		for range 2500 {
+			a.s.loudnessDriveDue(mdb)
+		}
+	}()
+	go func() {
+		defer done.Done()
+		<-begin
+		for range 2500 {
+			a.s.loudnessDriveRemember(mdb, mdbSig, tdUUID, fileSig{}, fileSig{}, true, false)
+		}
+	}()
+	close(begin)
+	done.Wait()
+	state.mu.Lock()
+	have := state.libs[mdb]
+	state.mu.Unlock()
+	if have == nil || have.uuid != tdUUID {
+		t.Fatal("the last snapshot disappeared")
+	}
+}

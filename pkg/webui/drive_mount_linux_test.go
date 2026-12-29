@@ -1,7 +1,13 @@
 package webui
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,5 +95,68 @@ func TestDriveMountInsertion(t *testing.T) {
 	})
 	if _, _, err := enginedb.HoldForEdit(ctx, root); !errors.Is(err, errDriveChanged) {
 		t.Fatalf("expected refusal under lock: %v", err)
+	}
+}
+
+type dropBeforeRead struct {
+	io.Reader
+	inspect func()
+}
+
+func (r *dropBeforeRead) Read(p []byte) (int, error) {
+	if f := r.inspect; f != nil {
+		r.inspect = nil
+		f()
+	}
+	return r.Reader.Read(p)
+}
+
+func TestWiFiDropDoesNotPinBeforeFirstFilePart(t *testing.T) {
+	media := t.TempDir()
+	usb := filepath.Join(media, "CARD")
+	if err := os.Mkdir(usb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{MediaRoot: media, StateDir: t.TempDir()}, nil)
+	t.Cleanup(s.Close)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "take.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(part, "synthetic audio"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	var observed bool
+	probe := &dropBeforeRead{Reader: &body, inspect: func() {
+		observed = true
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fd := range fds {
+			path, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+			if path == usb {
+				held++
+			}
+		}
+	}}
+	r := httptest.NewRequest(http.MethodPost, "/api/drop?drive=CARD&mount="+url.QueryEscape(listedMount(t, s, "CARD")), probe)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	s.drop(w, r)
+	if !observed || w.Code != http.StatusOK {
+		t.Fatalf("did not finish the test upload: HTTP %d %s", w.Code, w.Body.String())
+	}
+	if held != 0 {
+		t.Errorf("open drive descriptors before first file part: %d, want 0", held)
+	}
+	if got, err := os.ReadFile(filepath.Join(usb, dropDir, dropDir, "take.mp3")); err != nil || string(got) != "synthetic audio" {
+		t.Fatalf("upload after first part: %q %v", got, err)
 	}
 }

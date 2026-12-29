@@ -1434,13 +1434,14 @@ static void test_jp24_lc6000_az04(const char *filename) {
     assert(img != MAP_FAILED);
     uintptr_t base = (uintptr_t)img;
 
-    /* 1. Kill-switch off (lc6000-usb-hub disabled) leaves jp24_config untouched. */
+    /* 1. Both switches off leaves jp24_config untouched. */
     memcpy(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20);
     memcpy(img + b->jp24_str_ctor_fn, b->jp24_str_ctor_prefix16, sizeof b->jp24_str_ctor_prefix16);
     memcpy(img + b->jp24_vec_assign_fn, b->jp24_vec_assign_prefix16, sizeof b->jp24_vec_assign_prefix16);
     memcpy(img + b->jp24_str_dtor_fn, b->jp24_str_dtor_prefix16, sizeof b->jp24_str_dtor_prefix16);
     hf_reload();
     hf_runtime_off(HF_LC6000_USB_HUB);
+    hf_runtime_off(HF_SILENT_CUE);
     assert(!install_jp24_lc6000_hook(base, page));
     assert(!memcmp(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20));
     hf_reload();
@@ -1505,10 +1506,30 @@ static void test_jp24_lc6000_az04(const char *filename) {
     /* Second call when already populated must be a no-op. */
     sc_jp24_add_lc6000(fake_cfg);
     assert(mock_jp24_ctor_calls == 1 && mock_jp24_assign_calls == 1 && mock_jp24_dtor_calls == 1);
-    fake_cfg[0x37e] = 0;
     hf_runtime_off(HF_SILENT_CUE);
+    memset(fake_cfg, 0, sizeof fake_cfg);
     sc_jp24_config(fake_cfg);
-    assert(fake_cfg[0x37e] == 0);
+    assert(fake_cfg[0x37e] == 0 && mock_jp24_assign_calls == 2);
+
+    /* Silent Cue alone installs the same wrapper but must not configure a controller. */
+    hf_reload();
+    hf_runtime_off(HF_LC6000_USB_HUB);
+    assert(!mprotect(img + b->jp24_config_fn / page * page, page, PROT_READ | PROT_WRITE));
+    memcpy(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20);
+    if (!install_jp24_lc6000_hook(base, page)) {
+        fputs("Silent Cue alone did not install the JP24 wrapper\n", stderr);
+        exit(1);
+    }
+    assert(cat[0] == 0x58000050u && quad(&cat[2]) == (uint64_t)(uintptr_t)jp24_config_wrap);
+    jp24_str_ctor = mock_jp24_str_ctor;
+    jp24_vec_assign = mock_jp24_vec_assign;
+    jp24_str_dtor = mock_jp24_str_dtor;
+    memset(fake_cfg, 0, sizeof fake_cfg);
+    x8_reg = fake_cfg;
+    __asm__ volatile("blr %2" : "=r"(x0_reg), "+r"(x8_reg) : "r"(entry_ptr)
+                     : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
+                       "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
+    assert(x0_reg == fake_cfg && fake_cfg[0x37e] == 1 && mock_jp24_assign_calls == 2);
     hf_reload();
     sc_jp24_config(NULL);
 

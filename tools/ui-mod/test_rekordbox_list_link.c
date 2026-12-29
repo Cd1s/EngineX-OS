@@ -96,12 +96,22 @@ static const char *statement_sql(void *s) { (void)s; return "SELECT id, isAnalyz
 static const char *db_filename(void *db, const char *name) { (void)name; return db; }
 static const char *library_uuid = "7f3c2a10-0000-4000-8000-000000000001";
 static int queries;
+static int reopen_during_uuid;
 static int fake_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
     (void)db, (void)err;
     assert(!strcmp(sql, "SELECT uuid FROM Information LIMIT 1"));
     queries++;
+    if (reopen_during_uuid) { reopen_during_uuid = 0; sc_rbb_link_opened(); }
+    if (!library_uuid) return 0; // a missing library row
     char *v = (char *)library_uuid, *n = "uuid";
     return cb(arg, 1, &v, &n);
+}
+
+static int picture_during_reopen(const char *db, const char *uuid, uint64_t epoch, int64_t id, uint8_t raw[SC_RBB_RAW_LEN]) {
+    (void)db; (void)uuid; (void)epoch; (void)id;
+    memset(raw, 0, SC_RBB_RAW_LEN);
+    sc_rbb_link_opened();
+    return SC_RBB_ASK_PICTURE;
 }
 
 static long long ms(void) {
@@ -175,9 +185,12 @@ static void same_picture_as_the_service(void) {
     printf("list-link: the hook's picture and the service's are held to the same files: PASS\n");
 }
 
-static void begin_ahead(void) {
+static int starts_ahead;
+static int begin_ahead(void) {
+    if (++starts_ahead == 1) return 0; // first pthread_create would fail
     pthread_t t;
     assert(!pthread_create(&t, NULL, sc_rbb_ahead_run, NULL) && !pthread_detach(t));
+    return 1;
 }
 
 // The screen thread's read of a row: answered from memory only. 1: it has its picture.
@@ -271,12 +284,21 @@ int main(void) {
     // Engine's screen thread gets to a row first: it is answered at once from memory, the row is fetched by a thread of
     // ours, and the screen's next read has it. A row the list's thread fetched is the screen's too, without a question.
     sc_rbb_ahead_begin = begin_ahead;
+    uint64_t start_gen = 0;
+    const int start_slot = sc_rbb_link_known(net, &start_gen);
+    uint8_t start_blob[SC_RBB_BLOB_LEN];
+    assert(start_slot >= 0 && !sc_rbb_peek_link(start_slot, start_gen, 16, start_blob));
+    if (starts_ahead != 1 || sc_rbb_ahead_thread || sc_rbb_ahead_in != sc_rbb_ahead_out) {
+        fprintf(stderr, "a failed worker start marked the queue ready: calls=%d started=%d queued=%u\n",
+                starts_ahead, sc_rbb_ahead_thread, sc_rbb_ahead_in - sc_rbb_ahead_out);
+        return 1;
+    }
     answer(SLOW);
     struct screen_read first = on_screen(16, net);
     assert(!first.got && first.ms < 30);
     assert(!on_screen(16, net).got); // queued once, however often the screen reads it
     for (int i = 0; i < 100 && !on_screen(16, net).got; i++) usleep(5000);
-    assert(on_screen(16, net).got && count() == 5);
+    assert(on_screen(16, net).got && count() == 5 && starts_ahead == 2);
     answer(PICTURE);
     assert(on_screen(15, net).got && on_screen(10, net).got && count() == 5);
     // The newer models read rows on the drawing thread: it has what the screen thread has, from memory.
@@ -310,6 +332,25 @@ int main(void) {
 
     // The library opened again (the stick may have been to a computer): everything is asked anew.
     sc_rbb_link_opened();
+    uint64_t reopened_gen = 0;
+    if (sc_rbb_link_known(net, &reopened_gen) >= 0) {
+        fputs("reopened library still returned the old UUID to the screen\n", stderr);
+        return 1;
+    }
+    reopen_during_uuid = 1;
+    if (sc_rbb_link_of((void *)net, net, &reopened_gen) >= 0) {
+        fputs("a UUID read that overlapped the reopen was accepted\n", stderr);
+        return 1;
+    }
+    const int reopened_slot = sc_rbb_link_of((void *)net, net, &reopened_gen);
+    assert(reopened_slot >= 0);
+    int (*old_ask)(const char *, const char *, uint64_t, int64_t, uint8_t *) = sc_rbb_link_ask;
+    sc_rbb_link_ask = picture_during_reopen;
+    uint8_t reopened_picture[SC_RBB_BLOB_LEN];
+    const int got_old = sc_rbb_fetch_link(reopened_slot, reopened_gen, 88888, reopened_picture);
+    sc_rbb_link_ask = old_ask;
+    assert(!got_old && !sc_rbb_peek_link(reopened_slot, reopened_gen, 88888, reopened_picture));
+
     answer(PICTURE);
     tone = 90;
     assert(drawn(&r, 90) && count() == 8);
@@ -364,5 +405,21 @@ int main(void) {
     unlink(sock);
     rmdir(dir);
     printf("test_rekordbox_list_link: PASS\n");
+    /* An unavailable identity must not be queried separately for every column of the same row. */
+    const char *saved_uuid = library_uuid;
+    library_uuid = NULL;
+    sc_rbb_link_opened();
+    struct row lost = {net, 98765, 1, NULL, 0};
+    int asks_before = queries;
+    assert(!drawn(&lost, 0));
+    if (queries - asks_before != 1) {
+        fprintf(stderr, "the missing library was read %d times for one row\n", queries - asks_before);
+        return 1;
+    }
+    uint64_t returned_gen = 0;
+    library_uuid = saved_uuid;
+    sc_rbb_link_opened();
+    assert(sc_rbb_link_of((void *)net, net, &returned_gen) >= 0 && queries == asks_before + 2);
+    puts("list-link: one missing-UUID query per backoff, immediately retried on reopen: PASS");
     return 0;
 }

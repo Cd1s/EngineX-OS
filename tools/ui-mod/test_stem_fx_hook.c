@@ -56,6 +56,8 @@ static int stems_read(void *self, float *const *ch, uint32_t channels, int64_t a
 static _Alignas(4096) void *stems_vtable[1024] = {[2] = (void *)stems_read};
 enum { MIX = 1024 }; /* the most frames Engine mixes at once */
 
+static double reverse_pivot;
+static double reverse_track_place(const void *spot, double at) { (void)spot; return 2.0 * reverse_pivot - at; }
 static _Alignas(8) unsigned char sas[4][1024], deck[4][0x2000], qobj[4][16], playback[4][64], pads[4][64], cb[16];
 static uint32_t parts_on[4];  /* StemsPadController's four booleans */
 static float gain[4][4];      /* where each part's ramp is */
@@ -1161,10 +1163,22 @@ static void test_ahead(void) {
         press(1, VOCAL, 0); main_thread();
         press(1, BASS, 0); main_thread();
         play(1, &s, 40 * READ, READ); /* every part is in again */
+        reverse_pivot = (double)(lock ? line[1] : head[1]) - 7000;
+        PUT(playback[1], SPOT_FN, uintptr_t, (uintptr_t)reverse_track_place);
         PUT(playback[1], build->ls_sas_direction_off, uint32_t, 1);
-        play(1, &s, READ, READ);
+        play(1, &s, READ, READ); // raw deck positions rise while the track position moves back
+        const int32_t raw_back = ls_hook_decks[1].place;
+        double turned_back = 0;
+        CHECK(ls_turned(sas[1], raw_back, &turned_back) && turned_back != raw_back, "reverse fixture does not turn the deck position%s", how);
         press(1, MELODY, 0); main_thread();
-        CHECK(kept.n == 3 && kept.place == (lock ? line[1] - READ : head[1]) - 48000, "backwards: place %d%s", kept.place, how);
+        const int32_t want_back = (int32_t)turned_back - 48000;
+        CHECK(kept.n == 3 && kept.place == want_back, "backwards prefetch: raw %d, got %d, want %d%s", raw_back, kept.place, want_back, how);
+        stems_next[1].asked = 0;
+        stems_ask(1, sas[1], 48000, 4096);
+        CHECK(kept.n == 4 && kept.place == want_back, "backwards pending prefetch: got %d, want %d%s", kept.place, want_back, how);
+        stems_ask(1, sas[1], 48000, 4096);
+        CHECK(kept.n == 4, "still approaching the backwards prefetch%s", how);
+        PUT(playback[1], SPOT_FN, uintptr_t, 0);
         PUT(playback[1], build->ls_sas_direction_off, uint32_t, 0);
         press(1, MELODY, 0); main_thread();
         play(1, &s, 40 * READ, READ);

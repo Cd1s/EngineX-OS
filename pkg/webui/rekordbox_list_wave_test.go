@@ -370,3 +370,30 @@ func TestLinkedDecksListIgnoresPreviousOpen(t *testing.T) {
 		t.Errorf("reopened list after old answer arrived: status %d, %s, %d peer requests; want new picture", code, states(got), asks.Load())
 	}
 }
+
+func TestLinkedDeckListForgetsAddressOfDifferentOwner(t *testing.T) {
+	var asks atomic.Int32
+	d := listLinkedDecks(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != RekordboxPeerListWavesRoute || asks.Add(1) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("X-RB-Owner", "7f3c2a10-0000-4000-8000-000000000999")
+			w.Header().Set("X-RB-Status", "bad_request")
+			w.WriteHeader(http.StatusBadRequest)
+		})
+	})
+	if code, _ := d.ask(d.request(d.ids[0])); code != http.StatusOK {
+		t.Fatalf("the owner did not answer: %d", code)
+	}
+	if _, ok := d.b.getCachedLinkPeer(linkFileOwner, time.Now()); !ok {
+		t.Fatal("the owner's endpoint was not cached")
+	}
+	if _, err := d.b.askListWaves(t.Context(), linkFileOwner, rbListRequest{Owner: linkFileOwner, UUID: d.uuid, IDs: d.ids[1:2]}); err != errListLater {
+		t.Fatalf("new owner: %v, want retry", err)
+	}
+	if _, ok := d.b.getCachedLinkPeer(linkFileOwner, time.Now()); ok {
+		t.Fatal("kept the cached endpoint after a different owner answered")
+	}
+}

@@ -152,7 +152,8 @@ struct sc_rbb_link {
     char db[512];     // Engine's address of the library, empty: unused
     char uuid[64];    // its own id, empty: not read yet
     const void *conn; // the connection the id was read on
-    time_t read_at, quiet_until;
+    time_t read_at, quiet_until, uuid_retry_at;
+    int uuid_inflight;
     uint64_t gen; // as a drive's: a new number when the library is opened again or is another one
     uint8_t misses, strikes;
 };
@@ -163,7 +164,7 @@ enum { SC_RBB_AHEAD = 32 };
 static struct { uint64_t gen; int64_t id; int slot; } sc_rbb_ahead[SC_RBB_AHEAD];
 static unsigned sc_rbb_ahead_in, sc_rbb_ahead_out;
 static pthread_cond_t sc_rbb_ahead_cv = PTHREAD_COND_INITIALIZER;
-static void (*sc_rbb_ahead_begin)(void); // set by the hook: starts sc_rbb_ahead_run as it starts its threads
+static int (*sc_rbb_ahead_begin)(void); // set by the hook: starts sc_rbb_ahead_run as it starts its threads
 static int sc_rbb_ahead_thread;          // 1 once started
 // Set by rekordbox_list_link.h: one row's picture from this deck's service, and a library's own id from its connection.
 static int (*sc_rbb_link_ask)(const char *db, const char *uuid, uint64_t epoch, int64_t id, uint8_t raw[SC_RBB_RAW_LEN]);
@@ -1197,6 +1198,9 @@ __attribute__((unused)) static void sc_rbb_link_opened(void) {
         struct sc_rbb_link *l = &sc_rbb_links[i];
         if (!l->db[0]) continue;
         l->conn = NULL;
+        l->uuid[0] = '\0';
+        l->read_at = l->uuid_retry_at = 0;
+        l->uuid_inflight = 0;
         l->quiet_until = 0;
         l->misses = l->strikes = 0;
         __atomic_store_n(&l->gen, __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE), __ATOMIC_RELEASE);
@@ -1219,20 +1223,38 @@ static int sc_rbb_link_of(void *db, const char *main, uint64_t *gen) {
     }
     if (slot < 0) {
         slot = spare;
-        memset(&sc_rbb_links[slot], 0, sizeof sc_rbb_links[slot]);
-        memcpy(sc_rbb_links[slot].db, main, strlen(main) + 1);
-        sc_rbb_links[slot].gen = __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE);
+        struct sc_rbb_link *added = &sc_rbb_links[slot];
+        memcpy(added->db, main, strlen(main) + 1);
+        added->uuid[0] = '\0';
+        added->conn = NULL;
+        added->read_at = added->quiet_until = added->uuid_retry_at = 0;
+        added->uuid_inflight = 0;
+        added->misses = added->strikes = 0;
+        __atomic_store_n(&added->gen, __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE), __ATOMIC_RELEASE);
     }
     struct sc_rbb_link *l = &sc_rbb_links[slot];
     if (!l->uuid[0] || l->conn != db || now - l->read_at >= SC_RBB_REFRESH_SECS) {
+        if (l->uuid_inflight || now < l->uuid_retry_at) {
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return -1;
+        }
+        const uint64_t before = l->gen;
+        l->uuid_inflight = 1;
         pthread_mutex_unlock(&sc_rbb_mu);
         char uuid[64] = {0};
         const int ok = sc_rbb_link_uuid(db, uuid);
         pthread_mutex_lock(&sc_rbb_mu);
-        if (!ok || !uuid[0] || strcmp(l->db, main)) {
+        if (l->gen != before || strcmp(l->db, main)) {
             pthread_mutex_unlock(&sc_rbb_mu);
             return -1;
         }
+        l->uuid_inflight = 0;
+        if (!ok || !uuid[0]) {
+            l->uuid_retry_at = sc_rbb_mono_sec() + 2; // not one network lookup for every column
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return -1;
+        }
+        l->uuid_retry_at = 0;
         if (strcmp(l->uuid, uuid)) {
             memcpy(l->uuid, uuid, sizeof l->uuid);
             l->quiet_until = 0;
@@ -1308,6 +1330,11 @@ static int sc_rbb_fetch_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_
     now = sc_rbb_mono_sec();
     if (!now) now = 1;
     pthread_mutex_lock(&sc_rbb_mu);
+    if (l->gen != gen) {
+        if (victim->state == 3 && victim->drive_gen == gen && victim->track_id == id) victim->state = 0;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return 0;
+    }
     if (victim->state == 3 && victim->drive_gen == gen && victim->track_id == id) {
         victim->state = got == SC_RBB_ASK_PICTURE ? 1 : 2;
         // An answer that did not come is remembered for a moment too: Engine reads a row's columns one by one.
@@ -1356,6 +1383,10 @@ static int sc_rbb_peek_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_R
     if (slot < 0 || slot >= SC_RBB_LINKS || id <= 0) return 0;
     int ok = 0, known = 0;
     pthread_mutex_lock(&sc_rbb_mu);
+    if (sc_rbb_links[slot].gen != gen || !sc_rbb_links[slot].uuid[0]) {
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return 0;
+    }
     for (int i = 0; sc_rbb_cache && i < SC_RBB_CACHE_CAP && !known; i++) {
         struct sc_rbb_cache_entry *c = &sc_rbb_cache[i];
         if (!c->state || c->drive_gen != gen || c->track_id != id) continue;
@@ -1369,9 +1400,9 @@ static int sc_rbb_peek_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_R
     for (unsigned q = sc_rbb_ahead_out; !known && q != sc_rbb_ahead_in; q++)
         known = sc_rbb_ahead[q % SC_RBB_AHEAD].id == id && sc_rbb_ahead[q % SC_RBB_AHEAD].gen == gen;
     if (!known && sc_rbb_links[slot].gen == gen && sc_rbb_ahead_begin) {
-        if (!sc_rbb_ahead_thread) {
-            sc_rbb_ahead_thread = 1;
-            sc_rbb_ahead_begin();
+        if (!sc_rbb_ahead_thread && !(sc_rbb_ahead_thread = sc_rbb_ahead_begin())) {
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return 0; // no worker took the row; the next screen read may retry
         }
         if (sc_rbb_ahead_in - sc_rbb_ahead_out == SC_RBB_AHEAD) sc_rbb_ahead_out++; // the oldest is off the screen
         const unsigned at = sc_rbb_ahead_in++ % SC_RBB_AHEAD;

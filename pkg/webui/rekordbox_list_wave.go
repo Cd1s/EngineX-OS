@@ -426,11 +426,16 @@ func (s *Server) askListWaves(ctx context.Context, owner string, req rbListReque
 		return nil, err
 	}
 	defer resp.Body.Close()
+	answerOwner := normalizeLinkUUID(resp.Header.Get("X-RB-Owner"))
+	if answerOwner != "" && answerOwner != owner {
+		s.clearCachedLinkPeer(owner, deck.endpoint)
+		return nil, errListLater // resolve the owner again on the very next request
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(6+bridge.ListWaveMaxIDs*(9+bridge.ListWaveLen))+1))
 	if err != nil {
 		return nil, err
 	}
-	answered := normalizeLinkUUID(resp.Header.Get("X-RB-Owner")) == owner
+	answered := answerOwner == owner
 	status := resp.Header.Get("X-RB-Status")
 	if waves, ok := parseListWaves(body); ok && answered && resp.StatusCode == http.StatusOK {
 		return waves, nil

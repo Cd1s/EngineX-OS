@@ -322,12 +322,13 @@ func (s *Server) loudnessDriveDue(mdb string) bool {
 	}
 	st := &s.loudDrive
 	st.mu.Lock()
-	l := st.libs[mdb]
-	changed := l == nil || l.mdb != mdbSig
-	st.mu.Unlock()
-	if changed {
+	current := st.libs[mdb]
+	if current == nil || current.mdb != mdbSig {
+		st.mu.Unlock()
 		return true
 	}
+	l := *current
+	st.mu.Unlock()
 	path, internalPath := analyzer.DriveLoudnessPath(loudnessDriveRoot(mdb), l.uuid), analyzer.LoudnessFilePath(l.uuid)
 	return path == "" || fileSigOf(path) != l.drive || fileSigOf(internalPath) != l.internal
 }

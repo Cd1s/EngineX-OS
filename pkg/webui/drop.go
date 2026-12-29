@@ -371,29 +371,8 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("multipart upload required"))
 		return
 	}
-	// A multipart body can arrive long after its headers. Keep every
-	// create, rename and cleanup on the directory we actually checked.
 	root := d.Path
-	if mount != nil {
-		f, err := os.Open(root)
-		if err != nil {
-			refuseChangedDrive(w)
-			return
-		}
-		defer f.Close()
-		root = dropRoot(f)
-		if s.mountOf(d.Path) != *mount || !sameDropMount(f, *mount) {
-			refuseChangedDrive(w)
-			return
-		}
-	}
-	dir, err := dropFolder(root, playlist)
-	if err != nil {
-		w.Header().Set("Connection", "close")
-		fail(w, 500, err)
-		return
-	}
-	s.sweepDropParts(root, d.Path, time.Now())
+	var dir string
 	res := dropResult{Saved: []string{}}
 	status := 200
 	for {
@@ -414,6 +393,30 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			part.Close()
 			status, res.Error = 400, "not an audio file: "+name
 			break
+		}
+		if dir == "" {
+			// Do not pin the drive while a client has not supplied a file part.
+			if mount != nil {
+				f, err := os.Open(root)
+				if err != nil {
+					refuseChangedDrive(w)
+					return
+				}
+				defer f.Close()
+				root = dropRoot(f)
+				if s.mountOf(d.Path) != *mount || !sameDropMount(f, *mount) {
+					refuseChangedDrive(w)
+					return
+				}
+			}
+			var err error
+			dir, err = dropFolder(root, playlist)
+			if err != nil {
+				w.Header().Set("Connection", "close")
+				fail(w, 500, err)
+				return
+			}
+			s.sweepDropParts(root, d.Path, time.Now())
 		}
 		if mount != nil && s.mountOf(d.Path) != *mount {
 			status, res.Error = http.StatusConflict, errDriveChanged.Error()
