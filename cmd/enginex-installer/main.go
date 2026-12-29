@@ -1260,8 +1260,8 @@ func modeAB(ctx context.Context, o *options, d deck) error {
 	if o.RestoreStock {
 		stockUSBGuide(o)
 	} else if d.FromEAAS && d.Board == "" {
-		o.say("收到来自 "+d.IP+" 的 EAAS 广播，尚不能确认设备型号。如果这是你的碟机，请在碟机上进入 Firmware Update Mode 并连接 USB；将通过 fastboot 确认型号。",
-			"Received an unverified EAAS beacon from "+d.IP+"; its model is unknown. If this is your deck, enter Firmware Update Mode on the deck and connect USB; fastboot must identify the model.")
+		o.say("收到来自 "+d.IP+" 的 EAAS 广播，尚不能确认设备型号。如果这是你的碟机，请在碟机上进入 Firmware Update Mode 并连接 USB；将通过 fastboot 确认型号。若碟机已安装 EngineX，也可直接用 --host "+d.IP+" 指定 IP。",
+			"Received an unverified EAAS beacon from "+d.IP+"; its model is unknown. If this is your deck, enter Firmware Update Mode on the deck and connect USB; fastboot must identify the model. If EngineX is already installed, you can also pass --host "+d.IP+" directly.")
 	} else {
 		o.say(fmt.Sprintf("已自动发现你的碟机 %s%s，当前处于原厂未解锁状态。\n  请在碟机屏幕点击 Settings → About / Update → Firmware Update Mode (Reboot)，并用 USB 线连接电脑。程序正在自动等待 USB 连接…", label, model),
 			fmt.Sprintf("Found your deck %s%s, still locked. On the deck tap Settings → About / Update → Firmware Update Mode (Reboot), then connect USB. Waiting for fastboot...", label, model))
@@ -1790,6 +1790,12 @@ func run(ctx context.Context, o *options) error {
 			}
 		}
 		if len(candidates) == 0 {
+			for _, d := range devices {
+				if d.FromEAAS && d.Board == "" {
+					o.say("收到来自 "+d.IP+" 的未验证 EAAS 广播（缺少 StageLinQ 型号信息）。如果这是你的碟机且已安装 EngineX，请用 --host "+d.IP+" 直接指定 IP（如 ./enginex-installer --restore-stock --host "+d.IP+"）。",
+						"Received an unverified EAAS beacon from "+d.IP+" (missing StageLinQ model info). If this is your deck and EngineX is already installed, pass --host "+d.IP+" directly (e.g. ./enginex-installer --restore-stock --host "+d.IP+").")
+				}
+			}
 			firewallHint(o)
 			return stockRescue()
 		}

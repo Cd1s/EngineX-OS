@@ -203,3 +203,27 @@ func TestFirewallHintDarwinLocalNetworkAndHost(t *testing.T) {
 		t.Fatalf("expected --host hint, got:\n%s", out)
 	}
 }
+
+func TestUnverifiedEAASMentionsHostFlag(t *testing.T) {
+	o := testOpts(t)
+	o.USB = &testUSB{}
+	o.WaitUSB = -time.Second
+	_ = modeAB(ctxT(t), o, deck{IP: "192.168.4.143", Name: "Unverified EAAS device", Announced: true, FromEAAS: true})
+	out := o.Out.(*bytes.Buffer).String()
+	if !strings.Contains(out, "--host 192.168.4.143") {
+		t.Fatalf("expected --host 192.168.4.143 hint in modeAB output, got:\n%s", out)
+	}
+
+	o = testOpts(t)
+	o.RestoreStock = true
+	o.Subnets = []string{}
+	announceFrom(t, "127.0.0.9", freeUDPFromAddr(o.EAASAddr), []byte("EAAS\x01\x00"))
+	err := run(ctxT(t), o)
+	if err == nil {
+		t.Fatal("expected restore-stock error when only unverified EAAS beacon is present")
+	}
+	out = o.Out.(*bytes.Buffer).String()
+	if !strings.Contains(out, "--restore-stock --host 127.0.0.9") {
+		t.Fatalf("expected --restore-stock --host 127.0.0.9 hint, got:\n%s", out)
+	}
+}
