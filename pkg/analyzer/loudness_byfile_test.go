@@ -169,7 +169,7 @@ func TestLoudnessOfGoneTracksIsBounded(t *testing.T) {
 	}
 }
 
-// A reading that was only found by its file is marked in the sidecar and on the drive. It is no source for the next search and is not put aside, and
+// A reading that was only found by its file is marked in the local sidecar and excluded from the drive copy. It is no source for the next search and is not put aside, and
 // one that was measured beats it, whichever is newer.
 func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
 	dir := bfDir(t)
@@ -186,7 +186,7 @@ func TestLoudnessFoundByTheFileIsMarked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, st := ParseDriveLoudness(b, uuid); st != DriveOK || !m[7].Guess || m[8].Guess {
+	if m, st := ParseDriveLoudness(b, uuid); st != DriveOK || len(m) != 1 || m[8].Guess || m[8].LUFS != measured.LUFS {
 		t.Fatalf("the drive copy: %v %+v", st, m)
 	}
 	if _, _, ok := LoadLoudnessFiles().Find(guess.Stamp, false); ok {

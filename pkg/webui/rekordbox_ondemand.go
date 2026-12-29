@@ -607,6 +607,12 @@ func (s *Server) buildOnDemandEntryChecked(ctx context.Context, req bridge.OnDem
 	return s.buildOnDemandEntryCheckedWithImportKey(ctx, req, forPeer, skipIfDBAnalyzed, 0)
 }
 
+// A cues-only result is carried as an error but can still be sent to the deck once verified.
+func carriesGridlessCues(err error) bool {
+	var cues *bridge.CuesOnly
+	return errors.As(err, &cues)
+}
+
 func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req bridge.OnDemandRequest, forPeer, skipIfDBAnalyzed bool, requireImportKey int64) (*rbOnDemandCacheEntry, bool, error) {
 	b := s.rbOnDemandBuilder()
 	if b == nil {
@@ -633,13 +639,16 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		f.waiters++
 		s.rbOnDemandCacheMu.Unlock()
 		res, werr := s.waitOnDemandFlight(ctx, f)
-		if werr != nil {
+		if werr != nil && !carriesGridlessCues(werr) {
 			return nil, dbAnalyzed, werr
 		}
 		// Revalidate identity before authorizing a waiter/peer response.
 		postID, _, _, verr := s.resolveOnDemandIdentityWithImportKey(ctx, b, req, forPeer, requireImportKey)
 		if verr != nil || postID != id {
 			return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
+		}
+		if werr != nil {
+			return nil, dbAnalyzed, werr
 		}
 		s.rbOnDemandCacheMu.Lock()
 		e := s.rbOnDemandCache[id]
@@ -712,7 +721,7 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 	}()
 
 	res, werr := s.waitOnDemandFlight(ctx, f)
-	if werr != nil {
+	if werr != nil && !carriesGridlessCues(werr) {
 		return nil, dbAnalyzed, werr
 	}
 	if !f.postVerified {
@@ -720,6 +729,9 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		if verr != nil || postID != id {
 			return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
 		}
+	}
+	if werr != nil {
+		return nil, dbAnalyzed, werr
 	}
 	s.rbOnDemandCacheMu.Lock()
 	e := s.rbOnDemandCache[id]

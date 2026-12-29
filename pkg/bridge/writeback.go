@@ -1202,6 +1202,13 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	if err != nil {
 		return "", err
 	}
+	for _, ch := range changes {
+		if ch.cueNote != nil {
+			if cerr := commitCueState(ch.cueNoteDir, *ch.cueNote); cerr != nil {
+				log.Printf("rb-bridge: cue state commit for %s failed: %v", ch.candidate.track.Rel, cerr)
+			}
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

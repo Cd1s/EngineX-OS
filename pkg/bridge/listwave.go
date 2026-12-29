@@ -103,15 +103,13 @@ func (b *OnDemandBuilder) ListWaves(ctx context.Context, mount, uuid string, ids
 	for i, id := range ids {
 		out[i].ID = id
 	}
-	release, ok := b.listWaveTurn(ctx, busy)
-	if !ok {
+	table, err := b.listWaveTableOf(root, key, func() (func(), bool) { return b.listWaveTurn(ctx, busy) })
+	if errors.Is(err, errListWaveLater) {
 		for i := range out {
 			out[i].State = ListWaveLater
 		}
 		return out, nil
 	}
-	table, err := b.listWaveTableOf(root, key)
-	release()
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return out, nil // no rekordbox table: an Engine library's rows carry their own pictures
@@ -218,8 +216,11 @@ func (b *OnDemandBuilder) listWaveKeep(k listWaveKey, raw []byte) {
 	b.listWaves[k] = &listWaveEntry{raw: raw, at: time.Now(), used: b.listTick}
 }
 
-// listWaveTableOf is the stick's table, read again only when the file is another one.
-func (b *OnDemandBuilder) listWaveTableOf(root *os.Root, key pinnedMountKey) (*listWaveTable, error) {
+var errListWaveLater = errors.New("the list's table waits for its turn")
+
+// listWaveTableOf is the stick's table, read again only when the file is another one. Only that reading needs a turn: the pictures
+// this deck already has are given out at any time.
+func (b *OnDemandBuilder) listWaveTableOf(root *os.Root, key pinnedMountKey, turn func() (release func(), ok bool)) (*listWaveTable, error) {
 	f, err := openRootFileNonblock(root, listWaveIndex)
 	if err != nil {
 		return nil, err
@@ -230,14 +231,27 @@ func (b *OnDemandBuilder) listWaveTableOf(root *os.Root, key pinnedMountKey) (*l
 		return nil, err
 	}
 	id := statFileInfoID(st)
-	b.listMu.Lock()
-	t := b.listTables[key]
-	b.listMu.Unlock()
-	if t != nil && t.file == id {
+	known := func() *listWaveTable {
+		b.listMu.Lock()
+		defer b.listMu.Unlock()
+		if t := b.listTables[key]; t != nil && t.file == id {
+			return t
+		}
+		return nil
+	}
+	if t := known(); t != nil {
 		return t, nil
 	}
 	if st.Size() > listWaveMaxIndexBytes {
 		return nil, ErrOnDemandLimit
+	}
+	release, ok := turn()
+	if !ok {
+		return nil, errListWaveLater
+	}
+	defer release()
+	if t := known(); t != nil {
+		return t, nil // the one that had the turn before has read it
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, listWaveMaxIndexBytes+1))
 	if err != nil {

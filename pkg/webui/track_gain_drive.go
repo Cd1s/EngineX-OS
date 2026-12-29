@@ -414,7 +414,7 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 		}
 	}
 	for id, i := range internal {
-		if _, ok := drive[id]; !ok && !i.Own {
+		if _, ok := drive[id]; !ok && !i.Own && !i.Guess {
 			exports[id] = i
 		}
 	}
@@ -448,7 +448,7 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 			}
 			if d, i := drive[id], internal[id]; analyzer.PreferLoudness(d, i, fi, fatTime) {
 				imports[id] = d
-			} else if !i.Own {
+			} else if !i.Own && !i.Guess {
 				exports[id] = i
 			}
 		}

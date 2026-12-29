@@ -2622,7 +2622,11 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 
 	if err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
-		_ = os.Remove(genPath)
+		// Its last step writes the folder itself, and can fail when the new list is in place already. What that list names must stay:
+		// after a confirmed deletion it is the only backup that counts.
+		if m, ok, lerr := loadSnapshotManifest(mount); lerr == nil && (!ok || m.Current == nil || m.Current.File != genFile) {
+			_ = os.Remove(genPath)
+		}
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
 		}

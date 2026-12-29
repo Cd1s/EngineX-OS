@@ -187,14 +187,14 @@ func ParseDriveLoudness(b []byte, uuid string) (map[int64]LoudnessEntry, DriveSt
 	return out, DriveOK
 }
 
-// EncodeDriveLoudness builds the drive copy of library uuid from es. Own readings are left out.
+// EncodeDriveLoudness builds the drive copy of library uuid from es. Deck-only and guessed readings are left out.
 func EncodeDriveLoudness(uuid string, es map[int64]LoudnessEntry) ([]byte, error) {
 	if !sidecarUUID.MatchString(uuid) {
 		return nil, os.ErrInvalid
 	}
 	ids := make([]int64, 0, len(es))
 	for id, e := range es {
-		if id > 0 && !e.Own && loudnessFinite(e) {
+		if id > 0 && !e.Own && !e.Guess && loudnessFinite(e) {
 			ids = append(ids, id)
 		}
 	}

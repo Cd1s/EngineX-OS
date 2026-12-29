@@ -484,6 +484,9 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		err = analyzer.RecordFileLoudness(job.key.uuid, job.key.id, fl, stamp)
 	}
 	if err != nil {
+		if q.drivePulled(job) {
+			return true
+		}
 		if q.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			log.Printf("track-gain: loudness %s/%d %s: %v", job.key.uuid, job.key.id, name, err)
 			if _, gone := os.Stat(job.file); gone == nil { // a card pulled meanwhile says nothing about the song

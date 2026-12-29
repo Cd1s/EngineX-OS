@@ -93,7 +93,7 @@ func around(v, n float64) float64 {
 
 // leadHeard takes a beat or a position of another player. Units of ours keep each other's beat through Engine.
 func (r *exportRun) leadHeard(d Device) {
-	if d.Number == 0 || int(d.Number) >= len(r.leadMasters) || strings.HasPrefix(d.Name, "EngineX") {
+	if strings.HasPrefix(d.Name, "EngineX") {
 		return
 	}
 	peer := leadPeer{address: d.Address, name: d.Name}
@@ -109,7 +109,7 @@ func (r *exportRun) leadHeard(d Device) {
 	switch {
 	case d.PacketType == 0x0b && l != nil:
 		l.pitched(d.LastSeen, d.Pitch)
-	case d.PacketType == 0x28 && d.BeatInBar != 0:
+	case d.PacketType == 0x28 && d.BeatInBar != 0 && d.BPM*(1+d.Pitch/100) > 0: // it does not know every song's tempo: without one there is nothing to follow
 		if l == nil {
 			l = &leadLine{peer: peer}
 			if r.leads == nil {
@@ -146,8 +146,7 @@ func (e *Exporter) Beside(now time.Time) (Stand, bool) {
 	var lead *leadLine
 	var s Stand
 	for n, at := range r.masters {
-		if l := r.leads[n]; l != nil && int(n) < len(r.leadMasters) && l.peer == r.leadMasters[n] &&
-			now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
+		if l := r.leads[n]; l != nil && l.peer == r.leadMasters[n] && now.Sub(at) < time.Second && (lead == nil || l.beat.After(lead.beat)) {
 			lead, s.Player = l, n
 		}
 	}

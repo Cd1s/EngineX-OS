@@ -429,6 +429,21 @@ func TestDryRunDoesNotWriteCuesFilledNote(t *testing.T) {
 	}
 }
 
+// A cue restored in the computer export is not ours to delete when a later deck edit adds another cue.
+func TestRestoredComputerCueSurvivesLaterDeckEdit(t *testing.T) {
+	mount, id := cueFillStick(t)
+	cueFillLoad(t, mount, id)
+	cueFillPasses(t, mount)
+	cueFillPad(t, mount, id, 3, -1)
+	cueFillPasses(t, mount)
+	cueFillFiles(t, mount, "D cleared", "A500;loop1500-1750;")
+	cueFillExport(t, mount, cueFillCues)
+	cueFillFiles(t, mount, "computer restored D", cueFillAsExported)
+	cueFillPad(t, mount, id, 2, 2000)
+	cueFillPasses(t, mount)
+	cueFillFiles(t, mount, "adding C keeps computer-restored D", "A500;C2000;D900;loop1500-1750;")
+}
+
 // A file that cannot be read at write-back says nothing about its cues: the row waits, nothing is taken away, and the
 // edit goes out once the file reads again.
 func TestAFileThatCannotBeReadAtWriteBackDeletesNoCue(t *testing.T) {

@@ -90,3 +90,40 @@ func TestListWaveColdTableWaitsForALoad(t *testing.T) {
 		t.Fatalf("after loading: %+v %v; tables: %d", out, err, len(b.listTables))
 	}
 }
+
+// A row whose picture this deck already has gets it at once, also while a track is being loaded: nothing is read for it.
+func TestListWaveKnownPictureComesDuringALoad(t *testing.T) {
+	const uuid = "7f3c2a10-0000-4000-8000-000000000001"
+	mount, data := t.TempDir(), filepath.Join("..", "..", "tools", "ui-mod", "testdata", "listwave")
+	path := filepath.Join(mount, listWaveIndex)
+	for _, dir := range []string{filepath.Dir(path), filepath.Join(mount, "PIONEER")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(data, "bands.*"))
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	for _, f := range files {
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mount, "PIONEER", filepath.Base(f)), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := "RBB1 " + uuid + " v1:1:2:on-demand:x\nR\t1\nT\t10\t200.123\t44100\t/PIONEER/bands.DAT\nT\t11\t200.123\t44100\t/PIONEER/bands.DAT\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := NewOnDemandBuilder()
+	if out, err := b.ListWaves(t.Context(), mount, uuid, []int64{10}, nil); err != nil || out[0].State != ListWavePicture {
+		t.Fatalf("no picture: %+v %v", out, err)
+	}
+	out, err := b.ListWaves(t.Context(), mount, uuid, []int64{10, 11}, func() bool { return true })
+	if err != nil || out[0].State != ListWavePicture || len(out[0].Raw) != ListWaveLen || out[1].State != ListWaveLater {
+		t.Errorf("during a load: %v and %v, %v; want the known picture and later", out[0].State, out[1].State, err)
+	}
+}

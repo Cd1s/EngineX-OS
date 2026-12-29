@@ -52,11 +52,12 @@ func cuesOnly(tr *rbstate.Track, perf enginedb.Performance, rgb []byte, err erro
 const cuesFilledName = ".rb-cues-filled"
 
 type cueState struct {
-	UUID   string `json:"u"`
-	ID     int64  `json:"id"`
-	Cues   []byte `json:"q"`
-	Loops  []byte `json:"l"`
-	Active int64  `json:"a,omitempty"`
+	UUID    string `json:"u"`
+	ID      int64  `json:"id"`
+	Cues    []byte `json:"q"`
+	Loops   []byte `json:"l"`
+	Active  int64  `json:"a,omitempty"`
+	Pending bool   `json:"p,omitempty"`
 }
 
 // NoteCuesFilled notes what c is about to put into its row of the library uuid on the stick at mount.
@@ -65,19 +66,24 @@ func NoteCuesFilled(mount, uuid string, c *CuesOnly) error {
 	if err != nil {
 		return err
 	}
-	return noteCueState(filepath.Join(mount, "Engine Library", "Database2"), cueState{UUID: uuid, ID: c.EngineID, Cues: p.QuickCues, Loops: p.Loops, Active: int64(c.Result.ActiveLoops)})
+	return commitCueState(filepath.Join(mount, "Engine Library", "Database2"), cueState{UUID: uuid, ID: c.EngineID, Cues: p.QuickCues, Loops: p.Loops, Active: int64(c.Result.ActiveLoops)})
 }
 
-// noteCueState appends s to the note in dir, on the drive before it returns. A state already noted is not noted again.
+func sameCueState(a, b cueState) bool {
+	return bytes.Equal(a.Cues, b.Cues) && bytes.Equal(a.Loops, b.Loops) && a.Active == b.Active
+}
+
+// noteCueState appends a pending state before write-back. A state already noted is not noted again.
 func noteCueState(dir string, s cueState) error {
 	if !validStageUUID(s.UUID) || s.ID <= 0 {
 		return os.ErrInvalid
 	}
 	for _, old := range cueStatesOn(dir, s.UUID)[s.ID] {
-		if bytes.Equal(old.Cues, s.Cues) && bytes.Equal(old.Loops, s.Loops) && old.Active == s.Active {
+		if sameCueState(old, s) {
 			return nil
 		}
 	}
+	s.Pending = true
 	line, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -87,6 +93,28 @@ func noteCueState(dir string, s cueState) error {
 		return err
 	}
 	// A line feed before it too: a line a power cut left half written does not take this one with it.
+	_, err = io.WriteString(f, "\n"+string(line)+"\n")
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
+// commitCueState records a state whose files were written successfully.
+func commitCueState(dir string, s cueState) error {
+	if !validStageUUID(s.UUID) || s.ID <= 0 {
+		return os.ErrInvalid
+	}
+	states := cueStatesOn(dir, s.UUID)[s.ID]
+	s.Pending = false
+	if len(states) == 1 && !states[0].Pending && sameCueState(states[0], s) {
+		return nil
+	}
+	line, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, cuesFilledName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
 	_, err = io.WriteString(f, "\n"+string(line)+"\n")
 	return errors.Join(err, f.Sync(), f.Close())
 }
@@ -106,7 +134,11 @@ func cueStatesOn(dir, uuid string) map[int64][]cueState {
 		if out == nil {
 			out = map[int64][]cueState{}
 		}
-		out[s.ID] = append(out[s.ID], s)
+		if s.Pending {
+			out[s.ID] = append(out[s.ID], s)
+		} else {
+			out[s.ID] = []cueState{s}
+		}
 	}
 	return out
 }
