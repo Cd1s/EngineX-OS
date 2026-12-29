@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,10 +19,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
+	"github.com/Cd1s/EngineX-OS/internal/testfixture"
+	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 )
 
 func TestLiveStemsServerWiringGatesAuthAndExternalCompute(t *testing.T) {
@@ -706,6 +711,263 @@ func TestLiveStemsLoopOfADeck(t *testing.T) {
 	} {
 		if got := liveStemsLoop(c.d, 44100); got != c.want {
 			t.Errorf("%+v: %+v, want %+v", c.d, got, c.want)
+		}
+	}
+}
+
+func TestLiveStemsHeartbeatFeedsStemsWithoutAdvancingLinkFollow(t *testing.T) {
+	var segRequests atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/stems/segment" {
+			http.NotFound(w, r)
+			return
+		}
+		segRequests.Add(1)
+		body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		if err != nil || len(body) < 56 || string(body[:4]) != "EXLS" {
+			http.Error(w, "bad EXLS", http.StatusBadRequest)
+			return
+		}
+		gen := binary.LittleEndian.Uint64(body[8:])
+		start := binary.LittleEndian.Uint64(body[16:])
+		core := binary.LittleEndian.Uint32(body[48:])
+		rate := binary.LittleEndian.Uint32(body[32:])
+		ch := binary.LittleEndian.Uint16(body[36:])
+		pcmBytes := core * uint32(ch) * 3 * 2
+		resp := make([]byte, 40+pcmBytes)
+		copy(resp, "EXLR")
+		binary.LittleEndian.PutUint16(resp[4:], 1)
+		binary.LittleEndian.PutUint64(resp[8:], gen)
+		binary.LittleEndian.PutUint64(resp[16:], start)
+		binary.LittleEndian.PutUint32(resp[24:], core)
+		binary.LittleEndian.PutUint32(resp[28:], rate)
+		binary.LittleEndian.PutUint16(resp[32:], ch)
+		resp[34] = 3
+		binary.LittleEndian.PutUint32(resp[36:], pcmBytes)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(resp)
+	}))
+	defer remote.Close()
+
+	stateDir, uiDir, mediaDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("stems_target=lan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lanJSON, _ := json.Marshal(stems.LANState{Endpoint: remote.URL, Backend: "htdemucs", Realtime: true, RealtimeProtocol: 1, Online: true, Checked: time.Now().UTC()})
+	if err := os.WriteFile(filepath.Join(stateDir, stems.LANStateName), lanJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exportRoot := t.TempDir()
+	testfixture.Export(t, exportRoot)
+	lan := ownNet(t)
+	s := New(Config{AccessToken: "secret-tok", UIDir: uiDir, StateDir: stateDir, MediaRoot: mediaDir,
+		LiveStemsIndexPath: filepath.Join(t.TempDir(), "live-stems-index"),
+		ProlinkExport: prolink.ExportConfig{Root: exportRoot, IP: lan.ip(1), MAC: net.HardwareAddr{2, 0, 0, 0, 6, 1}, Name: "EngineX SC6000",
+			DBAddr: lan.at(1, 0), PortmapAddr: lan.at(1, 0), DiscoveryAddr: lan.at(1, 0), StatusAddr: lan.at(1, 0), BeatAddr: lan.at(1, 50001), AnnounceAddr: lan.at(1, 9), ProbeDuration: 20 * time.Millisecond}}, nil)
+	defer s.Close()
+
+	cfgReq := httptest.NewRequest(http.MethodPost, "/api/stems/live/config", strings.NewReader(`{"enabled":true}`))
+	cfgReq.RemoteAddr = "192.0.2.1:1234"
+	cfgReq.Header.Set("Authorization", "Bearer secret-tok")
+	cfgRec := httptest.NewRecorder()
+	s.ServeHTTP(cfgRec, cfgReq)
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("enable Instant Stems: %d %s", cfgRec.Code, cfgRec.Body.String())
+	}
+
+	s.prolinkShareOn.Store(true)
+	if err := s.prolinkExport.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	var st prolink.ExportStatus
+	for until := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		st = s.prolinkExport.Status()
+		if st.Number != 0 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("no player number")
+		}
+	}
+	discovery, _ := net.ResolveUDPAddr("udp4", st.DiscoveryAddress)
+	status, _ := net.ResolveUDPAddr("udp4", st.StatusAddress)
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(2), Port: 50002})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cdj.Close()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() { close(stop); wg.Wait() }()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		packet := func(kind byte, n, name int) []byte {
+			b := make([]byte, n)
+			copy(b, "Qspt1WmJOL")
+			b[10] = kind
+			copy(b[name:], "CDJ-3000")
+			b[0x21] = 2
+			return b
+		}
+		hello, says, beat := packet(6, 0x36, 12), packet(0x0a, 0x200, 11), packet(0x28, 0x60, 11)
+		hello[0x24], hello[0x21] = 2, 3
+		copy(hello[0x26:], []byte{2, 0, 0, 0, 6, 2})
+		says[0x7b], says[0x89], says[0x9f] = 3, 0xe4, 0xff
+		copy(says[0x7c:], "3.22")
+		binary.BigEndian.PutUint32(says[0x8c:], 0x100000)
+		binary.BigEndian.PutUint16(says[0x92:], 120*100)
+		binary.BigEndian.PutUint32(beat[0x54:], 0x100000)
+		binary.BigEndian.PutUint16(beat[0x5a:], 120*100)
+		last := -1
+		started := time.Now()
+		for i := 0; ; i++ {
+			n := int(time.Since(started).Seconds() * 120 / 60)
+			if n != last {
+				last = n
+				beat[0x5c] = byte(n%4) + 1
+				_, _ = cdj.WriteToUDP(beat, &net.UDPAddr{IP: lan.ip(1), Port: 50001})
+			}
+			if i%20 == 0 {
+				_, _ = cdj.WriteToUDP(hello, discovery)
+				_, _ = cdj.WriteToUDP(says, status)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+
+	wavPath := filepath.Join(mediaDir, "USB1", "Music", "hb-wav.wav")
+	writeSilentWAV(t, wavPath, 24)
+	post := func(path, body string) (int, []byte) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:4100"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w.Code, w.Body.Bytes()
+	}
+	postDeck := func(body string) {
+		t.Helper()
+		code, _ := post("/v1/enginex/decks", body)
+		if code != http.StatusOK {
+			t.Fatalf("decks POST: %d", code)
+		}
+	}
+	postDeck(fmt.Sprintf(`[{"deck":1,"playing":false,"master":true,"lead":true,"bpm":120,"currentBpm":120,"pitch":0,"syncTo":0,"masterPress":0,"net":"net://unit/USB1/Music/hb-wav.wav","sampleRate":44100,"totalFrames":1058400,"frame":0,"positionMs":0,"at":%d}]`, time.Now().UnixMilli()))
+	var beside prolink.Stand
+	for until := time.Now().Add(4 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var ok bool
+		beside, ok = s.prolinkExport.Beside(time.Now())
+		if ok && beside.BeatKnown {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("CDJ beat was not learned")
+		}
+	}
+	ourBeat := math.Mod(beside.Beat+0.35, 4)
+	pos0 := ourBeat * 500
+	frame0 := int64(pos0 * 44.1)
+	t0 := time.Now().UnixMilli()
+	code, body := post("/v1/enginex/decks", fmt.Sprintf(`[{"deck":1,"playing":true,"master":true,"lead":true,"scratch":false,"songLoading":false,"net":"net://unit/USB1/Music/hb-wav.wav","sampleRate":44100,"totalFrames":1058400,"frame":%d,"positionMs":%g,"bpm":120,"currentBpm":120,"pitch":0,"beat":%g,"at":%d,"syncTo":2,"masterPress":0}]`, frame0, pos0, ourBeat, t0))
+	if code != http.StatusOK {
+		t.Fatalf("playing decks POST: %d %s", code, body)
+	}
+	var initialFollow struct {
+		Follow *followOrder `json:"follow"`
+	}
+	if err := json.Unmarshal(body, &initialFollow); err != nil {
+		t.Fatal(err)
+	}
+	sawJump := initialFollow.Follow != nil && initialFollow.Follow.Jump != 0
+
+	fetch := func() stems.DeckLiveCoverage {
+		r := httptest.NewRequest(http.MethodGet, "/api/stems/live/status", nil)
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("Authorization", "Bearer secret-tok")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("live status: %d %s", w.Code, w.Body.String())
+		}
+		var out struct {
+			Decks map[int]stems.DeckLiveCoverage `json:"decks"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Decks[1]
+	}
+	covers := func(c stems.DeckLiveCoverage, frame int64) bool {
+		return slices.ContainsFunc(c.ReadyRanges, func(r stems.FrameRange) bool { return r.StartFrame <= frame && frame < r.EndFrame })
+	}
+	for until := time.Now().Add(4 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		cov := fetch()
+		if cov.Active && cov.SegmentsTotal > 0 && cov.SegmentsDone == cov.SegmentsTotal {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("initial live Stems coverage missing: %+v", cov)
+		}
+	}
+	reqBefore := segRequests.Load()
+	targetFrame := frame0 + 13*44100
+
+	stemsAdvanced := false
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	until := time.After(7 * time.Second)
+	for {
+		select {
+		case <-until:
+			tick.Stop()
+			if !stemsAdvanced {
+				t.Fatalf("heartbeat did not advance live Stems to frame %d (requests %d -> %d): %+v", targetFrame, reqBefore, segRequests.Load(), fetch())
+			}
+			if !sawJump {
+				_, sawJump = s.prolinkExport.Beside(time.Now())
+			}
+			if !sawJump {
+				t.Fatal("did not observe a link-follow state during heartbeats")
+			}
+			return
+		case <-tick.C:
+			code, body := post("/v1/enginex/decks/alive", "")
+			if code != http.StatusOK {
+				t.Fatalf("decks alive: %d %s", code, body)
+			}
+			var reply struct {
+				LiveStemsMask uint32       `json:"liveStemsMask"`
+				Follow        *followOrder `json:"follow"`
+			}
+			if err := json.Unmarshal(body, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.LiveStemsMask != 1 {
+				t.Fatalf("heartbeat liveStemsMask = %#x, want 1", reply.LiveStemsMask)
+			}
+			if reply.Follow != nil && reply.Follow.Jump != 0 {
+				elapsed := float64(reply.Follow.At - t0)
+				if elapsed >= 1000 {
+					expected := pos0 + elapsed
+					if math.Abs(reply.Follow.PositionMS-expected) > 300 {
+						t.Fatalf("heartbeat extrapolated link-follow position: got %.1f ms, expected %.1f ms +/- 300 ms (elapsed %.0f ms)", reply.Follow.PositionMS, expected, elapsed)
+					}
+					sawJump = true
+				}
+			}
+			if segRequests.Load() > reqBefore && covers(fetch(), targetFrame) {
+				stemsAdvanced = true
+			}
+			if sawJump && stemsAdvanced {
+				tick.Stop()
+				return
+			}
 		}
 	}
 }
