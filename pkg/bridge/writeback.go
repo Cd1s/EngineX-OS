@@ -3761,7 +3761,7 @@ func placeInsertCues(deck *enginedb.DeckCues, row dbCandidate, offset float64) {
 	if err != nil {
 		return
 	}
-	if fast.MainCueAdjusted && enginedb.AtInsertPlace(fast.MainCue, deck.MainCue) {
+	if fast.MainCueAdjusted && enginedb.AtInsertPlace(fast.MainCue, deck.MainCue) && (deck.MainCue != 0 || fast.MainCue == 0 || offset > 0) {
 		deck.MainCueAdjusted = false
 	}
 	rate := 44100.0 // of the insert (mergeFastCues)

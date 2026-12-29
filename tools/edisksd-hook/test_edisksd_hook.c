@@ -760,6 +760,12 @@ static void test_eject_notes_the_compared_library(const char *root) {
     assert(eject_and_read_note(vol,as_ejected)); // and the next Eject notes it
     assert(access(log,F_OK)==-1&&errno==ENOENT);
 
+    // A torn note must not be promoted to a valid in-use note by a refused Eject.
+    write_file(noted,"EngineX");
+    assert(unmount_dispatch(&busy,unmount_busy)==-EBUSY);
+    assert(eject_and_read_note(vol,"EngineX"));
+    struct stat torn;assert(!stat(noted,&torn)&&torn.st_size==7);
+
     test_guardian_system[0]=0;unlink(noted);unlink(db);
     puts("a proper eject notes a compared library and starts no program for it, a refused one takes the note back, a pulled drive is not noted: PASS");
 }

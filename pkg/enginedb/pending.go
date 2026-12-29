@@ -485,8 +485,12 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 			}
 			err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS)
 			var invalid invalidQuickCue
+			var unreadable unreadableQuickCue
 			if errors.Is(err, sql.ErrNoRows) || errors.As(err, &invalid) {
 				return pendingDropped, nil, nil // missing track or unusable cue, not a failed database operation
+			}
+			if errors.As(err, &unreadable) {
+				return pendingKept, nil, err // recover the row or retry when its packed data is readable
 			}
 			return pendingApplied, nil, err
 		})
@@ -534,11 +538,39 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 	}
 	for _, m := range p.Relocate {
 		add(phaseRelocate, func(q *Pending) { q.Relocate = append(q.Relocate, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
-			if _, err := statRelocate(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+			newPath := filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))
+			st, err := statRelocate(newPath)
+			if err != nil {
 				if permanentStatError(err) {
 					return pendingDropped, nil, nil
 				}
-				return 0, nil, err
+				return pendingKept, nil, err
+			}
+			if !st.Mode().IsRegular() {
+				return pendingDropped, nil, nil
+			}
+			if m.OldPath != "" {
+				oldPath := filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.OldPath))
+				if oldSt, oldErr := statRelocate(oldPath); oldErr == nil {
+					if !os.SameFile(st, oldSt) {
+						return pendingDropped, nil, nil
+					}
+				} else if !permanentStatError(oldErr) {
+					return pendingKept, nil, oldErr
+				}
+			}
+			if m.Tier == TierExact {
+				var fileBytes sql.NullInt64
+				err := tx.QueryRowContext(ctx, `SELECT fileBytes FROM Track WHERE id=? AND path=?`, m.ID, m.OldPath).Scan(&fileBytes)
+				if errors.Is(err, sql.ErrNoRows) {
+					return pendingDropped, nil, nil
+				}
+				if err != nil {
+					return 0, nil, err
+				}
+				if fileBytes.Valid && fileBytes.Int64 > 0 && st.Size() != fileBytes.Int64 {
+					return pendingDropped, nil, nil
+				}
 			}
 			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
 			// unique). That move is dropped; an error would hold back the whole queue for good.
@@ -712,6 +744,7 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 	defer tx.Rollback()
 	records := map[string]TraktorRecord{}
 	var applied, kept []pendingOp
+	var keptWhy, keptDetail string
 	i := r.at
 	for ; i < end; i++ {
 		if i > r.at && (time.Since(start) > pendingPortion || !r.room()) {
@@ -721,6 +754,13 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 			return err
 		}
 		out, rec, err := r.ops[i].apply(r.ctx, tx)
+		if out == pendingKept {
+			kept = append(kept, r.ops[i])
+			if err != nil && keptWhy == "" {
+				keptWhy, keptDetail = PendingFailed, err.Error()
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -748,7 +788,11 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 		o.put(&r.res.Done)
 	}
 	if len(kept) > 0 {
-		r.keep(PendingNoTrack, "", kept)
+		why := PendingNoTrack
+		if keptWhy != "" {
+			why = keptWhy
+		}
+		r.keep(why, keptDetail, kept)
 	}
 	if err := updateTraktorRecord(r.root, records); err != nil {
 		log.Printf("enginedb: Traktor import record: %v", err)
@@ -826,6 +870,30 @@ type invalidQuickCue string
 
 func (e invalidQuickCue) Error() string { return string(e) }
 
+// unreadableQuickCue means the row's packed PerformanceData needs recovery or a retry.
+type unreadableQuickCue string
+
+func (e unreadableQuickCue) Error() string { return string(e) }
+
+func isEmptyQtBlob(b []byte) bool {
+	return len(b) == 0 || (len(b) >= 4 && len(b) <= 8 && binary.BigEndian.Uint32(b) == 0)
+}
+
+func quickCueRateChecked(blob []byte) (float64, bool) {
+	if isEmptyQtBlob(blob) {
+		return 44100, true
+	}
+	raw, err := QUncompress(blob, 4096)
+	if err != nil || len(raw) < 8 {
+		return 0, false
+	}
+	rate := math.Float64frombits(binary.BigEndian.Uint64(raw))
+	if math.IsNaN(rate) || rate < 8000 || rate > 384000 {
+		return 0, false
+	}
+	return rate, true
+}
+
 // SetQuickCue sets one of the 8 Hot Cues of a track in PerformanceData.quickCues:
 // label and colour (#RRGGBB), and the position when posMS is not nil.
 func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int, label, color string, posMS *float64) error {
@@ -860,8 +928,22 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 		return err
 	}
 	raw, err := QUncompress(blob, 64<<10)
-	if err != nil || len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
+	if err != nil {
+		if !isEmptyQtBlob(blob) {
+			return unreadableQuickCue("unreadable hot cue data")
+		}
 		return invalidQuickCue("no hot cue data")
+	}
+	if len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
+		return invalidQuickCue("no hot cue data")
+	}
+	var rate float64
+	if posMS != nil {
+		var ok bool
+		rate, ok = quickCueRateChecked(trackData)
+		if !ok {
+			return unreadableQuickCue("unreadable trackData")
+		}
 	}
 	out := append([]byte(nil), raw[:8]...)
 	off := 8
@@ -881,7 +963,7 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 		out = append(out, lbl...)
 		if posMS != nil {
 			var b [8]byte
-			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*quickCueRateFromBlob(trackData)/1000))
+			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*rate/1000))
 			pos = b[:]
 		}
 		out = append(out, pos...)

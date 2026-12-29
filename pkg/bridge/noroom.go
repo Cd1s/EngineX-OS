@@ -84,7 +84,7 @@ func AskRoom(ctx context.Context, mount, kept string) (Room, error) {
 	need, fits := int64(0), RoomUsual
 	if kept != "" {
 		// The empty library's folder goes when the unit's takes its place, but never over history or recovery files.
-		if fits = RoomMove; hasHistory(ctx, dir) || hasOtherDatabaseFiles(dir) {
+		if fits = RoomMove; hasHistory(ctx, dir) || hasSideLibrary(ctx, dir) || hasOtherDatabaseFiles(dir) {
 			fits = RoomOwn
 		}
 		need, err = treeRoom(kept, cluster)
@@ -169,6 +169,32 @@ func hasHistory(ctx context.Context, dir string) bool {
 
 // engineEmptyEntry reports files that Engine can leave in an empty library.
 // The live library and its history are checked separately before a move.
+// hasSideLibrary reports whether Engine's secondary databases hold streamed rows,
+// or cannot be read safely. Empty SQLite skeletons are rebuildable and do not veto RoomMove.
+func hasSideLibrary(ctx context.Context, dir string) bool {
+	for _, name := range []string{"sm.db", "stm.db"} {
+		file := filepath.Join(dir, name)
+		st, err := os.Lstat(file)
+		if errors.Is(err, os.ErrNotExist) || err == nil && st.Mode().IsRegular() && st.Size() == 0 {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() || checkSQLiteSidecars(file) != nil {
+			return true
+		}
+		db, err := openRO(file, 1000)
+		if err != nil {
+			return true
+		}
+		var some bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM Track) OR EXISTS(SELECT 1 FROM Playlist)`).Scan(&some)
+		_ = db.Close()
+		if err != nil || some {
+			return true
+		}
+	}
+	return false
+}
+
 func engineEmptyEntry(e fs.DirEntry) bool {
 	name := e.Name()
 	if name == "OverviewData" {

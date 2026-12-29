@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -133,4 +135,81 @@ func restoreUnreadable(ctx context.Context, tx *sql.Tx, id int64, values map[str
 		waveform = waveform || column == "overviewWaveFormData"
 	}
 	return restored, waveform, nil
+}
+
+// restoreQueuedRows repairs packed values for tracks whose queued edits need to
+// read them before applying. This runs while the live database is still open,
+// so a torn row is restored from the verified copy before the queue consumes it.
+func restoreQueuedRows(ctx context.Context, mount string, db *sql.DB) (restored, waveforms int, err error) {
+	path := filepath.Join(mount, "Engine Library", "Database2", "enginex-pending.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, nil
+	}
+	var pending struct {
+		HotCues []struct {
+			TrackID int64 `json:"trackId"`
+		} `json:"hotCues"`
+		BeatGrids []struct {
+			TrackID int64 `json:"trackId"`
+		} `json:"beatGrids"`
+		Traktor []struct {
+			TrackID int64 `json:"trackId"`
+		} `json:"traktor"`
+	}
+	if json.Unmarshal(b, &pending) != nil {
+		return 0, 0, nil
+	}
+	seen := map[int64]bool{}
+	var ids []int64
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, e := range pending.HotCues {
+		add(e.TrackID)
+	}
+	for _, e := range pending.BeatGrids {
+		add(e.TrackID)
+	}
+	for _, e := range pending.Traktor {
+		add(e.TrackID)
+	}
+	if len(ids) == 0 {
+		return 0, 0, nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		var trackData, beatData, quickCues, overview []byte
+		err := tx.QueryRowContext(ctx, `SELECT trackData,beatData,quickCues,overviewWaveFormData FROM PerformanceData WHERE trackId=?`, id).Scan(&trackData, &beatData, &quickCues, &overview)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return restored, waveforms, err
+		}
+		n, wf, err := restoreUnreadable(ctx, tx, id, map[string]*[]byte{
+			"trackData": &trackData, "beatData": &beatData, "quickCues": &quickCues, "overviewWaveFormData": &overview,
+		})
+		if err != nil {
+			return restored, waveforms, err
+		}
+		restored += n
+		if wf {
+			waveforms++
+		}
+	}
+	if restored == 0 {
+		return 0, 0, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return restored, waveforms, err
+	}
+	return restored, waveforms, nil
 }

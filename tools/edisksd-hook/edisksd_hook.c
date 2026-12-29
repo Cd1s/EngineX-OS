@@ -4300,13 +4300,16 @@ static void last_writes(const char *target) {
 }
 // The Eject was refused: the drive stays and Engine goes on writing into it, so what was noted for the Eject does not hold.
 static void library_in_use_again(const char *target) {
-    char record[PATH_MAX];struct stat st;
+    char record[PATH_MAX],said[NOTE_SIZE];struct stat st;
     if(path_join(record,sizeof record,target,".enginex-backup/verified")||safe_path(record,0))return;
-    if(lstat(record,&st)||!S_ISREG(st.st_mode))return;
-    int fd=open(record,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+    int fd=open(record,O_RDWR|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0)return;
-    char mark[NOTE_SIZE]=NOTE_IN_USE;
-    if(write(fd,mark,sizeof mark)==(ssize_t)sizeof mark)(void)fsync(fd);
+    const char verified[]="EngineX verified 1\n";
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_size==NOTE_SIZE&&
+       pread(fd,said,sizeof said,0)==(ssize_t)sizeof said&&!memcmp(said,verified,sizeof verified-1)) {
+        char mark[NOTE_SIZE]=NOTE_IN_USE;
+        if(pwrite(fd,mark,sizeof mark,0)==(ssize_t)sizeof mark)(void)fsync(fd);
+    }
     close(fd);
 }
 // edisksd's removal path can leave its directory after a surprise disconnect.

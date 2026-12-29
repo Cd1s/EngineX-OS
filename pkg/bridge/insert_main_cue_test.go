@@ -367,3 +367,57 @@ func TestWriteBackAddsNoFurtherMemoryCue(t *testing.T) {
 		t.Errorf("changed: %v (.DAT now %s)", changed, cuesInFile(t, mount, 1, "DAT"))
 	}
 }
+
+func insertCueLosslessStick(t *testing.T, cues []rekordbox.Cue) string {
+	t.Helper()
+	mount := insertCueStick(t, cues)
+	old := filepath.Join(mount, insertCueSong)
+	testfixture.Write(t, mount, "Contents/Track01.wav", testfixture.WAV(false))
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(mount, "PIONEER", "rekordbox", "exportLibrary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE content SET path=? WHERE content_id=1`, "/Contents/Track01.wav"); err != nil {
+		t.Fatal(err)
+	}
+	return mount
+}
+
+func deckSetsMainCueZero(t *testing.T, mount string, id int64) {
+	t.Helper()
+	row := readPerfRow(t, mount, id)
+	q, err := enginedb.QUncompress(row.cues, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint64(q[len(q)-17:], math.Float64bits(0))
+	q[len(q)-9] = 1
+	binary.BigEndian.PutUint64(q[len(q)-8:], math.Float64bits(0))
+	cues, err := enginedb.QCompress(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openStickDB(t, mount)
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, cues, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteBackPreservesZeroMainCueOnLosslessTrack(t *testing.T) {
+	mount := insertCueLosslessStick(t, []rekordbox.Cue{insertCuePad, {TimeMS: 20}})
+	mountNow(t, mount, MountOptions{OnDemand: true})
+	id := engineLoadsStub(t, mount, "Contents/Track01.wav", false)
+	deckSetsMainCueZero(t, mount, id)
+	passNow(t, mount)
+	for _, ext := range []string{"DAT", "EXT"} {
+		got := cuesInFile(t, mount, 1, ext)
+		if !strings.Contains(got, "M0") || !strings.Contains(got, "M20") {
+			t.Fatalf(".%s holds %q, want both M0 and M20", ext, got)
+		}
+	}
+}

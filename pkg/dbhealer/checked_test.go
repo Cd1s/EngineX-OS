@@ -526,6 +526,30 @@ func TestEditsGoIntoALibraryWhoseCheckNeverEnds(t *testing.T) {
 	if r := healWithEdits(t, mount, time.Minute, e); r.BaseHealDeferred {
 		t.Fatalf("%+v", r.Steps)
 	}
+
+	// A verified backup must not strand edits forever merely because this library's
+	// integrity check keeps timing out. The backup is the safety net, not a reason
+	// to regress the edit fallback used by libraries without one.
+	mount, path = seedVerifiedS4Library(t, 30, 4)
+	begun = slowCheck(t)
+	e = &fakeEdits{waiting: true}
+	healWithEdits(t, mount, 1500*time.Millisecond, e)
+	firstBegun := *begun
+	if firstBegun == 0 || fmt.Sprint(e.calls) != "[no time]" {
+		t.Fatalf("verified insertion 1: begun=%d calls=%v", firstBegun, e.calls)
+	}
+	healWithEdits(t, mount, 1500*time.Millisecond, e)
+	secondBegun := *begun
+	if fmt.Sprint(e.calls) != "[no time apply]" {
+		t.Fatalf("verified insertion 2: begun=%d first=%d calls=%v", secondBegun, firstBegun, e.calls)
+	}
+	healWithEdits(t, mount, 1500*time.Millisecond, e)
+	if *begun <= secondBegun {
+		t.Fatalf("verified insertion 3 did not retry the check: begun=%d second=%d", *begun, secondBegun)
+	}
+	if tracks, lists, _ := queryCounts(t, path); tracks != 30 || lists != 4 {
+		t.Fatalf("verified library counts: %d songs, %d lists", tracks, lists)
+	}
 }
 
 // A large library whose check comes to its end takes seconds all the same: it is gone through at one in four insertions, the DJ has the
