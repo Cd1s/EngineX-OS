@@ -181,12 +181,14 @@ def header_read(stream):
 
 def write_all(stream, data):
     """Write one protocol record completely, even to an unbuffered pipe."""
-    view = memoryview(data)
-    while view:
-        n = stream.write(view)
+    # Preserve the caller's buffer type for the normal, complete write.
+    while data:
+        n = stream.write(data)
         if not n or n < 0:
             raise BrokenPipeError('short stems write')
-        view = view[n:]
+        if n == len(data):
+            return
+        data = memoryview(data)[n:]
 
 
 def header_write(stream, **fields):
