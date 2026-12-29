@@ -130,6 +130,22 @@ for (const status of [400, 403, 409, 500, 0]) {
 scDeckTrackUri.translator.string = 'file:///media/az01-internal/Music/own.wav';
 edit('three'); request.finish(200, {genre: 'House', comment: 'three', label: 'L', pending: true});
 assert.equal(scMetadataStatus, 'Saved at the next start');
+// Two commits on one track must not let the older rejection roll back a newer value.
+edit('older rejected edit'); const oldEdit = request;
+edit('newer accepted edit');
+const accepted = {genre: 'House', comment: 'newer accepted edit', label: 'L'};
+if (request !== oldEdit) {
+    request.finish(200, accepted);
+    oldEdit.finish(409);
+} else {
+    oldEdit.finish(409);
+    assert.equal(live.translator.string, 'three', 'a refusal restores its original text');
+    edit('newer accepted edit');
+    request.finish(200, accepted);
+}
+assert.deepEqual([scComment, live.translator.string, scMetadataStatus],
+    ['newer accepted edit', 'newer accepted edit', ''], 'the older rejection overwrote the newer accepted edit');
+
 """, text=True)
 
     def test_track_details_patch_uses_stock_text_dialog_and_deck_writeback(self):

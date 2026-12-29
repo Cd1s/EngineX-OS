@@ -4110,6 +4110,7 @@ SERVICES_MAIN = """
 	// the beats is ahead of the place is the same all along a song of one tempo, so the newest pair of the last forty to eighty reads counts.
 	// raw: TrackPosition as it is read, at: the place that is meant, both in ms.
 	property var scBeatPairs: ({})
+	property var scMetadataSaves: ({}) // one Track Info request at a time per deck, also across closing and reopening the page
 	function scBeatAt(d, net, beat, bpm, raw, at, now) {
 		let c = scBeatPairs[d]
 		if (!c) c = scBeatPairs[d] = {net: "", bpm: 0, ahead: 0, next: 0, count: 0, agreed: 0, sure: false, raw: 0, now: 0, from: 0}
@@ -27286,8 +27287,12 @@ def edits(dev: bool):
         return Number(prop.translator.value || prop.translator.unnormalized || 0) || 0
     }
 
+    function scMetadataIsPending() {
+        return !!(root.scMetadataSaves && root.scMetadataSaves[trackData.deckIndex])
+    }
+
     function scOpenMetadata(field, value) {
-        if (!scMetadataEditable) return
+        if (!scMetadataEditable || scMetadataIsPending()) return
         scEditField = field
         scMetadataDialogTitle = root.scT("Edit %1").arg(root.scT(field))
         scMetadataDialogLabel = root.scT(field)
@@ -27297,11 +27302,12 @@ def edits(dev: bool):
         root.openDialogComponent(scMetadataDialog)
     }
 
-    function scWriteStockMetadata(field, value) {
+    function scWriteStockMetadata(field, value, expected) {
         if (!scMetadataEditable) return false
         try {
             const prop = Planck.getProperty(`/Engine/Deck${trackData.deckIndex}/Track/${field}`)
             if (!prop || !prop.translator) return false
+            if (expected !== undefined && prop.translator.string !== expected) return false
             prop.translator.string = String(value)
             return true
         } catch (e) {
@@ -27331,6 +27337,7 @@ def edits(dev: bool):
     }
 
     function scCommitMetadata(field, value) {
+        if (scMetadataIsPending()) return
         // The deck can load the next song while the keyboard is open, or before the reply arrives.
         const track = scEditMetadataTrack
         const sameTrack = () => track !== "" && scMetadataTrack() === track
@@ -27346,34 +27353,49 @@ def edits(dev: bool):
         scComment = next.comment
         scLabel = next.label
         const req = new XMLHttpRequest()
-        req.onreadystatechange = function() {
-            if (req.readyState !== 4 || !sameTrack()) return
-            if (req.status !== 200) { // kept nowhere: the deck has its old words again, too
-                if (stockWrite) scWriteStockMetadata(field, previous[field.toLowerCase()])
+        const d = trackData.deckIndex
+        const pending = Object.assign({}, root.scMetadataSaves || {})
+        pending[d] = req
+        root.scMetadataSaves = pending
+        const finish = reply => {
+            if (root.scMetadataSaves[d] !== req) return
+            const left = Object.assign({}, root.scMetadataSaves)
+            delete left[d]
+            root.scMetadataSaves = left
+            if (!sameTrack()) return
+            if (!reply) { // kept nowhere: restore only the stock value this request still owns
+                if (stockWrite) scWriteStockMetadata(field, previous[field.toLowerCase()], String(value))
                 scGenre = previous.genre
                 scComment = previous.comment
                 scLabel = previous.label
                 scMetadataStatus = root.scT("Metadata edit was not saved")
                 return
             }
-            const reply = JSON.parse(req.responseText)
             scGenre = String(reply.genre || "")
             scComment = String(reply.comment || "")
             scLabel = String(reply.label || "")
             scMetadataStatus = reply.pending ? scWaitingText() : ""
         }
-        req.open("POST", "http://127.0.0.1:8080/v1/enginex/track-metadata")
-        req.setRequestHeader("Content-Type", "application/json")
-        req.send(JSON.stringify({
-            drive: scMetadataDrive(),
-            trackId: scTranslatorNumber(scDeckTrackId),
-            trackUri: scTranslatorString(scDeckTrackUri),
-            trackNetworkPath: scTranslatorString(scDeckTrackNetworkPath),
-            stockEdit: stockWrite,
-            genre: next.genre,
-            comment: next.comment,
-            label: next.label
-        }))
+        req.onreadystatechange = function() {
+            if (req.readyState !== 4) return
+            let reply = null
+            try { if (req.status === 200) reply = JSON.parse(req.responseText) } catch (e) {}
+            finish(reply)
+        }
+        try {
+            req.open("POST", "http://127.0.0.1:8080/v1/enginex/track-metadata")
+            req.setRequestHeader("Content-Type", "application/json")
+            req.send(JSON.stringify({
+                drive: scMetadataDrive(),
+                trackId: scTranslatorNumber(scDeckTrackId),
+                trackUri: scTranslatorString(scDeckTrackUri),
+                trackNetworkPath: scTranslatorString(scDeckTrackNetworkPath),
+                stockEdit: stockWrite,
+                genre: next.genre,
+                comment: next.comment,
+                label: next.label
+            }))
+        } catch (e) { finish(null) }
     }
 
     readonly property Component scMetadataDialog: TextInputDialog {
@@ -27562,18 +27584,18 @@ def edits(dev: bool):
         ),
         ('                        text: trackData.genre || " -"\n',
          '                        text: trackInfo.scGenre || " -"\n'
-         '                        MouseArea { objectName: "TrackInfo_EditGenre"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Genre", trackInfo.scGenre) }\n',
+         '                        MouseArea { objectName: "TrackInfo_EditGenre"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable && !trackInfo.scMetadataIsPending(); onClicked: trackInfo.scOpenMetadata("Genre", trackInfo.scGenre) }\n',
         ),
         ('                        text: trackData.label || " -"\n',
          '                        text: trackInfo.scLabel || " -"\n'
-         '                        MouseArea { objectName: "TrackInfo_EditLabel"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Label", trackInfo.scLabel) }\n',
+         '                        MouseArea { objectName: "TrackInfo_EditLabel"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable && !trackInfo.scMetadataIsPending(); onClicked: trackInfo.scOpenMetadata("Label", trackInfo.scLabel) }\n',
         ),
         ('                        text: "Comment"\n',
          '                        text: trackInfo.scMetadataStatus || "Comment"\n',
         ),
         ('                        text: trackData.comment || " -"\n',
          '                        text: trackInfo.scComment || " -"\n'
-         '                        MouseArea { objectName: "TrackInfo_EditComment"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable; onClicked: trackInfo.scOpenMetadata("Comment", trackInfo.scComment) }\n',
+         '                        MouseArea { objectName: "TrackInfo_EditComment"; anchors.fill: parent; enabled: trackInfo.scMetadataEditable && !trackInfo.scMetadataIsPending(); onClicked: trackInfo.scOpenMetadata("Comment", trackInfo.scComment) }\n',
         ),
         # #545: Delete Stems stands where the rating leaves room. root.scReRoute is the way of the Stems list's own swipe: it asks first, refuses a
         # track that a deck holds, and acts on this library, this number and this file only.
