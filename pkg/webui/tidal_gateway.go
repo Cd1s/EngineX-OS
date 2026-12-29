@@ -4159,7 +4159,9 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 	defer rows.Close()
 	want, wantErr := os.Stat(p)
 	clean := filepath.Clean(p)
-	var fallback int64
+	var inodeFallback, aliasFallback, fallback int64
+	var resolvedWant string
+	resolved := false
 	for rows.Next() {
 		var id int64
 		var rel sql.NullString
@@ -4170,7 +4172,7 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(lib, file)
 		}
-		if file == clean {
+		if filepath.Clean(file) == clean {
 			return id, nil
 		}
 		if wantErr != nil {
@@ -4178,7 +4180,21 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		}
 		st, err := os.Stat(file)
 		if err == nil && os.SameFile(want, st) {
-			return id, nil
+			// Separate hard-linked imports can have different Track IDs. A
+			// path match later in this basename scan must outrank any inode
+			// match. If the caller used a symlink, prefer its resolved path.
+			if inodeFallback == 0 {
+				inodeFallback = id
+			}
+			if aliasFallback == 0 {
+				if !resolved {
+					resolvedWant, _ = filepath.EvalSymlinks(clean)
+					resolved = true
+				}
+				if real, err := filepath.EvalSymlinks(file); err == nil && resolvedWant != "" && real == resolvedWant {
+					aliasFallback = id
+				}
+			}
 		}
 		// Engine can record a different Unicode normalization. Only use
 		// a missing spelling as fallback: two existing names can identify
@@ -4189,6 +4205,12 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
+	}
+	if aliasFallback != 0 {
+		return aliasFallback, nil
+	}
+	if inodeFallback != 0 {
+		return inodeFallback, nil
 	}
 	return fallback, nil
 }
