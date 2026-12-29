@@ -73,14 +73,28 @@ func (g *tidalGateway) stemsStreamed(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"trackId": row.TrackID, "uuid": row.UUID, "onDeck": onDeck, "file": p})
 }
 
-// sameCopy tells whether two names are one file: the library and the Stems lists can spell it differently.
+// sameCopy identifies the same import path, not merely the same audio inode.
+// Different hard-link names can have independent Engine rows and Stems files.
+// The library may spell the import's path through a symlink or a different
+// Unicode normalization, but two existing, distinct names are not aliases.
 func sameCopy(a, b string) bool {
-	if norm.NFC.String(filepath.Clean(a)) == norm.NFC.String(filepath.Clean(b)) {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
 		return true
 	}
 	x, errX := os.Stat(a)
 	y, errY := os.Stat(b)
-	return errX == nil && errY == nil && os.SameFile(x, y)
+	if errX != nil || errY != nil {
+		// Engine may record a Unicode spelling that does not exist on disk.
+		return norm.NFC.String(a) == norm.NFC.String(b) &&
+			(errX == nil && errors.Is(errY, fs.ErrNotExist) || errY == nil && errors.Is(errX, fs.ErrNotExist))
+	}
+	if !os.SameFile(x, y) {
+		return false
+	}
+	realA, errA := filepath.EvalSymlinks(a)
+	realB, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && realA == realB
 }
 
 // forgetStemmed takes the copy p out of every service's Stems list once its Stems are deleted: the list would show the song as "Stems not
