@@ -65,6 +65,14 @@ class Theme(check_mod_screens.Screens):
     def look(self) -> dict:
         return self.js(LIST)
 
+    def set_glide_rate(self, rate: float) -> None:
+        self.ask("POST", f"/v1/enginex/ui?glideToOriginal=true&glideRate={rate}")
+        check_glide.wait_for(
+            lambda: abs(float(twin.evj(SIDE, "JSON.stringify(Number(root.scGlideRate))")) - rate) < 1e-6,
+            timeout=15,
+            label=f"glideRate={rate}",
+        )
+
     def finger(self, what: str, held: float = 0.08) -> bool:
         if not twin.evj(SIDE, page.FINGER % (what, "press")):
             return False
@@ -153,8 +161,7 @@ class Theme(check_mod_screens.Screens):
             self.load(deck - 1, deck)
             self.play(deck)
         for view in ("2deck", "4deck", "vertical"):
-            self.ask("POST", "/v1/enginex/ui?glideToOriginal=true&glideRate=5")
-            time.sleep(0.4)
+            self.set_glide_rate(5)
             try:
                 twin.switch_view_one(SIDE, view)
             except Exception as e:  # noqa: BLE001
@@ -179,8 +186,7 @@ class Theme(check_mod_screens.Screens):
                 self.say(now["speed"] == 0.5 and not now["glides"], f"{view}: it ends at exactly 0 %", now)
                 twin.ev(SIDE, "(() => { const t = root.rtTr('/Engine/Deck1/Speed'); t.softValue = 0.35; t.value = 0.35 })(); 'speed'")
                 time.sleep(0.8)
-                self.ask("POST", "/v1/enginex/ui?glideToOriginal=true&glideRate=0.5")
-                time.sleep(0.4)
+                self.set_glide_rate(0.5)
                 self.finger(value, 1.35)
                 time.sleep(0.4)
                 self.finger(value, 0.08)
