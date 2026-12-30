@@ -54,6 +54,11 @@ static unsigned env_uint(const char *k, unsigned def) {
     return v && *v ? (unsigned)atoi(v) : def;
 }
 
+/* SBX_CARD_AT=<n>: the unit's own sound card has this number, because the USB devices with the numbers below it were ready before it at power-on, as on the
+ * PRIME 4 of discussion 565 with a lighting controller. They have no sound; SBX_FIRST_SOUND=1: they are sound cards with two channels each way. */
+static int own_card(void) { return (int)env_uint("SBX_CARD_AT", 0); }
+static int is_own(const void *info) { return *(const int *)info == own_card(); }
+
 static int denied(const char *name) {
     const char *d = getenv("SBX_DENY");
     return d && *d && strstr(name, d);
@@ -88,31 +93,39 @@ static const char *pcm_tab_name(snd_pcm_t *pcm) {
 }
 
 int snd_card_next(int *c) {
-    *c = *c < 0 ? 0 : -1;
+    *c = *c < own_card() ? *c + 1 : -1;
     return 0;
 }
 
 int snd_ctl_open(void **ctl, const char *name, int mode) {
     (void)mode;
     if (denied(name)) return -19;
-    *ctl = (void *)0x333;
+    const char *n = name ? strchr(name, ':') : NULL;
+    *ctl = (void *)(uintptr_t)(0x333 + (n && n[1] >= '0' && n[1] <= '9' ? atoi(n + 1) : own_card()));
     return 0;
 }
 
 int snd_ctl_close(void *ctl) { (void)ctl; return 0; }
-int snd_ctl_card_info(void *ctl, void *info) { (void)ctl; (void)info; return 0; }
-const char *snd_ctl_card_info_get_name(const void *info) { (void)info; return card_name(); }
+int snd_ctl_card_info(void *ctl, void *info) { *(int *)info = (int)((uintptr_t)ctl - 0x333); return 0; } /* its first member, as in ALSA's own */
+const char *snd_ctl_card_info_get_name(const void *info) { return is_own(info) ? card_name() : "SoundSwitch Control One"; }
 const char *snd_ctl_card_info_get_components(const void *info) {
-    (void)info;
+    if (!is_own(info)) return "USB0000:0000";
     const char *c = getenv("SBX_COMPONENTS");
     return c && *c ? c : "USB15e4:0001";
 }
-int snd_ctl_pcm_next_device(void *ctl, int *d) { (void)ctl; *d = *d < 0 ? 0 : -1; return 0; }
-int snd_ctl_pcm_info(void *ctl, void *info) { (void)ctl; (void)info; return 0; }
+int snd_ctl_pcm_next_device(void *ctl, int *d) {
+    const int sound = (int)((uintptr_t)ctl - 0x333) == own_card() || env_uint("SBX_FIRST_SOUND", 0);
+    *d = *d < 0 && sound ? 0 : -1;
+    return 0;
+}
+int snd_ctl_pcm_info(void *ctl, void *info) { ((int *)info)[3] = (int)((uintptr_t)ctl - 0x333); return 0; } /* device, subdevice, stream, card */
 int snd_ctl_elem_info(void *ctl, void *info) { (void)ctl; (void)info; return -2; }
 int snd_ctl_elem_read(void *ctl, void *v) { (void)ctl; (void)v; return -2; }
 int snd_ctl_elem_write(void *ctl, void *v) { (void)ctl; (void)v; return -2; }
-const char *snd_pcm_info_get_name(const void *info) { (void)info; return card_name(); }
+const char *snd_pcm_info_get_name(const void *info) {
+    const int card = ((const int *)info)[3]; /* below 0: of an open stream */
+    return card < 0 || card >= own_card() ? card_name() : "SoundSwitch Control One";
+}
 
 const char *snd_pcm_name(snd_pcm_t *pcm) {
     const char *saved = pcm_tab_name(pcm);

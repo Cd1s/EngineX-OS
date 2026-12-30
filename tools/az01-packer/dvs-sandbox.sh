@@ -29,6 +29,8 @@
 #   ask that hardware for CH3 as on a deck. SBX_MIXER=0: a bare eight-channel card, as before 5.4.0.4-r5.
 # Options: SBX_DECK=1..4 (deck under test), SBX_LINE=3|4 (the socket the turntable is on, default 4), SBX_DVS_PAIR=0..3 (without the mixer: the capture
 #   pair that carries the timecode; default 2 = CH4, where Deck 1 has to find it),
+#   SBX_CARD_AT=<n> (JC11, JC11S: the unit's own sound card has this number and not 0: another USB device was ready before it at power-on, discussion 565;
+#   SBX_FIRST_SOUND=1: that one is a sound card, too), SBX_CARD_LIST=0 (ALSA's list of the cards cannot be read),
 #   SBX_CARTRIDGE=<mV> (JP21, RMZ2: the record on the microphone inputs comes straight from the cartridge, dvs-cartridge-check.py),
 #   SBX_HOOK_OFF="<names>" (these features of the hook are off, as the official software has them: hook_features.h),
 #   SBX_NO_DRAW=1 (nothing is painted: a busy host's software renderer needs 100 ms and more for a picture, and the interface answers that much later),
@@ -503,12 +505,14 @@ done
 mkdir -p "$R/sys/class"
 mount -t tmpfs tmpfs "$R/sys/class"
 mkdir -p "$R/sys/class/sound"
-mkdir -p "$R/sys/class/sound/card0"
-printf '%s\n' "$CARD" > "$R/sys/class/sound/card0/id"
+AT=${SBX_CARD_AT:-0}
+mkdir -p "$R/sys/class/sound/card$AT"
+printf '%s\n' "$CARD" > "$R/sys/class/sound/card$AT/id"
 if [ "$MIXER" = 1 ]; then # as in the logs of #506: card 0 is "Audio", the panel card 1
-    echo Audio > "$R/sys/class/sound/card0/id"
-    mkdir -p "$R/sys/class/sound/card1"; echo Surface > "$R/sys/class/sound/card1/id"
+    echo Audio > "$R/sys/class/sound/card$AT/id"
+    mkdir -p "$R/sys/class/sound/card$((AT + 1))"; echo Surface > "$R/sys/class/sound/card$((AT + 1))/id"
 fi
+for ((n = 0; n < AT; n++)); do mkdir -p "$R/sys/class/sound/card$n"; echo "One$([ "$n" = 0 ] || echo "_$n")" > "$R/sys/class/sound/card$n/id"; done
 
 if [ "$KIND" = armhf ]; then
 mkdir -p "$R/usr/lib/arm-linux-gnueabihf"
@@ -541,6 +545,16 @@ else
     printf 'inmusic,jc11\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/compatible"
 fi
 mount -t proc -o ro proc "$R/proc"
+if [ -d "$R/proc/asound" ]; then # ALSA's list of the sound cards, word for word as a PRIME 4 has it
+    mount -t tmpfs tmpfs "$R/proc/asound"
+    if [ "$CARD" = "PRIME 4 Audio" ] && [ "${SBX_CARD_LIST:-1}" = 1 ]; then
+        for ((n = 0; n < AT; n++)); do
+            printf '%2d [%-15s]: USB-Audio - SoundSwitch Control One\n                      SoundSwitch SoundSwitch Control One at usb-ff540000.usb-1.%d, full speed\n' "$n" "$(cat "$R/sys/class/sound/card$n/id")" "$((n + 1))"
+        done > "$R/proc/asound/cards"
+        printf '%2d [%-15s]: USB-Audio - PRIME 4 %s\n                      DENON DJ PRIME 4 %s at usb-ff500000.usb-1.3.%d, high speed\n' \
+            "$AT" Audio Audio Audio 1 "$((AT + 1))" Surface "Control Surface" "Control Surface" 2 >> "$R/proc/asound/cards"
+    fi
+fi
 printf '           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n' > "$W/interrupts"
 [ "$KIND" != az04 ] || printf ' 42:        100     GICv2  32 Level     dwc3\n 43:        100     GICv2  32 Level     fea10000.dma-controller\n' >> "$W/interrupts"
 mount --bind "$W/interrupts" "$R/proc/interrupts"
@@ -674,7 +688,7 @@ timeout --kill-after=5s "${LIMIT}s" chroot "$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
     LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib \
     LD_PRELOAD=$PRELOAD \
-    SBX_CARD="${SBX_CARD:-$CARD}" SBX_OUT=$OUTS SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_PAIR1=$P1 SBX_PAIR2=$P2 SBX_HALVES=$HALVES SBX_CLOCK_HZ=$CLOCK SBX_HEADLESS_VSYNC=1 \
+    SBX_CARD="${SBX_CARD:-$CARD}" SBX_CARD_AT="$AT" SBX_FIRST_SOUND="${SBX_FIRST_SOUND:-0}" SBX_OUT=$OUTS SBX_IN="${SBX_IN:-$INS}" SBX_DVS_PAIR="${SBX_DVS_PAIR:-$PAIR}" SBX_PAIR1=$P1 SBX_PAIR2=$P2 SBX_HALVES=$HALVES SBX_CLOCK_HZ=$CLOCK SBX_HEADLESS_VSYNC=1 \
     SBX_SCENARIO_WAV=/tmp/dvs-scenario.wav SBX_SCENARIO_PAIR3_WAV="$([ -n "${SBX_MULTI:-}$ASK" ] && echo /tmp/dvs-pair3.wav)" SBX_TRIGGER_FILE=/tmp/dvs-play-trigger SBX_RECORDS_LATE="${ASK:+1}" SBX_LEAK_LOG=/tmp/dvs-leakage.txt \
     SBX_TONES="$TONES" SBX_REC="${SBX_REC:-$([ "$FEEL" = 1 ] && echo /tmp/feel.rec)}" SBX_REC_S="${SBX_REC_S:-60}" SBX_RECMIX="${SBX_RECMIX:-0}" SBX_CLICKS="${SBX_CLICKS:-}" SBX_LEVELS="${SBX_LEVELS:-}" SBX_CUT="${SBX_CUT:-0}" SBX_NO_DRAW="${SBX_NO_DRAW:-0}" \
     QT_QPA_PLATFORM="$PLATFORM" QT_QPA_EGLFS_INTEGRATION=eglfs_kms ENGINEX_BOOTVID=0 \
