@@ -2,11 +2,14 @@ package analyzer
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math/bits"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 )
 
 // TimelineInfo reports detected audio container/codec provenance and the exact sample-origin
@@ -25,6 +28,46 @@ type TimelineInfo struct {
 	FFmpegToEngineSec     float64 `json:"ffmpeg_to_engine_s"`
 	Exact                 bool    `json:"exact"`
 	Rule                  string  `json:"rule"`
+}
+
+// CanonicalTimeline turns an exact static analyzer result into the shared
+// piecewise contract. Program coordinates are Engine playback samples and
+// stream coordinates are the FFmpeg/raw-decoder samples used by the analyzer:
+// EngineSample = StreamSample + FFmpegToEngineSamples. Unknown analyzer
+// results become OUT_OF_MODEL and are intentionally not auto-transferable.
+// streamSamples must be the measured raw-decoder length for this file; a
+// header probe alone cannot invent it. The adapter subtracts the measured
+// leading trim to obtain the program window length. streamID names the file;
+// the map's own identity adds that its stream is FFmpeg's decode of it.
+func (t TimelineInfo) CanonicalTimeline(streamID string, streamSamples int64) (offsetengine.CanonicalTimeline, error) {
+	if streamID == "" {
+		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: empty stream identity")
+	}
+	if streamSamples <= 0 {
+		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: invalid stream sample count %d", streamSamples)
+	}
+	if t.SampleRate <= 0 {
+		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: missing sample rate")
+	}
+	status := offsetengine.StatusOutOfModel
+	if t.Exact {
+		status = offsetengine.StatusExact
+	}
+	trim := -t.FFmpegToEngineSamples
+	programSamples := streamSamples - trim
+	if programSamples <= 0 {
+		return offsetengine.CanonicalTimeline{}, fmt.Errorf("analyzer: trim %d consumes stream length %d", trim, streamSamples)
+	}
+	return offsetengine.NewStaticCanonicalTimeline(
+		offsetengine.StreamOf(streamID, offsetengine.FFmpegDecode),
+		t.SampleRate,
+		programSamples,
+		trim,
+		status,
+		0,
+		nil,
+		t.Rule,
+	)
 }
 
 // SniffFormat returns a short lowercase format name ("wav", "flac", "aiff", "ogg", "mp4", "mp3", "adts", "unknown")

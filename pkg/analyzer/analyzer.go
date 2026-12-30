@@ -9,6 +9,8 @@ package analyzer
 import (
 	"errors"
 	"math"
+
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 )
 
 // Ticker 由工作循环频繁调用，用于节流和取消（*resourceguard.Throttle 实现了它）。
@@ -84,6 +86,21 @@ type Result struct {
 	WaveformSamplesPerEntry float64     `json:"waveformSamplesPerEntry"`
 	Overview                []WavePoint `json:"-"`
 	OverviewSamplesPerEntry float64     `json:"overviewSamplesPerEntry"`
+}
+
+// CanonicalTimeline adapts a completed analysis result to the shared
+// sample-frame contract. Result.TotalSamples is the raw decoded length; the
+// TimelineInfo adapter removes its measured leading trim before declaring the
+// program window. The caller must provide the stream identity used for
+// import/export matching.
+func (r *Result) CanonicalTimeline(info TimelineInfo, streamID string) (offsetengine.CanonicalTimeline, error) {
+	if r == nil {
+		return offsetengine.CanonicalTimeline{}, errors.New("analyzer: nil result")
+	}
+	if info.SampleRate == 0 {
+		info.SampleRate = r.SampleRate
+	}
+	return info.CanonicalTimeline(streamID, r.TotalSamples)
 }
 
 const (

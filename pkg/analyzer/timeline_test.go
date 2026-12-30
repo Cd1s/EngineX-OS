@@ -3,7 +3,10 @@ package analyzer
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"testing"
+
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 )
 
 func TestProbeTimelineWAVAndMP3TagBehindBytes(t *testing.T) {
@@ -85,6 +88,68 @@ func TestProbeTimelineWAVAndMP3TagBehindBytes(t *testing.T) {
 	}
 	if info.Format != "mp3" || info.FFmpegToEngineSamples != -1152 {
 		t.Fatalf("VBRI tag_behind_bytes MP3 info = %+v, want -1152 samples", info)
+	}
+}
+
+func TestTimelineInfoCanonicalTimelineAdapter(t *testing.T) {
+	info := TimelineInfo{Format: "aac", SampleRate: 48000, FFmpegToEngineSamples: -1024, Exact: true, Rule: "aac_edit_list"}
+	tl, err := info.CanonicalTimeline("sha256:test-stream", 48000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tl.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if tl.ProgramTo != 46976 || tl.StreamTo != 48000 {
+		t.Fatalf("canonical windows = program %d, stream %d; want 46976 and 48000", tl.ProgramTo, tl.StreamTo)
+	}
+	if got, ok := tl.MapAt(0); !ok || got != 1024 {
+		t.Fatalf("canonical MapAt(0) = (%d, %t), want (1024, true)", got, ok)
+	}
+	if got, ok := tl.MapAt(46975); !ok || got != 47999 {
+		t.Fatalf("canonical MapAt(end-1) = (%d, %t), want (47999, true)", got, ok)
+	}
+	unknown := info
+	unknown.Exact = false
+	unknownTL, err := unknown.CanonicalTimeline("sha256:test-stream", 48000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := unknownTL.MapAt(0); got != 0 || ok {
+		t.Fatalf("unknown canonical map was usable: (%d, %t)", got, ok)
+	}
+	if _, err := offsetengine.Transfer(tl, unknownTL, 0); !errors.Is(err, offsetengine.ErrNotExact) {
+		t.Fatalf("unknown transfer error = %v, want ErrNotExact", err)
+	}
+	if _, err := info.CanonicalTimeline("", 48000); err == nil {
+		t.Fatal("empty identity accepted")
+	}
+}
+
+func TestResultCanonicalTimelineUsesDecodedLength(t *testing.T) {
+	result := &Result{SampleRate: 44100, TotalSamples: 12000}
+	info := TimelineInfo{SampleRate: 44100, FFmpegToEngineSamples: -1152, Exact: true, Rule: "mp3_lame"}
+	tl, err := result.CanonicalTimeline(info, "sha256:result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl.ProgramTo != 10848 || tl.StreamTo != 12000 {
+		t.Fatalf("result canonical windows = %d/%d, want 10848/12000", tl.ProgramTo, tl.StreamTo)
+	}
+	if _, err := (*Result)(nil).CanonicalTimeline(info, "sha256:result"); err == nil {
+		t.Fatal("nil result accepted")
+	}
+}
+
+func TestResultCanonicalTimelineFillsLosslessRateFromResult(t *testing.T) {
+	result := &Result{SampleRate: 48000, TotalSamples: 48000}
+	info := TimelineInfo{Format: "flac", Exact: true, Rule: "lossless_zero_offset"}
+	tl, err := result.CanonicalTimeline(info, "sha256:flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl.Rate != 48000 || tl.ProgramTo != 48000 {
+		t.Fatalf("lossless canonical map = %+v", tl)
 	}
 }
 
