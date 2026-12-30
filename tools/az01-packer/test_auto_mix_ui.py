@@ -82,7 +82,7 @@ console.log(Math.round(left))
         run = subprocess.run(["node", "--expose-gc", "--no-opt", "--max-semi-space-size=64", "--min-semi-space-size=64", "-e", script, "x", str(HERE / "auto_mix_sim.js"), str(PAGE)],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertLess(int(run.stdout), 8000, "bytes that one look at four decks leaves behind")  # 32,900 before, 2,800 after
+        self.assertLess(int(run.stdout), 16000, "bytes that one look at four decks leaves behind")  # node 22: 33,200 before, 9,300 after; node 25: 32,900 and 2,800
 
     def test_off_asks_nothing(self):
         self.sim(self.LIST + """
