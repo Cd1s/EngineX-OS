@@ -16,7 +16,8 @@ import (
 )
 
 // #517: a PRIME GO with Automix DJ 3.0.2 switched on takes the listed version over it. It stays on, its helper is stopped and
-// started again, the new panel is the one the deck gets, and what the DJ has set stays. The same from 3.3.2, which v5.4.0.6 lists.
+// started again, the new panel is the one the deck gets, and what the DJ has set stays. The same from 3.3.2, which v5.4.0.6 lists, and
+// from 3.3.4, which the website had before.
 // The older packages are not in the repository any more: they are made here from the listed one, with their version and another panel.
 func TestAutomixListedVersionReplaces302(t *testing.T) {
 	var registry struct {
@@ -31,7 +32,7 @@ func TestAutomixListedVersionReplaces302(t *testing.T) {
 			version, listed = m.Version, filepath.Base(m.DownloadURL)
 		}
 	}
-	if version != "3.3.4" {
+	if version != "3.3.6" {
 		t.Fatalf("listed version %q", version)
 	}
 	read := func(name string) []byte {
@@ -41,7 +42,7 @@ func TestAutomixListedVersionReplaces302(t *testing.T) {
 		}
 		return data
 	}
-	for _, older := range []string{"3.0.2", "3.3.2"} {
+	for _, older := range []string{"3.0.2", "3.3.2", "3.3.4"} {
 		t.Run(older, func(t *testing.T) {
 			automixTakesTheListedVersion(t, olderAutomix(t, read(listed), version, older), read(listed), version)
 		})

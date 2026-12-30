@@ -300,6 +300,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#610 No. 156: the place and the server of a network drive** | `pkg/webui/system_admin.go` | 1677 | a896f84c6, 425f84107 | - |
 | **#610 No. 159: the address of a unit on the relay's page** | `cmd/enginex-relay/decks.go` | 1678 | 836a5cf3d | - |
 | **After the release, Mod list only: Automix DJ 3.3.4 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1679 | 1095a1eec | a real PRIME GO, by its author |
+| **After the release, Mod list only: Automix DJ 3.3.6 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1680 | - | a real PRIME GO, by its author |
 
 ## 1b. Deferred to the next update
 
@@ -422,6 +423,7 @@ The build folders, the work folders of the gates and the first candidate are rem
 ## 7. After the release
 
 - 2026-12-30, Mod list only, no new images: **Automix DJ 3.3.4** by LoxlC (row 1679) in the place of the older versions: the author's own archive, the helper's source beside it (built from it with Go 1.24.7, the program is byte for byte the one in the archive). The list built into the images of this version still names 3.3.2: the Web Console there says that the download is not available, the website (enginexdj.com/#mods) has 3.3.4. The next build carries the present list.
+- 2026-12-30, Mod list only, no new images: **Automix DJ 3.3.6** by LoxlC (row 1680) in the place of 3.3.4: the author's own archive; the helper in it is byte for byte the one of 3.3.4. New: the row `Mixer` in the panel, and a plain crossfade for two songs in half or double time.
 
 ---
 
