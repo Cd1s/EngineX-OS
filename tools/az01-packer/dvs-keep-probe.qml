@@ -21,7 +21,7 @@ Item {
         [6000, function() { say("booted") }],
         [500, function() { tr("/Client/Librarian/AddToDatabaseAndLoadToDeck4").url = "file:///data/music/dvs-track.wav" }],
         [1500, function() { const l = opt("/Engine/Deck4/Track/SongLoaded"), len = opt("/Engine/Deck4/Track/TrackLength"); return !!l && l.state && !!len && len.unnormalized > 0 }],
-        [6000, function() { helper("/start"); say("records") }],
+        [14000, function() { helper("/start"); say("records") }], // a vinyl: the song waits for the first ten seconds of the record (Track start, #506)
         [6000, function() { say("dvs-on pos=" + position().toFixed(2)); helper("/set?dvs_deck3=traktor&dvs_deck4=serato") }],
         [6000, function() { say("dvs-off pos=" + position().toFixed(2)); helper("/set?dvs_deck4=serato") }],
         [15000, function() { say("QUIT pos=" + position().toFixed(2)); Planck.quit(QuitReasons.AnalyticsChange, true) }]
