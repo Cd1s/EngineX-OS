@@ -303,6 +303,10 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **After the release, Mod list only: Automix DJ 3.3.6 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1680 | - | a real PRIME GO, by its author |
 | **After the release, on the test branch only and not in 5.4.0.6: with Auto Mix on the picture stood still every few seconds (#615)** | `tools/ui-mod/auto_mix.qml` | 1681 | 0b0c51e03 | a real PRIME 4+ |
 | **After the release, on the test branch only and not in 5.4.0.6: with a USB sound or MIDI device plugged in at power-on a PRIME 4 did not hear its turntables (discussion 565)** | `tools/ui-mod/engine_ui_hook.c` | 1682 | 96d3e4840 | a real PRIME 4 with a Control One |
+| **After the release, on the test branch only and not in 5.4.0.6: PLAY with SYNC on beside a CDJ, up to a beat off on a busy unit** | `pkg/prolink/follow.go` | 1683 | b6501d040 | a real CDJ beside a busy unit |
+| **After the release, on the test branch only and not in 5.4.0.6: the helper's window for Stems over the internet gave up before the address worked (discussion 554)** | `internal/stemsd/tunnel.go` | 1684 | 53e179aa3 | a Mac or PC with `STEMS-REMOTE` and a unit in another network |
+| **After the release, on the test branch only and not in 5.4.0.6: with `Load Profile Prompt` on `Always No` the VIEW key did nothing from the second drive on (#618)** | `tools/ui-mod/build_packs.py` | 1685 | 5342760a5 | a real unit with two drives that carry a saved profile |
+| **After the release, on the test branch only and not in 5.4.0.6: the macOS installer saw a PRIME 4+ twice on Intel Ventura and refused to flash (#619)** | `internal/installer/usb/backend_darwin.go`, `internal/installer/usb/darwin_dedup.go` | 1686 | 0c6b06c74 | an Intel Mac on macOS Ventura with a PRIME 4+ in Firmware Update Mode |
 
 ## 1b. Deferred to the next update
 
