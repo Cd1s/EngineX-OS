@@ -137,13 +137,11 @@
 	property real scAmWhyAt: 0
 	function scAmWhyClosed(d) {
 		if (scIsPlayerBoard) return "" // the mixer beside a player is not visible to the player
-		const v = name => { const t = root.scTr("/Engine/Mixer/" + name); return t && typeof t.value === "number" ? t.value : -1 }
-		const on = name => { const t = root.scTr("/Engine/Mixer/" + name); return t ? !!t.state : null }
-		const level = v("Channel" + d + "/Volume/Level"), x = v("CrossfaderPosition")
-		if (level >= 0 && (on("Channel" + d + "/Volume/Reverse") ? 1 - level : level) < 0.25) return "fader"
-		if (x < 0 || on("EnableXfader") === false) return ""
-		const at = on("CrossfaderReverse") ? 1 - x : x
-		if ((at > 0.9 && on("Channel" + d + "/Crossfader/SendLeft")) || (at < 0.1 && on("Channel" + d + "/Crossfader/SendRight"))) return "crossfader"
+		const level = scAmLevel(scAmMixPath(d, "Volume/Level")), x = scAmLevel("/Engine/Mixer/CrossfaderPosition")
+		if (level >= 0 && (scAmSwitch(scAmMixPath(d, "Volume/Reverse")) ? 1 - level : level) < 0.25) return "fader"
+		if (x < 0 || scAmSwitch("/Engine/Mixer/EnableXfader") === false) return ""
+		const at = scAmSwitch("/Engine/Mixer/CrossfaderReverse") ? 1 - x : x
+		if ((at > 0.9 && scAmSwitch(scAmMixPath(d, "Crossfader/SendLeft"))) || (at < 0.1 && scAmSwitch(scAmMixPath(d, "Crossfader/SendRight")))) return "crossfader"
 		return ""
 	}
 	function scAmWhyText(kind, d) {
@@ -187,26 +185,34 @@
 		for (const d in scAmWide) scAmWide[d].due = true
 		scAmQuick = Object.keys(scAmOwed).length > 0 || Object.keys(scAmWide).length > 0 || scAmLent()
 	}
-	function scAmProp(d, name) { return root.scTr("/Engine/Deck" + d + "/" + name) || scShadowEmptyObject }
+	// The names of a deck's controls, each put together once. A look reads some thirty of them on each of four decks, up to twenty times a second. Put together
+	// anew every time, they were what the screen's software had to clear away: every few seconds in a mix, and on a PRIME 4+ the picture stands still for
+	// a quarter of a second while it does that (#615).
+	property var scAmNamed: ({})
+	function scAmPath(d, name) { const of = scAmNamed[d] || (scAmNamed[d] = {}); return of[name] || (of[name] = "/Engine/Deck" + d + "/" + name) }
+	property var scAmNamedMix: ({})
+	function scAmMixPath(d, name) { const of = scAmNamedMix[d] || (scAmNamedMix[d] = {}); return of[name] || (of[name] = "/Engine/Mixer/Channel" + d + "/" + name) }
+	function scAmProp(d, name) { return root.scTr(scAmPath(d, name)) || scShadowEmptyObject }
+	function scAmLevel(path) { const t = root.scTr(path); return t && typeof t.value === "number" ? t.value : -1 }
+	function scAmSwitch(path) { const t = root.scTr(path); return t ? !!t.state : null }
 
 	// One look at a deck, in milliseconds of its song. rate: how fast it runs against its own tempo.
 	function scAmLook(d) {
-		const g = name => root.scAmProp(d, name)
-		const hz = g("Track/SampleRate").value, len = g("Track/TrackLength").unnormalized, pos = g("Track/TrackPosition").unnormalized
-		const own = g("OriginalBPM").unnormalized || 0, bpm = g("CurrentBPM").unnormalized || own
-		const known = hz > 0 && len > 0, loaded = !!g("Track/SongLoaded").state && known
+		const hz = scAmProp(d, "Track/SampleRate").value, len = scAmProp(d, "Track/TrackLength").unnormalized, pos = scAmProp(d, "Track/TrackPosition").unnormalized
+		const own = scAmProp(d, "OriginalBPM").unnormalized || 0, bpm = scAmProp(d, "CurrentBPM").unnormalized || own
+		const known = hz > 0 && len > 0, has = !!scAmProp(d, "Track/SongLoaded").state, loaded = has && known
 		return {
 			loaded: loaded,
-			loading: !!g("Track/SongLoading").state,
-			plays: !!g("PlayState").state && loaded, // a deck that was emptied while it played says so for ever
+			loading: !!scAmProp(d, "Track/SongLoading").state,
+			plays: !!scAmProp(d, "PlayState").state && loaded, // a deck that was emptied while it played says so for ever
 			// Its path; that of the last song stays when a deck is emptied.
-			song: !g("Track/SongLoaded").state ? "" : String(g("Track/TrackUri").string || g("Track/TrackNetworkPath").string || ""),
+			song: !has ? "" : String(scAmProp(d, "Track/TrackUri").string || scAmProp(d, "Track/TrackNetworkPath").string || ""),
 			len: known ? len / hz * 1000 : 0,
 			pos: known ? pos / hz * 1000 : 0,
-			analysed: !!g("Track/SongAnalyzed").state,
+			analysed: !!scAmProp(d, "Track/SongAnalyzed").state,
 			own: own, bpm: bpm, rate: own > 0 && bpm > 0 ? bpm / own : 1,
-			beat: g("BeatNumber").unnormalized,
-			sync: String(g("SyncMode").string || "Off")
+			beat: scAmProp(d, "BeatNumber").unnormalized,
+			sync: String(scAmProp(d, "SyncMode").string || "Off")
 		}
 	}
 	// What only a hand moves on a deck and its channel. Numbers count from three hundredths of their way on: a fader that rests is not quite still.
@@ -214,19 +220,22 @@
 		"Stems/VocalState", "Stems/BassState", "Stems/DrumsState", "Stems/MelodyState"]
 	readonly property var scAmChannelNames: ["Volume/Level", "Trim/Knob", "Equalizer/EqLow", "Equalizer/EqMid", "Equalizer/EqHigh",
 		"ChannelStrip/Level0", "ChannelStrip/Level1", "ChannelStrip/Level2"] // the last three: the EQ knobs of a unit whose EQ can stand on the Stems
-	function scAmHand(d) {
-		const v = []
-		for (const name of scAmHandNames) {
-			const t = root.scTr("/Engine/Deck" + d + "/" + name)
-			v.push(!t ? "" : String(t.state) + " " + String(t.string || ""))
+	// into: a list of these from an earlier look, filled anew.
+	function scAmHand(d, into) {
+		const v = into || [], names = scAmHandNames, count = names.length
+		for (let i = 0; i < count; i++) {
+			const t = root.scTr(scAmPath(d, names[i]))
+			v[i] = !t ? "" : t.string || !!t.state
 		}
-		const speed = root.scTr("/Engine/Deck" + d + "/Speed")
-		v.push(speed && speed.softValue !== undefined ? speed.softValue : 0) // the fader itself, not the speed that SYNC gives
+		const speed = root.scTr(scAmPath(d, "Speed"))
+		v[count] = speed && speed.softValue !== undefined ? speed.softValue : 0 // the fader itself, not the speed that SYNC gives
 		if (!scIsPlayerBoard) {
-			for (const name of scAmChannelNames) { const t = root.scTr("/Engine/Mixer/Channel" + d + "/" + name); v.push(t && typeof t.value === "number" ? t.value : 0) }
+			const channel = scAmChannelNames
+			for (let i = 0; i < channel.length; i++) { const t = root.scTr(scAmMixPath(d, channel[i])); v[count + 1 + i] = t && typeof t.value === "number" ? t.value : 0 }
 		}
 		return v
 	}
+	property var scAmHandNow: []
 	function scAmMoved(was, now) {
 		if (!was || was.length !== now.length) return false
 		for (let i = 0; i < now.length; i++) {
@@ -239,7 +248,7 @@
 	// The unit's own decks that this may use at all: no copy of another player's deck, no record on it, no turntable or CD player on its channel.
 	function scAmUsable(d) {
 		if (scIsPlayerBoard && d > 2 && scFourDeckRole === "") return false // four decks on a player: its own two are the ones of its role (scDeckLocked)
-		if (!root.scTr("/Engine/Deck" + d + "/PlayState") || scDeckLocked(d) || scShadowVisible(d) || scDvsOn[d]) return false
+		if (!root.scTr(scAmPath(d, "PlayState")) || scDeckLocked(d) || scShadowVisible(d) || scDvsOn[d]) return false
 		const line = scIsPlayerBoard ? null : root.scTr(scShadowLinePaths[d - 1])
 		return !(line && line.state)
 	}
@@ -247,13 +256,11 @@
 	// so, the PRIME 4 with its mixer chip too. A player does not know the faders of the mixer it stands beside.
 	function scAmOpen(d) {
 		if (scIsPlayerBoard) return true
-		const v = name => { const t = root.scTr("/Engine/Mixer/" + name); return t && typeof t.value === "number" ? t.value : -1 }
-		const on = name => { const t = root.scTr("/Engine/Mixer/" + name); return t ? !!t.state : null }
-		const level = v("Channel" + d + "/Volume/Level"), x = v("CrossfaderPosition")
-		if (level >= 0 && (on("Channel" + d + "/Volume/Reverse") ? 1 - level : level) < 0.25) return false // SYSTEM ONE can turn its faders round
-		if (x < 0 || on("EnableXfader") === false) return true
-		const at = on("CrossfaderReverse") ? 1 - x : x
-		return !(at > 0.9 && on("Channel" + d + "/Crossfader/SendLeft")) && !(at < 0.1 && on("Channel" + d + "/Crossfader/SendRight"))
+		const level = scAmLevel(scAmMixPath(d, "Volume/Level")), x = scAmLevel("/Engine/Mixer/CrossfaderPosition")
+		if (level >= 0 && (scAmSwitch(scAmMixPath(d, "Volume/Reverse")) ? 1 - level : level) < 0.25) return false // SYSTEM ONE can turn its faders round
+		if (x < 0 || scAmSwitch("/Engine/Mixer/EnableXfader") === false) return true
+		const at = scAmSwitch("/Engine/Mixer/CrossfaderReverse") ? 1 - x : x
+		return !(at > 0.9 && scAmSwitch(scAmMixPath(d, "Crossfader/SendLeft"))) && !(at < 0.1 && scAmSwitch(scAmMixPath(d, "Crossfader/SendRight")))
 	}
 	// The other side first, then the layers.
 	function scAmOrder(d) { return [[], [2, 4, 3], [1, 3, 4], [4, 2, 1], [3, 1, 2]][d] }
@@ -328,14 +335,14 @@
 			h.fresh = look.analysed && !h.analysed ? 2 : Math.max(0, h.fresh - 1) // for so many looks
 			h.analysed = look.analysed
 			if (h.ms >= scAmPlayedMs) scAm.played[d] = look.song
-			const hands = scAmHand(d), tempo = scAmHandNames.length
+			const hands = scAmHand(d, h.spare), tempo = scAmHandNames.length
 			if ((h.tempoUntil > now || h.tempoLooks > 0) && h.hands && h.hands.length === hands.length) for (const i of [tempo, scAmHandNames.indexOf("SpeedRange")]) h.hands[i] = hands[i]
 			if (scAmMoved(h.hands, hands)) touched = true
 			if (touched && now >= h.ownUntil && !(h.ownLooks > 0)) h.touched = now
 			if (h.tempoLooks > 0) h.tempoLooks--
 			if (h.ownLooks > 0) h.ownLooks--
 			if (h.seekLooks > 0) h.seekLooks--
-			h.hands = hands; h.at = now; h.pos = look.pos
+			h.spare = h.hands; h.hands = hands; h.at = now; h.pos = look.pos // the two lists take turns
 			// After a transition that the DJ took over, the old song runs out beside the new one. Continue would play another one there.
 			if (scAm.guard[d] && (scAm.guard[d] !== look.song || !look.plays)) delete scAm.guard[d]
 			if (scAm.guard[d] && look.len - look.pos < 500 && looks.some((o, i) => o && i !== d && o.plays)) { scAmPlay(d, false); delete scAm.guard[d] }
@@ -799,7 +806,7 @@
 		// Its time is over and the old song has run out before it was stopped: no hand has loaded what is there now.
 		if (gone > scAm.ms - 300 && b.song === scAm.bring && b.plays && (a.loading || a.song !== scAm.song)) { scAm.phase = "close"; scAm.at = now; scAmClose(a, b, now); return }
 		if (!scAm.taken && gone > 1000 && scAm.looks > 10) return scAmLetGo("the hook does not answer")
-		if (scAmMoved(scAm.hands[1], scAmHand(scAm.out)) || scAmMoved(scAm.hands[2], scAmHand(scAm.into))) return scAmLetGo("a control was moved")
+		if (scAmMoved(scAm.hands[1], scAmHand(scAm.out, scAmHandNow)) || scAmMoved(scAm.hands[2], scAmHand(scAm.into, scAmHandNow))) return scAmLetGo("a control was moved")
 		if (a.song !== scAm.song || b.song !== scAm.bring) return scAmLetGo("a song was loaded")
 		if (!b.plays && (w.plays || (gone > 1500 && scAm.looks > 10))) return scAmLetGo(w.plays ? "the new song was stopped" : "the new song did not start")
 		if (!a.plays && gone < scAm.ms - 300) return scAmLetGo("the old song was stopped")
