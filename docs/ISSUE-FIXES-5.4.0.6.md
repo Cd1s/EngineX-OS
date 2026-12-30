@@ -1,12 +1,12 @@
 # EngineX OS 5.4.0.6 Release and Issue Fix Record
 
-- **Published**: not published yet.
+- **Published**: 2026-12-30T03:29:56Z on the maintainer's word, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.6>, titled "EngineX OS 5.4.0.6", Latest; tag `v5.4.0.6` = commit `22c94db428423dc5037630199bd84a70da89d0ef`. Checked after the upload: 23 assets, every asset digest equal to `SHA256SUMS.txt` (and to the two signature files' own SHA-256); the downloaded `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `RELEASE-TAG.txt` byte-identical to the build; `enginex-sign --verify --tag v5.4.0.6` exit 0, and the same list under the tag `v5.4.0.7` refused.
 - **Release tag in the manifest**: `v5.4.0.6` (new version; `newerVersion` sees `5.4.0.6` as newer than `5.4.0.5` and every `v5.4.0.5-rN`).
 - **Scope**: `v5.4.0.5-r10` → `v5.4.0.6`. For decks on an earlier 5.4.0.5 build it also carries every r2 to r10 change (see `docs/ISSUE-FIXES-5.4.0.5.md`).
-- **Build commit**: pending.
+- **Build commit**: `22c94db428423dc5037630199bd84a70da89d0ef`, a fresh worktree of the pushed test branch, `RELEASE_TAG=v5.4.0.6` right before `build-release.sh 5.4.0.6 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`. Images, installers and tag are the same commit. Five earlier complete builds, one of 27, three of 29 and one of 30 December, were candidates and were never published: the second one had passed all seven gates when the check of the Mods found row 1534, the third one too when the pitch at -20 % showed row 1535, the fourth one was signed when the code check of `#610` changed the code once more (rows from 1536 on), and the fifth one had passed all seven gates when the list of Mods got the present name of an author and row 1676 was found; two builds of 29 December stopped by themselves because the first-generation images kept less than 16 MiB free (row 1533). Between the tag and `main` lie only tests and texts.
 - **Rollback point**: tag `v5.4.0.5-r10`.
 - **Artifacts**: 20 release artifacts (`16 *-Update.img` [8 Gen-1 + 8 Gen-2] + `4 EngineX-Installer-5.4.0.6-*`), plus `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files).
-- **Signature**: pending.
+- **Signature**: `SHA256SUMS.txt.sig` (Ed25519), made with the release key on its own host; verifies with the built-in key and under this tag only.
 
 ---
 
@@ -297,6 +297,8 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#610 No. 200: A cue point and a beat grid that the** | `pkg/webui/stems_carry_pairs.go` | 1674 | 06745b1cd | - |
 | **#613, the way back to the official firmware finds the unit** | `cmd/enginex-installer/main.go` | 1675 | 6ae81d922, 09abdbee8, f891df884 | the reporter's own network |
 | **#610 No. 201: an address that nobody can find** | `internal/stemsd/tunnel.go` | 1676 | 95d1feba8 | - |
+| **#610 No. 156: the place and the server of a network drive** | `pkg/webui/system_admin.go` | 1677 | a896f84c6, 425f84107 | - |
+| **#610 No. 159: the address of a unit on the relay's page** | `cmd/enginex-relay/decks.go` | 1678 | 836a5cf3d | - |
 
 ## 1b. Deferred to the next update
 
@@ -310,20 +312,58 @@ Nothing recorded yet.
 
 | Suite | Result | Notes |
 | --- | --- | --- |
+| `tools/dev/suites.py` on GitHub's x86 machines: Go with race detection, Python, JavaScript, shell, C | 385 units, 8,138 tests passed, 402 skipped, 1 failed | run 52642029758, on the build commit; `TestShadowFetchPerfTimesOut` failed next to other tests and passed when it ran again by itself in the same run; tests that need the official firmware are skipped there |
+| The C tests on GitHub's ARM machines, 32 and 64 bit | 173 units, 173 tests passed, 1 skipped, 0 failed | run 52642029892, on the build commit |
+| Everything that needs the official programs, on a test host that has them | 243 units, 2,842 tests passed, 25 skipped, 0 failed | on the build commit |
+| Around the gates: `test_sclive4_bootstrap.sh` (SC LIVE 4, PRIME 4+, 64 bit) 26 of 26; `panel-sweep.sh` on SC5000, PRIME 4, SC LIVE 4 and PRIME 4 G2; `layer-switch-sandbox.sh`; `check_rb_browse.py` 6 of 6 loads; `tidal-stems-sandbox.sh` on SC5000 and PRIME 4+ 182 of 182; `check_mod_screens.py` with 16 Mods on a PRIME 4 112 of 112; `test_data_full_sandbox.sh` 338 of 338; `boot-safety-sandbox.sh` 3 of 3 | all passed | on the fifth build, which differs from the final one in one entry of the list of Mods and in one message of the Stems server (the UI hook is the same file to the byte); three Mods on a PRIME GO, SYSTEM ONE in the sweep and the Mods with row 1534 on 29 December |
+| On the final images: `crash-log-sandbox.sh`, `test_timesync_sandbox.sh`, and the 32-bit tests of the Color FX module | crash notes on SC5000 and SC LIVE 4 passed; clock 8 of 8; Color FX 27 of 27 | GitHub leaves the last ones out |
+| Behind a CDJ made of software, `link-beat-check.py` | SYNC on SC6000 and PRIME 4: 56 of 56; beats and MASTER both ways on PRIME 4: 32 of 33 | on the fifth build. The one that failed is No. 202 of `#610`: beats up to eight seconds late for a CDJ that comes back after more than ten seconds, the same in r10 |
+| The headphones of a PRIME 4 when DVS goes off, `dvs-cue-back-check.py` | 11 of 11; with the hook of 29 December 5 of 11 fail | on the fifth build |
+| Songs that play while they come in, in the real Engine of SC6000, SC LIVE 4 and PRIME 4 G2 | 20 of 20 cases; on SC LIVE 4 and PRIME 4 G2 the finished file to the last bit | on `5db46efa9`; nothing in that part of the code has changed since |
+| Two linked SC5000, a set of 12 minutes with random hands, seed 906 | 17 loads, no stop, nothing that counts | on the fifth build |
+| The code check (`#610`): everything that had changed since r10, read by AI models of several makers | 202 finds: 155 repaired, 40 left as they are, 7 not true | rows 1536 to 1676 |
+| The key with Key Lock, by the phase of steady tones in the real Engine | SC5000, PRIME 4 and SYSTEM ONE at eleven tempos from -50 to +50 %: at most 0.0021 cents beside; three minutes at -50 % and at -20 %: no tick | on the candidate of 29 December; the Key Lock part of the hook has not changed since |
+| The sound thread: its budget and the calls it may never make, alone on a quiet host | 4 of 4 | on the build commit |
+| The last play tests in the real Engine, one tester, 100 runs | all 16 points of the list played: Auto Mix, handing over between two gains, Stems while they are made (loops, scratch, REVERSE), Beat FX, the filter knob, search, the Record screen, songs without a rekordbox grid | SC LIVE 4 and PRIME 4 G2 above all; also PRIME 4, SYSTEM ONE, SC5000, SC6000, Mixstream Pro Go, PRIME 4+ |
+| Simulated DJ sets with random hands, and the tests around them | 93 faults found since r9, 92 repaired; the list with code and tests is #606 | all 16 models for 30 minutes and less; a PRIME 4 for 8 hours and 34 minutes, two linked SC5000 for 5 hours and 45 minutes, both without a stop. A run of 24 hours was not finished |
 
 ### 2.2 Regression checklist walk
 
-Pending; per row in Appendix A.
+All 1667 rows, walked against the runs on the final tree (Appendix A):
+
+- **PASS 1492**: every test the row names passed on the final tree.
+- **PASS\* 162**: every test that ran passed; the row also names something not run on the final tree.
+- **GATE 0**.
+- **NOT RUN 0**.
+- **STALE 0**.
+- **DECK ONLY 0**.
+- **CHECK 12**: names no test, gate or deck step the walk can resolve. (rows 929, 976, 1092, 1125, 1240, 1298, 1340, 1346, 1347, 1384, 1385, 1413)
+- **SUPERSEDED 1**: replaced by another row. (row 339)
+- **FAIL 0**.
+- Real-deck steps: 10 rows new or changed in 5.4.0.6 owe one (rows 1127, 1247, 1359, 1360, 1377, 1388, 1432, 1458, 1461, 1534); 431 older rows carry a deck step recorded when they shipped, not repeated here.
 
 ### 2.3 Upgrade gates (`v5.4.0.5-r10` → `v5.4.0.6`)
 
-| Gate | Model | Result | Notes |
-| --- | --- | --- | --- |
+`release-gate.sh` (JP07, JP13, JC11) and `release-gate-gen2.sh` (JP21, JC11S, JP24, RMZ2), one at a time on each of two hosts, `GATE_RELEASE_TAG=v5.4.0.6`, `GATE_DEEMIXD_LAZY=1`, and `GATE_BACK=1`: after the second boot the unit goes back to `v5.4.0.5-r10` with the same data and forward again. Old images: the public `v5.4.0.5-r10` files. 3,274 checks passed, none failed.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 462 | 0 | 0 | 25 / 21 | 5 / 5 | 493 s |
+| SC6000 JP13 | 0 | 462 | 0 | 0 | 25 / 21 | 5 / 5 | 494 s |
+| PRIME 4 JC11 | 0 | 462 | 0 | 0 | 35 / 21 | 5 / 5 | 514 s |
+| SC LIVE 4 JP21 | 0 | 472 | 0 | 0 | 37 / 21 | 5 / 5 | 554 s |
+| PRIME 4+ JC11S | 0 | 472 | 0 | 0 | 37 / 21 | 5 / 5 | 504 s |
+| PRIME 4 G2 JP24 | 0 | 472 | 0 | 0 | 29 / 21 | 5 / 5 | 510 s |
+| SYSTEM ONE RMZ2 | 0 | 472 | 0 | 0 | 29 / 21 | 5 / 5 | 450 s |
 
 ### 2.4 Final images and splash
 
 | Check | Result |
 | --- | --- |
+| Manifest | 21 lines, `sha256sum -c` OK; 16 images, 4 installers, `RELEASE-TAG.txt` = `v5.4.0.6`; one sha256 per first-generation group |
+| First generation (JP07, JP13, JC11 unpacked) | `"verified": true`, `/etc/enginex/version.txt` `5.4.0.6`, release tag `v5.4.0.6`, the committed UI hook, no SSH key, the start film beside the packs, more than 16 MiB free |
+| Second generation (all eight packages) | header, payload sha256, version, tag, opening clip; the 32-bit hook is the committed one, the 64-bit one equals a fresh build of the same tree; 23 to 26 MiB stay free after an installation |
+| Start picture | upright, prints 5.4.0.6 on all three first-generation groups and in the second-generation packages |
 
 ---
 
@@ -331,21 +371,51 @@ Pending; per row in Appendix A.
 
 | File | SHA-256 |
 | --- | --- |
+| `MIXSTREAMPRO-5.4.0.6-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `db67809adb83d3973a7d4f2566af00af5e18a246f6875babc629b7f2070cabea` |
+| `MIXSTREAMPROGO-5.4.0.6-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `825a505fbf9682bf18d531ed78c3a18fdbc80b8a1799ac7c388ce84835429c1d` |
+| `MIXSTREAMPROPLUS-5.4.0.6-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `3d03e727d0d3193438d49362c6bd73863c3b05d6d4769630f1f3e067154825f5` |
+| `PRIME2-5.4.0.6-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `db67809adb83d3973a7d4f2566af00af5e18a246f6875babc629b7f2070cabea` |
+| `PRIME4-5.4.0.6-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `db67809adb83d3973a7d4f2566af00af5e18a246f6875babc629b7f2070cabea` |
+| `PRIME4G2-5.4.0.6-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `038ac9e89efbc608049f7a503ec8cd261bad5d5ae78f8574991e93429f9f3a1e` |
+| `PRIME4PLUS-5.4.0.6-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `5e05bbebb8fc3beed0ab8bf11aa1fef5173c0ca53129c04df8ee577eb942af3a` |
+| `PRIMEGO-5.4.0.6-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `73dbf8bd1f6d2803ead35a2ee1c893fd05e8eb9ac4cac1b9263ce83259a06142` |
+| `PRIMEGOPLUS-5.4.0.6-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `43e220c289f4701a8acb60ffcaed6d8551be57d66a70fafb9ffad3fd33fcd62b` |
+| `SC5000-5.4.0.6-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `73dbf8bd1f6d2803ead35a2ee1c893fd05e8eb9ac4cac1b9263ce83259a06142` |
+| `SC5000M-5.4.0.6-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `73dbf8bd1f6d2803ead35a2ee1c893fd05e8eb9ac4cac1b9263ce83259a06142` |
+| `SC6000-5.4.0.6-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `5a6a02b65c65da7759857c6e44f86d8aa762344dc4a1aa1113f153fa817fa994` |
+| `SC6000M-5.4.0.6-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `5a6a02b65c65da7759857c6e44f86d8aa762344dc4a1aa1113f153fa817fa994` |
+| `SCLIVE2-5.4.0.6-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `e27bcda2219a2dd5c24192ad161e4afb5483bb402e3b5fcd9ca305ba5be411bd` |
+| `SCLIVE4-5.4.0.6-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `a23590f04331d03858e713ed270f3e127c9d432a8e9cf2bbd21f68b4ac0d5a64` |
+| `SYSTEMONE-5.4.0.6-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `aa50d2238b823ceb2215947122209f4eb24762ebe40f5b0eb12347f79ae0b4f9` |
+| `EngineX-Installer-5.4.0.6-linux-amd64.tar.gz` | `5e2a055ca31f73e831dd8baf20b0a05e9181583abf7e015c07abeeeb0f538256` |
+| `EngineX-Installer-5.4.0.6-macos-amd64.zip` | `7b4d55259f7d26e932ce2f0b8d0f1f5835a898475e3fd7906b692b9ff0c33316` |
+| `EngineX-Installer-5.4.0.6-macos-arm64.zip` | `5b2bae5164a3d5eab5f177123f00a983919a6649ddce21c99cd83862a75fcff6` |
+| `EngineX-Installer-5.4.0.6-windows-amd64.zip` | `6cff4a66b3cb785f6812943335678348bce88086f379eec371be1bc54cf1a3ab` |
+| `RELEASE-TAG.txt` | `86be7a7ec44f3fbbb7a257dcb2853e2080d3b3dfe65af8b9ede7fcdb32d34e02` |
 
 ---
 
 ## 4. Physical verification scope
 
-No real unit has run 5.4.0.6. The rows that need a real deck stay open.
+No real unit has run 5.4.0.6 before its release. The rows that need a real deck stay open.
 
 ## 5. Issues commented or closed
 
 | Issue | Action |
 | --- | --- |
+| `#589`, `#590`, `#591`, `#592`, `#594`, `#601`, `#603` | answered and closed: what the reporter asked for is in 5.4.0.6, tried in the real software, not on a real unit |
+| `#464`, `#506`, `#333`, `#579`, `#583`, `#593` | answered, left open until their reporters have tried it on their units |
+| `#595`, `#596` | answered, left open: the Mod waits for its author's word on the licence, Czech screens are for later |
+| `#323`, `#470`, `#505`, `#517`, `#571`, `#578`, `#582`, `#597` | commented after publication (all closed before) |
+| Discussions 554 and 567 | commented after publication |
+| `#613` | answered, left open until its reporter has tried the new installer |
+| `#606` | the list of the simulated DJ sets: 92 of 93 repaired, all of them released with this version |
+| `#610` | the list of the code check: 202 finds, 155 repaired, all of them released with this version |
+| `#457`, `#586`, `#598`, `#600`, `#602`, `#604`, `#605`, `#607`, `#608`, `#611`, `#612` | not in this version |
 
 ## 6. Build-host cleanup
 
-Pending.
+The build folders, the work folders of the gates and the first candidate are removed by name on both hosts after publishing. The lab baseline for the next gates becomes these images.
 
 ---
 
@@ -353,3 +423,1670 @@ Pending.
 
 | Row | Status | Evidence in this run (final tree) | Notes |
 | --- | --- | --- | --- |
+| 1 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 2 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_master.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 3 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 4 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 5 | PASS\* | test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 6 | PASS | go:pkg/providers, go:pkg/webui, test_az04_hook.c, test_rootfs_overlay.sh, test_stems_feature.c | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 7 | PASS | test_rootfs_overlay.sh, upgrade gates (7 gates), test_stems_feature.c | gate (5.4.0.6) |
+| 8 | PASS | test_rootfs_overlay.sh | - |
+| 9 | PASS | test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 10 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 11 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 12 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 13 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 14 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 15 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 16 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 17 | PASS | test_rootfs_audit.py, upgrade gates (7 gates) | gate (5.4.0.6) |
+| 18 | PASS\* | go:pkg/webui, test_az01_packer.py, test_data_bundle.py, upgrade gates (7 gates) | gate (5.4.0.6); test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 19 | PASS | test_ui_mod.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | - |
+| 20 | PASS | test_ui_mod.py, upgrade gates (7 gates) | gate (5.4.0.6) |
+| 21 | PASS\* | go:pkg/webui, test_ui_mod.py, upgrade gates (7 gates) | gate (5.4.0.6); doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 22 | PASS | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 23 | PASS\* | test_dsp_smooth.c, test_flanger_scope.c, test_ms_master_hook.c, test_pioneer_selector.c, release-workflow step 2 suites (all units) | test_fx_selector_native.c: driver of a real-Engine sandbox; not rerun on the final tree; validate_fx_selector.sh: not part of suites.py; not rerun on the final tree |
+| 24 | PASS\* | test_mixstream_hook.c, test_sclive4_bootstrap.sh, test_sclive_aux.c, release-workflow step 2 suites (all units) | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree; sclive-aux-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 25 | PASS | go:cmd/enginex-installer, test_data_bundle.py, test_az04_hook.c, test_sclive4_bootstrap.sh, test_stems_feature.c, release-workflow step 2 suites (all units) | - |
+| 26 | PASS | go:pkg/enginedb, go:pkg/prolink, go:pkg/rekordbox, test_rootfs_overlay.sh, upgrade gates (7 gates), test_edisksd_hook.c, release-workflow step 2 suites (all units) | gate (5.4.0.6) |
+| 27 | PASS | go:pkg/mods, go:pkg/webui, test_mods.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 28 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_fx_ms.c, test_ms_lazy.c, test_ms_master_hook.c, test_px_off_golden.c | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 29 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 30 | PASS | test_ui_mod.py, test_az04_hook.c, test_stems_feature.c | gate (5.4.0.6) |
+| 31 | PASS\* | go:internal/cli, go:pkg/webui, test_az01_packer.py, test_data_bundle.py, test_ui_mod.py, test_timesync_sandbox.sh, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 32 | PASS | go:internal/testlibrary, test_ui_mod.py, test_rootfs_overlay.sh, upgrade gates (7 gates) | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 33 | PASS | go:pkg/webui, test_ui_mod.py, test_boot_safety.sh, test_rootfs_overlay.sh | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 34 | PASS | go:internal/audioheader, go:pkg/compat, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 35 | PASS | test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 36 | PASS | test_rootfs_overlay.sh, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 37 | PASS\* | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 38 | PASS | test_ui_mod.py, test_sclive4_bootstrap.sh, test_az04_hook.c, test_stems_feature.c | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 39 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 40 | PASS | test_fx_ms_ui.py, test_ui_mod.py, test_ms_master_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 41 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 42 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 43 | PASS\* | go:docs/mods/src/dmx-studio, go:pkg/mods, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 44 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 45 | PASS | go:pkg/webui, test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 46 | PASS | go:pkg/bridge, go:pkg/webui, test_ui_mod.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 47 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 48 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 49 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 50 | PASS | test_ui_mod.py, upgrade gates (7 gates), tools/az01-packer suite, release-workflow step 2 suites (all units) | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 51 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 52 | PASS | go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 53 | PASS | go:pkg/prolink, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 54 | PASS | go:pkg/prolink, go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 55 | PASS | go:pkg/webui, test_ui_mod.py | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 56 | PASS | go:pkg/providers, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 57 | PASS | go:cmd/enginex-installer, go:pkg/webui, test_sclive4_bootstrap.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 58 | PASS | test_splash_tool.py, tools/splash suite, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 59 | PASS | go:pkg/deemixclient, release-workflow step 2 suites (all units) | - |
+| 60 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 61 | PASS | go:cmd/enginex-relay, go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 62 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 63 | PASS | test_worker.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 64 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 65 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 66 | PASS | go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 67 | PASS | go:internal/stems, go:pkg/webui, test_worker.py, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 68 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 69 | PASS | test_ui_mod.py, upgrade gates (7 gates), test_stems_feature.c | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 70 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 71 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 72 | PASS | go:pkg/enginedb, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 73 | PASS | go:pkg/enginedb, go:pkg/prolink, release-workflow step 2 suites (all units) | - |
+| 74 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 75 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 76 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 77 | PASS | go:pkg/webui, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 78 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 79 | PASS | go:pkg/webui, test_data_bundle.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 80 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 81 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 82 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 83 | PASS | test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | - |
+| 84 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 85 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 86 | PASS | test_data_bundle.py, test_gen2_img.c | gate (5.4.0.6) |
+| 87 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 88 | PASS | go:cmd/enginex-installer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 89 | PASS | test_data_bundle.py, test_sclive4_bootstrap.sh | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 90 | PASS | test_edisksd_hook.c | - |
+| 91 | PASS | test_az04_hook.c, test_mixstream_hook.c, test_stems_feature.c | - |
+| 92 | PASS | test_data_bundle.py | - |
+| 93 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 94 | PASS | go:cmd/enginex-installer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 95 | PASS | test_gen2_img.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 96 | PASS | test_rootfs_overlay.sh | - |
+| 97 | PASS | test_data_bundle.py, test_sclive4_bootstrap.sh | - |
+| 98 | PASS | test_az04_hook.c | - |
+| 99 | PASS | go:pkg/broadcast | - |
+| 100 | PASS | go:pkg/broadcast, test_rootfs_overlay.sh | - |
+| 101 | PASS | go:pkg/dbhealer | - |
+| 102 | PASS | go:pkg/enginedb | - |
+| 103 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 104 | PASS | go:pkg/webui, test_rootfs_overlay.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 105 | PASS | test_edisksd_hook.c | - |
+| 106 | PASS | test_edisksd_hook.c | - |
+| 107 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 108 | PASS | test_edisksd_hook.c | - |
+| 109 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 110 | PASS | test_edisksd_hook.c | - |
+| 111 | PASS | go:pkg/enginedb | - |
+| 112 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 113 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 114 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 115 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 116 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 117 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 118 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 119 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 120 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 121 | PASS | go:internal/stemsproc, release-workflow step 2 suites (all units) | - |
+| 122 | PASS | go:internal/stems, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 123 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 124 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 125 | PASS | go:internal/stemsd, release-workflow step 2 suites (all units) | - |
+| 126 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | - |
+| 127 | PASS | go:internal/stemsproc, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 128 | PASS | test_bh2_a9.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 129 | PASS | test_bh2_a9.py, tools/stems suite, release-workflow step 2 suites (all units) | - |
+| 130 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 131 | PASS | go:cmd/enginex-relay, release-workflow step 2 suites (all units) | - |
+| 132 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 133 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 134 | PASS | test_docs_audit.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 135 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 136 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 137 | PASS | go:internal/deezer, release-workflow step 2 suites (all units) | - |
+| 138 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 139 | PASS | go:pkg/bridge, go:pkg/enginedb, release-workflow step 2 suites (all units) | - |
+| 140 | PASS | go:pkg/enginedb, release-workflow step 2 suites (all units) | - |
+| 141 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 142 | PASS | go:internal/deemixd, release-workflow step 2 suites (all units) | - |
+| 143 | PASS | go:pkg/rekordbox, release-workflow step 2 suites (all units) | - |
+| 144 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 145 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 146 | PASS | test_ui_mod.py | - |
+| 147 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 148 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 149 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 150 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 151 | PASS | test_edisksd_hook.c, release-workflow step 2 suites (all units) | - |
+| 152 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 153 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 154 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 155 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 156 | PASS | test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 157 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 158 | PASS | go:pkg/broadcast, release-workflow step 2 suites (all units) | - |
+| 159 | PASS | test_az01_packer.py, release-workflow step 2 suites (all units) | - |
+| 160 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | - |
+| 161 | PASS | test_data_bundle.py, release-workflow step 2 suites (all units) | - |
+| 162 | PASS | go:cmd/enginex-installer, release-workflow step 2 suites (all units) | - |
+| 163 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 164 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 165 | PASS | test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 166 | PASS | go:pkg/rekordbox, release-workflow step 2 suites (all units) | - |
+| 167 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 168 | PASS | go:pkg/webui, test_edisksd_hook.c, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 169 | PASS | go:internal/testfixture, go:pkg/bridge, go:pkg/compat, go:pkg/enginedb | - |
+| 170 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 171 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 172 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 173 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 174 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 175 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 176 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 177 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 178 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 179 | PASS | test_ui_mod_bh2.py, tools/az01-packer suite, release-workflow step 2 suites (all units) | - |
+| 180 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 181 | PASS | test_fx_ms_ui.py, test_stems_feature.c, release-workflow step 2 suites (all units) | - |
+| 182 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 183 | PASS | go:pkg/webui, test_shadow_review.py, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 184 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 185 | PASS | test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 186 | PASS | test_ui_mod.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 187 | PASS | go:pkg/webui, test_bt_out.c, test_mixstream_hook.c, test_sclive_aux.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 188 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 189 | PASS | go:internal/cli, go:pkg/bridge, release-workflow step 2 suites (all units) | - |
+| 190 | PASS | test_fx_ms_ui.py, test_rootfs_overlay.sh, test_ms_master_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 191 | PASS | go:pkg/bridge, go:pkg/compat, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 192 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 193 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 194 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 195 | PASS | go:pkg/enginedb, test_ui_mod.py, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 196 | PASS | go:pkg/enginedb, go:pkg/prolink | + deck step (recorded when the row shipped; not repeated in this release) |
+| 197 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 198 | PASS | go:pkg/webui, test_shadow_review.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 199 | PASS | test_shadow_review.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 200 | PASS | test_ui_mod.py | - |
+| 201 | PASS | test_data_bundle.py, test_ui_mod.py, test_rootfs_overlay.sh, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 202 | PASS | test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 203 | PASS | go:pkg/enginedb, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 204 | PASS\* | test_ui_mod.py, release-workflow step 2 suites (all units) | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 205 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 206 | PASS | go:pkg/webui, test_tracklist.js | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 207 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, test_data_bundle.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | gate (5.4.0.6) |
+| 208 | PASS | go:internal/stemsd, test_ui_mod.py, test_worker.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 209 | PASS | test_edisksd_hook.c | - |
+| 210 | PASS\* | go:pkg/webui, test_settings_copy_ui.py, test_settings_copy_profile.c | + deck step (recorded when the row shipped; not repeated in this release); settings-copy-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 211 | PASS | go:internal/cli | + deck step (recorded when the row shipped; not repeated in this release) |
+| 212 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 213 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 214 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 215 | PASS | go:cmd/enginex-installer, go:cmd/enginex-sign, go:internal/releasesig, go:pkg/webui, test_release_manifest.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 216 | PASS | go:cmd/enginex-installer, go:internal/installer/usb, go:pkg/analyzer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 217 | PASS | go:cmd/enginex-installer, test_data_bundle.py | - |
+| 218 | PASS | go:cmd/enginex-installer, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 219 | PASS | go:pkg/bridge, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 220 | PASS | test_boot_safety.sh | - |
+| 221 | PASS | test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 222 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 223 | PASS | go:pkg/broadcast, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 224 | PASS | test_az01_packer.py, test_data_bundle.py, test_sclive4_bootstrap.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 225 | PASS | test_ui_mod_bh2.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 226 | PASS | go:cmd/enginex-relay, go:pkg/deemixclient, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 227 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 228 | PASS | go:pkg/broadcast | + deck step (recorded when the row shipped; not repeated in this release) |
+| 229 | PASS | test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 230 | PASS | test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 231 | PASS | test_az01_packer.py, test_data_bundle.py, test_rename234_names.py, test_upgrade_contract.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 232 | PASS | go:internal/leave, go:pkg/webui, test_data_bundle.py, test_gen2_img.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 233 | PASS | go:docs/mods/src/minimal-club-mode, release-workflow step 2 suites (all units) | - |
+| 234 | PASS | go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 235 | PASS | test_az01_packer.py, upgrade gates (7 gates) | gate (5.4.0.6) |
+| 236 | PASS | go:pkg/webui, test_upgrade_contract.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 237 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 238 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 239 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 240 | PASS | go:pkg/bridge, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 241 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 242 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 243 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 244 | PASS | go:internal/stems, go:internal/stemsproc, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 245 | PASS | go:internal/stems, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 246 | PASS\* | test_ui_mod_bh2.py, test_fx_ms_ui.py, test_ui_perf.py, test_ui_mod.py | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 247 | PASS\* | test_ui_mod.py | test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 248 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 249 | PASS\* | test_ui_mod.py | test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 250 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 251 | PASS\* | test_ui_mod.py | test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 252 | PASS | go:pkg/webui, test_data_bundle.py, test_ui_mod.py, test_rootfs_overlay.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 253 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 254 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 255 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 256 | PASS | test_az01_packer.py | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 257 | PASS | test_ui_mod.py | - |
+| 258 | PASS | test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 259 | PASS | go:pkg/deemixclient, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 260 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 261 | PASS | go:pkg/webui, test_ui_mod_shift_view.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 262 | PASS | go:pkg/bridge, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 263 | PASS | test_ui_mod.py | - |
+| 264 | PASS | go:internal/cli, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 265 | PASS | test_ui_mod.py | - |
+| 266 | PASS | go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 267 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 268 | PASS\* | test_reverb_time.c, test_stems_feature.c, release-workflow step 2 suites (all units) | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release); test_reverb_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 269 | PASS\* | go:pkg/webui, test_ui_mod.py, test_fx_ms.c, test_pioneer_selector.c, test_rt_budget.c, test_rt_callback.c, test_jet_flanger.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 270 | PASS | test_ui_mod_shift_view.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 271 | PASS | go:docs/mods/src/minimal-club-mode, go:docs/mods/src/sampler-sequencer, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 272 | PASS | test_ui_mod.py, test_overview_maxima.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 273 | PASS | go:pkg/webui, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 274 | PASS | test_spotify_review.py, test_ui_mod_bh2.py, test_ui_mod.py | - |
+| 275 | PASS | test_ui_mod.py | - |
+| 276 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 277 | PASS | test_shadow_review.py, test_ui_mod.py | - |
+| 278 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 279 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 280 | PASS | go:cmd/enginex-installer, test_data_bundle.py | - |
+| 281 | PASS\* | test_data_bundle.py, test_rootfs_overlay.sh, test_edisksd_hook.c | test_hfsplusx_qemu.sh: boots a kernel in an emulator; not rerun on the final tree |
+| 282 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 283 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 284 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 285 | PASS | test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 286 | PASS | go:pkg/webui, test_data_bundle.py, test_sclive4_bootstrap.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 287 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 288 | PASS\* | test_data_bundle.py, test_edisksd_hook.c | test_lklfuse_qemu.sh: boots a kernel in an emulator; not rerun on the final tree |
+| 289 | PASS | test_ui_mod.py | - |
+| 290 | PASS | test_ui_mod.py | - |
+| 291 | PASS | test_ui_mod.py | - |
+| 292 | PASS | test_ui_mod.py | - |
+| 293 | PASS\* | test_ui_mod.py | mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 294 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 295 | PASS | go:pkg/providers, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 296 | PASS | go:internal/cli, go:pkg/bridge, test_ui_mod.py, test_edisksd_hook.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 297 | PASS | go:pkg/bridge, go:pkg/enginedb, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 298 | PASS | go:pkg/bridge, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 299 | PASS | go:internal/cli, test_edisksd_hook.c, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 300 | PASS | go:pkg/mods, test_mods.py | - |
+| 301 | PASS | go:internal/cli, go:pkg/prolink, test_ui_mod.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 302 | PASS | go:pkg/prolink, go:pkg/webui, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 303 | PASS\* | test_ui_mod.py | cc-fit-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 304 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_sclive4_bootstrap.sh, test_color_fx_hook.c, test_ms_master_hook.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 305 | PASS | go:cmd/enginex-installer, test_backend.sh | - |
+| 306 | PASS | go:pkg/prolink, go:pkg/webui, test_rekordbox_rows.py, test_rekordbox_unwind.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 307 | PASS | test_ui_mod.py | - |
+| 308 | PASS | test_ui_mod.py | - |
+| 309 | PASS | test_pioneer_selector.c, test_rt_callback.c | - |
+| 310 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 311 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 312 | PASS | go:pkg/dbhealer, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 313 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); cue-countdown-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 314 | PASS | go:internal/cli, go:pkg/prolink, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 315 | PASS | test_settings_copy_ui.py | - |
+| 316 | PASS\* | test_ui_mod.py, layer-switch-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release); mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 317 | PASS | test_ui_mod.py | - |
+| 318 | PASS | go:pkg/dbhealer, go:pkg/webui, go:pkg/wifi, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 319 | PASS\* | go:pkg/webui, test_ui_mod.py | slot-icon-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 320 | PASS | test_profile_sso.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 321 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 322 | PASS | go:cmd/enginex-installer | - |
+| 323 | PASS | test_ui_mod.py | - |
+| 324 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); restore-bpm-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 325 | PASS | go:pkg/prolink, go:pkg/webui, test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 326 | PASS | test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 327 | PASS | go:pkg/webui, test_shadow_analysis.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 328 | PASS\* | test_ui_mod.py | cc-fit-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 329 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 330 | PASS | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 331 | PASS | test_boot_safety.sh | - |
+| 332 | PASS | test_hook_feature_coverage.py, test_hook_features.c, test_stems_feature.c | - |
+| 333 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 334 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 335 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 336 | PASS | test_rekordbox_analysis.py | - |
+| 337 | PASS | go:internal/audioheader, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 338 | PASS\* | test_ui_mod.py, test_ui_perf.py | cue-countdown-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 339 | SUPERSEDED | - | superseded by row 509 |
+| 340 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 341 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 342 | PASS | test_rekordbox_analysis.py | - |
+| 343 | PASS | test_stems_feature.c, test_rekordbox_analysis.py | - |
+| 344 | PASS | test_shadow_analysis.c | - |
+| 345 | PASS | test_hook_features.c, test_shadow_position_follow.c, test_stems_feature.c | - |
+| 346 | PASS | go:internal/audioheader, go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 347 | PASS | go:pkg/enginedb, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 348 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 349 | PASS | go:internal/installer/usb | - |
+| 350 | PASS | test_rt_callback.c | - |
+| 351 | PASS | test_edisksd_hook.c | - |
+| 352 | PASS | test_dsp_smooth.c | - |
+| 353 | PASS | go:pkg/bridge | - |
+| 354 | PASS | test_ui_mod.py | - |
+| 355 | PASS | go:pkg/webui, test_fx_ms_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 356 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 357 | PASS | test_ui_mod.py | - |
+| 358 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 359 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 360 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 361 | PASS | go:pkg/analyzer, go:pkg/webui, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 362 | PASS | go:pkg/enginedb, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 363 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 364 | PASS | go:pkg/prolink, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 365 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 366 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 367 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 368 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 369 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 370 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 371 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 372 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 373 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/rekordbox, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 374 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 375 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 376 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 377 | PASS | go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 378 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 379 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 380 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 381 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 382 | PASS | go:pkg/bridge, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 383 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 384 | PASS | go:internal/stems, test_worker.py, test_backend.sh, release-workflow step 2 suites (all units) | - |
+| 385 | PASS | test_backend_private_flag.sh, release-workflow step 2 suites (all units) | - |
+| 386 | PASS | go:internal/cli, go:internal/stemsproc, go:pkg/bridge, go:pkg/broadcast, go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 387 | PASS | go:internal/cli, release-workflow step 2 suites (all units) | - |
+| 388 | PASS | test_boot_safety.sh, release-workflow step 2 suites (all units) | - |
+| 389 | PASS | go:pkg/providers, release-workflow step 2 suites (all units) | - |
+| 390 | PASS | go:pkg/deemixclient, release-workflow step 2 suites (all units) | - |
+| 391 | PASS | go:pkg/webui, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 392 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 393 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 394 | PASS\* | test_color_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree; test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree; test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 395 | PASS\* | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 396 | PASS | test_data_bundle.py, test_rootfs_overlay.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 397 | PASS | test_boot_safety.sh, release-workflow step 2 suites (all units) | - |
+| 398 | PASS | go:docs/mods/src/jog-logo-studio, go:docs/mods/src/midi-controller-mapper, go:docs/mods/src/minimal-club-mode, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 399 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_console_link_sandbox.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 400 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_console_link_sandbox.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 401 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); browse-icon-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 402 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 403 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 404 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 405 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 406 | PASS | go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 407 | PASS | go:pkg/webui, test_az01_packer.py, test_rootfs_overlay.sh, test_data_full_sandbox.sh, release-workflow step 2 suites (all units) | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 408 | PASS | test_ui_mod.py | - |
+| 409 | PASS\* | go:pkg/webui, test_ui_mod_shift_view.py, test_layout_notes.py, test_ui_mod.py | test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 410 | PASS | go:pkg/bridge | - |
+| 411 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 412 | PASS | go:pkg/bridge | - |
+| 413 | PASS | go:pkg/bridge | - |
+| 414 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 415 | PASS\* | test_boot_safety.sh, test_rootfs_overlay.sh, test_sclive4_bootstrap.sh | test_issue311_firstboot.sh: needs the assets of an old release (ISSUE311_RELEASE_ASSETS); not rerun on the final tree |
+| 416 | PASS | go:pkg/rbstate, test_rekordbox_analysis.py, test_rekordbox_stage.py, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 417 | PASS\* | test_ui_mod_shift_view.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 418 | PASS | go:pkg/webui, test_integrate.sh, test_shadow_analysis.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 419 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_analysis.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 420 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); share-decks-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 421 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 422 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 423 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 424 | PASS\* | go:pkg/webui, test_ui_mod.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 425 | PASS | go:internal/cli, go:pkg/webui, go:pkg/wifi | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 426 | PASS | go:pkg/dbhealer, release-workflow step 2 suites (all units) | - |
+| 427 | PASS | go:pkg/dbhealer, test_uuid_overview_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 428 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 429 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 430 | PASS | go:pkg/dbhealer, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 431 | PASS\* | test_rename234_names.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 432 | PASS | go:pkg/webui, test_hook_feature_coverage.py, test_ui_mod.py, test_rootfs_overlay.sh, test_sclive4_bootstrap.sh, test_az04_hook.c, test_hook_features.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 433 | PASS | test_az04_hook.c, test_hook_features.c, test_profile_sso.c, test_rt_callback.c, test_hide_title_stems.c | - |
+| 434 | PASS | test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rt_callback.c, test_s12_recorder_buffer.c | - |
+| 435 | PASS | test_az04_hook.c, test_hook_features.c, test_profile_sso.c, test_rt_callback.c, test_s9_autoloop_sync.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 436 | PASS | test_hook_features.c, test_waveform_guard.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 437 | PASS | test_dsp_smooth.c, test_rt_budget.c, test_rt_callback.c, test_s13_audio_guards.c | - |
+| 438 | PASS | test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rt_callback.c, test_s8_flac_guard.c | - |
+| 439 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 448 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 449 | PASS | go:pkg/compat, go:pkg/providers, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 450 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 451 | PASS\* | go:pkg/webui, test_fx_ms_ui.py, test_settings_click_e4.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_fx_selector_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_settings_click_restart_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_settings_click_sandbox.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 452 | PASS\* | go:pkg/webui, test_docs_audit.py, test_rename234_names.py, test_search_fields.py, test_settings_click_e4.py, test_ui_mod.py, test_ui_perf.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_search_fields_sandbox.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 453 | PASS | go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 454 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate | + deck step (recorded when the row shipped; not repeated in this release) |
+| 455 | PASS\* | go:pkg/webui, test_ui_mod.py | test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 456 | PASS | go:pkg/webui, test_az04_hook.c, test_hook_features.c, test_rt_budget.c, test_rootfs_overlay.sh, test_rt_callback.c, test_s13_audio_guards.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 457 | PASS | go:internal/cli, go:internal/deemixd, go:internal/stemsproc, go:pkg/resourceguard, go:pkg/webui, test_data_bundle.py, test_rootfs_overlay.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 458 | PASS | go:pkg/webui, test_ui_mod.py, test_phase_meter.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 459 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 460 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 461 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 462 | PASS | go:internal/cli, go:pkg/dbhealer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 463 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 464 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 465 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate | - |
+| 466 | PASS | go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 467 | PASS | go:internal/stemsproc | - |
+| 468 | PASS\* | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 469 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 470 | PASS | go:internal/stems, go:internal/stemsproc, test_readahead.py | - |
+| 471 | PASS\* | go:internal/datagrow, go:internal/leave, go:pkg/webui, test_data_bundle_backstop.py, test_data_bundle.py | test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 472 | PASS | go:pkg/webui, test_boot_safety.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 473 | PASS | go:cmd/enginex-installer, go:internal/installer/proto/azupdate | - |
+| 474 | PASS | go:pkg/bridge, go:pkg/prolink, go:pkg/rbstate, test_rekordbox_browse.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 475 | PASS | go:internal/cli, go:pkg/bridge, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 476 | PASS | go:pkg/deemixclient, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 477 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 478 | PASS | go:internal/cli, go:pkg/bridge, go:pkg/enginedb, go:pkg/rbstate, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 479 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 480 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 481 | PASS | test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 482 | PASS | go:pkg/bridge, test_eject_dialog.py, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 483 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 484 | PASS | go:pkg/bridge, go:pkg/dbhealer, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 485 | PASS | go:internal/stems, test_engine_aac.py, test_stems_encode.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 486 | PASS | go:internal/stems, go:internal/stemsd, test_engine_aac.py, test_worker.py, test_stems_encode.sh, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 487 | PASS | go:internal/stems, test_engine_aac.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 488 | PASS | go:pkg/bridge, test_stems_folder_row.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 489 | PASS | go:pkg/webui, test_row_art.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 490 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 491 | PASS | test_dual_column.py, test_layout_notes.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 492 | PASS\* | test_layer_switch_sandbox.py, test_ui_perf.py, test_instant_double.py, test_layer_switch_fast.py, test_perf_telemetry.py, test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); mixstream-sandbox.sh: not part of suites.py; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_prime4_views_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 493 | PASS\* | test_fx_assign_badge.py | + deck step (recorded when the row shipped; not repeated in this release); fx-assign-badge-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 494 | PASS\* | test_ui_mod.py | test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; stop-time-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 495 | PASS\* | go:pkg/broadcast, go:pkg/webui, test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release); test_elf_loader_audit.sh: needs the unpacked stock rootfs of all three bases; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 496 | PASS | go:pkg/bridge, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 497 | PASS | go:pkg/webui, test_ui_mod.py, test_show_linked_player.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 498 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 499 | PASS | go:internal/audioheader, go:pkg/bridge, go:pkg/compat, go:pkg/enginedb, test_rekordbox_stage.py, test_rootfs_overlay.sh | - |
+| 500 | PASS | test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 501 | PASS\* | test_az04_hook.c, test_dsp_smooth.c, test_flanger_scope.c, test_fx_ms.c, test_jet_flanger.c, test_ms_lazy.c, test_ms_master_hook.c, test_px_off_golden.c, test_rt_budget.c, test_rt_callback.c, test_sclive4_bootstrap.sh, test_stems_feature.c, test_rootfs_overlay.sh, test_color_fx_hook.c, test_pioneer_selector.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 502 | PASS\* | test_az01_packer.py, test_data_bundle.py, test_rootfs_audit.py, test_sclive4_bootstrap.sh, test_boot_safety.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 503 | PASS | go:pkg/dbhealer, go:pkg/prolink, go:pkg/webui, test_battery_power_opt.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 504 | PASS\* | test_shadow_analysis.c, test_ui_perf.py, test_az04_hook.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c, test_perf_optimizations.c | + deck step (recorded when the row shipped; not repeated in this release); test_beatjump_pads_sandbox.sh: real-Engine sandbox; not rerun on the final tree; test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; test_led_brightness_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 505 | PASS\* | go:internal/cli, go:pkg/bridge, go:pkg/webui, test_data_bundle.py, upgrade gates (7 gates), test_data_full_sandbox.sh, test_sclive4_bootstrap.sh, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 506 | PASS\* | go:pkg/webui, test_phono_response.py, test_ui_mod.py, test_rootfs_overlay.sh, test_rt_budget.c, test_rt_callback.c, test_phono_output.c | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 507 | PASS\* | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh, test_az04_hook.c, test_color_fx_hook.c, test_rt_budget.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_property.c: driver of a real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 508 | PASS | tools/az01-packer suite | - |
+| 509 | PASS | go:pkg/webui, test_docs_audit.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 510 | PASS | test_color_fx_hook.c, test_pioneer_selector.c, test_rt_callback.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 511 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 512 | PASS | go:internal/cli, go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 513 | PASS | go:internal/stems, test_rootfs_overlay.sh, tools/stems suite | - |
+| 514 | PASS | test_sclive4_bootstrap.sh | - |
+| 515 | PASS | go:pkg/bridge, go:pkg/compat, go:pkg/rbstate | - |
+| 516 | PASS | go:pkg/webui, test_ui_mod.py, test_stems_import_only.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 517 | PASS | test_edisksd_hook.c | - |
+| 518 | PASS | test_ui_mod.py | - |
+| 519 | PASS | go:internal/cli | - |
+| 520 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 521 | PASS | go:pkg/bridge, test_ui_mod.py | - |
+| 522 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 523 | PASS | go:pkg/analyzer, go:pkg/dbhealer, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 524 | PASS | go:pkg/webui, test_rekordbox_analysis.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 525 | PASS | go:pkg/deemixclient, go:pkg/webui, test_ui_mod.py, test_shadow_analysis.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 526 | PASS | test_rt_budget.c, test_phono_output.c | - |
+| 527 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree |
+| 528 | PASS | test_shadow_loops.py, test_ui_mod.py | - |
+| 529 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 530 | PASS | go:pkg/webui, test_ui_mod.py, test_mixstream_hook.c, test_roll_triplets.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 531 | PASS | go:pkg/webui, test_roll_triplets.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 532 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_controller_qml_compile.sh: real-Engine sandbox; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 533 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 534 | PASS | go:pkg/bridge, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 535 | PASS | test_data_bundle.py | - |
+| 536 | PASS | go:internal/baseupgrade, test_data_bundle.py | - |
+| 537 | PASS | go:pkg/webui, test_ui_mod.py, test_color_fx_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 538 | PASS | test_ui_mod.py | - |
+| 539 | PASS\* | test_az04_hook.c, test_px_off_golden.c, test_rt_callback.c, test_rootfs_overlay.sh, test_color_fx_hook.c | test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 541 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 542 | PASS | go:internal/cli, go:pkg/bridge | - |
+| 543 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 544 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 545 | PASS | go:pkg/providers | - |
+| 546 | PASS | go:pkg/lighting | + deck step (recorded when the row shipped; not repeated in this release) |
+| 547 | PASS | go:pkg/history | + deck step (recorded when the row shipped; not repeated in this release) |
+| 548 | PASS | go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 549 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 550 | PASS | go:pkg/webui, test_perf_telemetry.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 551 | PASS | go:pkg/enginedb | - |
+| 552 | PASS | go:pkg/bridge | - |
+| 553 | PASS | test_ui_mod.py | - |
+| 554 | PASS | go:pkg/mods, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 555 | PASS | go:pkg/bridge | - |
+| 556 | PASS | go:pkg/bridge | - |
+| 557 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 558 | PASS | go:pkg/mods | - |
+| 559 | PASS | go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 560 | PASS | test_engine_choice.py, test_shift_windows.py | - |
+| 561 | PASS | go:internal/stemsproc, go:pkg/webui, test_mixstream_hook.c, test_stems_feature.c, test_az04_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 562 | PASS | go:pkg/bridge, go:pkg/enginedb | + deck step (recorded when the row shipped; not repeated in this release) |
+| 563 | PASS | go:pkg/mods, test_az01_packer.py, test_data_bundle.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 564 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 565 | PASS | go:pkg/rekordbox | - |
+| 566 | PASS | go:pkg/prolink | - |
+| 567 | PASS | go:pkg/mods, test_mods.py | - |
+| 568 | PASS | go:pkg/webui, test_ui_mod.py, test_dsp_smooth.c, test_rt_callback.c, test_color_fx_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 569 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 570 | PASS | go:cmd/enginex-relay | - |
+| 571 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 572 | PASS | go:pkg/mods, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 573 | PASS | test_rt_budget.c, test_rt_callback.c, test_bt_out.c | - |
+| 574 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 575 | PASS | test_rt_budget.c, test_rt_callback.c, test_mic_live.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 576 | PASS | tools/splash suite | - |
+| 577 | PASS | test_ui_mod.py | - |
+| 578 | PASS | go:pkg/webui, test_stagelinq_timeout_ui.py, test_stagelinq_wlan.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 579 | PASS | go:pkg/webui, test_remote_hint_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 580 | PASS | test_data_bundle.py | - |
+| 581 | PASS | test_ui_mod.py | - |
+| 582 | PASS | test_sc6000_touch.py, upgrade gates (7 gates), test_rootfs_overlay.sh | - |
+| 583 | PASS | test_ui_mod.py, layer-switch-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 584 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 585 | PASS | go:docs/mods/src/cpu-ram-monitor, go:docs/mods/src/dmx-studio, go:docs/mods/src/dual-os-switch, go:docs/mods/src/helper, go:docs/mods/src/helper-template, go:docs/mods/src/jog-logo-studio, go:docs/mods/src/midi-controller-mapper, go:docs/mods/src/minimal-club-mode, go:docs/mods/src/sampler-pad-studio, go:docs/mods/src/sampler-sequencer, go:docs/mods/src/splash-manager, go:docs/mods/src/track-tags/src, go:docs/mods/src/track-tags/src/web, go:docs/mods/src/usb-4ch-mixer, go:pkg/mods, go:pkg/webui, test_mods.py, test_rt_budget.c, test_rt_callback.c, test_rootfs_overlay.sh, test_tap4_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 586 | PASS | go:internal/audioheader, go:pkg/analyzer, go:pkg/enginedb | - |
+| 587 | PASS | go:pkg/offsetengine, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 588 | PASS | go:pkg/offsetengine | - |
+| 589 | PASS | go:pkg/analyzer, go:pkg/offsetengine | + deck step (recorded when the row shipped; not repeated in this release) |
+| 590 | PASS | test_mixstream_fx_amount.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 591 | PASS | go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxfrontend, go:pkg/beatgrid/internal/bgxmodel, go:pkg/beatgrid/internal/bgxsolver, go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 592 | PASS | go:pkg/bridge | - |
+| 593 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 594 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 595 | PASS | go:cmd/enginex-relay, go:docs/mods/src/dmx-studio, go:internal/stems, go:pkg/analyzer, go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxmodel, go:pkg/broadcast, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 596 | PASS | go:pkg/dbhealer, go:pkg/rekordbox, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 597 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 598 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 599 | PASS\* | go:docs/mods/src/splash-manager, go:pkg/mods, test_mods.py | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree |
+| 600 | PASS | go:pkg/providers, go:pkg/webui, test_data_bundle.py, test_rootfs_overlay.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 601 | PASS | go:cmd/enginex-relay, go:internal/deemixd, go:pkg/providers, go:pkg/webui, test_wifi_suppression.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 602 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 603 | PASS | go:pkg/prolink, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 604 | PASS | go:cmd/enginex-relay, go:internal/deemixd, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 605 | PASS | go:pkg/webui, test_ui_mod.py, test_show_linked_player.py, test_rootfs_overlay.sh, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 606 | PASS | go:pkg/webui, test_ui_mod.py, test_flanger_scope.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 607 | PASS | go:pkg/webui, test_link_socket.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 608 | PASS | go:pkg/analyzer, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 609 | PASS | go:internal/cli, go:pkg/bridge, test_recording_ui_escape.py, test_battery_power_opt.sh, test_boot_safety.sh, test_rootfs_overlay.sh, test_edisksd_hook.c, test_recording_usb_guard.c, test_s12_recorder_buffer.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 610 | PASS | test_az01_packer.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 611 | PASS | test_ui_mod.py, test_ui_perf.py, test_rootfs_overlay.sh, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 612 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 613 | PASS | test_ui_mod.py | - |
+| 614 | PASS | test_rootfs_overlay.sh, test_battery_brightness.c | - |
+| 615 | PASS | test_ui_mod.py | - |
+| 616 | PASS | go:cmd/enginex-relay, go:pkg/providers, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 617 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 618 | PASS | go:pkg/webui, test_lc6000_usb_hub.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 619 | PASS | go:pkg/analyzer, go:pkg/beatgrid, go:pkg/beatgrid/internal/bgxfrontend, go:pkg/beatgrid/internal/bgxmodel, go:pkg/beatgrid/internal/bgxsolver, go:pkg/webui, test_data_bundle.py, upgrade gates (7 gates) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 620 | PASS\* | test_az01_packer.py, test_data_bundle.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); build-release.sh: not part of suites.py; not rerun on the final tree; fetch-lab.sh: not part of suites.py; not rerun on the final tree |
+| 621 | PASS | go:cmd/enginex-relay, go:internal/stems, go:internal/stemsd, go:internal/stemsproc, go:pkg/webui, test_docs_audit.py, test_ui_mod.py, test_official_backend.py, tools/stems suite | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 622 | PASS | go:internal/stems, go:internal/stemsd, go:internal/stemsproc, go:pkg/webui, tools/stems suite | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 623 | PASS | test_splash_tool.py, tools/splash suite | - |
+| 624 | PASS | test_gen2_gate_guards.py, test_gen2_gate_tool.py, upgrade gates (7 gates), tools/az01-packer suite | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 625 | PASS | go:pkg/deemixclient, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 626 | PASS | test_stems_console_page.py | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 627 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 628 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 629 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 630 | PASS | go:internal/stems, go:pkg/webui, test_stems_console_page.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 631 | PASS | go:pkg/webui, test_stems_console_page.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 632 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py, test_stems_reanalyze_qml.py | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 633 | PASS | go:internal/stems | + deck step (recorded when the row shipped; not repeated in this release) |
+| 634 | PASS | go:internal/stems | + deck step (recorded when the row shipped; not repeated in this release) |
+| 635 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 636 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 637 | PASS | go:pkg/webui, test_ui_mod.py, test_cfx_454.c, test_color_fx_hook.c, test_color_fx_new.c, test_color_fx_rate.c, test_rt_budget.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 638 | PASS | test_stems_manager_qml.py, test_stems_reanalyze_qml.py, test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 639 | PASS | test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 640 | PASS | go:internal/stems, go:pkg/webui, test_stems_deck_list_qml.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 641 | PASS | test_stems_identity_qml.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 642 | PASS | go:pkg/webui, test_stems_identity_qml.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 643 | PASS | go:pkg/webui, test_stems_console_page.py | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 644 | PASS\* | go:internal/audioheader, go:pkg/analyzer, go:pkg/rekordbox, go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); test_analyzer_conformance.sh: run by hand; its Go half is pkg/webui TestHookClientConformance; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 645 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 646 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_manager_qml.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 647 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 648 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 649 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_identity_qml.py, test_stems_console_pin_qml.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 650 | PASS | go:pkg/analyzer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 651 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 652 | PASS | test_ui_mod.py | - |
+| 653 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 654 | PASS | test_ui_mod.py | - |
+| 655 | PASS | go:pkg/webui, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 656 | PASS | test_stems_deck_list_qml.py | - |
+| 657 | PASS | test_stems_deck_list_qml.py, test_ui_mod.py | - |
+| 658 | PASS | test_stems_reanalyze_qml.py | - |
+| 659 | PASS | go:pkg/webui, test_stems_manager_qml.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 660 | PASS | go:pkg/bridge | - |
+| 661 | PASS | go:pkg/bridge | - |
+| 662 | PASS | go:pkg/bridge | - |
+| 663 | PASS | test_ui_mod.py | - |
+| 664 | PASS | go:pkg/webui, test_mods.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 665 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 666 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 667 | PASS | test_ui_mod.py, test_stems_feature.c | - |
+| 668 | PASS | layer-switch-sandbox.sh | - |
+| 669 | PASS | go:pkg/mods, test_mods.py | - |
+| 670 | PASS | go:pkg/webui, test_analysis_takeover.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 671 | PASS | test_ui_mod.py | - |
+| 672 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 673 | PASS | go:pkg/webui, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 674 | PASS | test_ui_mod.py | - |
+| 675 | PASS | go:pkg/bridge, go:pkg/prolink, test_edisksd_hook.c | - |
+| 676 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/offsetengine, test_rekordbox_stage.py | - |
+| 677 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 678 | PASS | go:pkg/beatgrid, go:pkg/resourceguard, test_analysis_takeover.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 679 | PASS | test_live_stems.py, test_ui_mod.py, test_live_stems.c, test_live_stems_hook.c, test_rt_callback.c | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 680 | PASS | go:internal/stems, go:pkg/webui, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 681 | PASS | go:pkg/analyzer, test_avdec_stereo.py | - |
+| 682 | PASS | go:pkg/webui, test_ui_mod.py, test_az04_hook.c, test_rt_callback.c, test_trackgain.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 683 | PASS | test_ui_perf.py | - |
+| 684 | PASS | go:pkg/providers, test_ui_mod.py | - |
+| 685 | PASS | go:pkg/providers, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 686 | PASS | test_ui_mod.py | - |
+| 687 | PASS\* | go:pkg/analyzer, go:pkg/webui, test_ui_mod.py, test_analysis_takeover.c, test_rt_budget.c, test_rt_callback.c | doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 688 | PASS | test_ui_mod.py, test_az04_hook.c, test_stems_feature.c | - |
+| 689 | PASS\* | go:pkg/webui, test_ui_mod.py, test_edisksd_hook.c | doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 690 | PASS\* | go:internal/apfsro, go:internal/shadowext4, go:internal/shadowmount, go:pkg/webui, test_data_bundle.py, test_edisksd_hook.c | + deck step (recorded when the row shipped; not repeated in this release); test_mount.sh: needs the disk images made on a Mac; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 691 | PASS | test_ui_mod.py | - |
+| 692 | PASS | test_stems_deck_list_qml.py | - |
+| 693 | PASS | go:pkg/webui, test_az04_hook.c, test_lc6000_usb_hub.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 694 | PASS | test_engine_choice.py | - |
+| 695 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_phono_output.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 696 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_reverb_time.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 697 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_jog_nudge.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 698 | PASS | go:pkg/webui, test_rt_budget.c, test_rt_callback.c, test_ui_mod.py, test_src_mode.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 699 | PASS\* | go:internal/cli, go:pkg/webui, test_ui_mod.py, test_ui_perf.py | doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 700 | PASS | go:pkg/webui, test_boot_safety.sh, test_rootfs_overlay.sh, test_hook_features.c, test_rt_budget.c, test_rt_callback.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 701 | PASS\* | test_gen1_turbo.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); turbo-stress.sh: not part of suites.py; not rerun on the final tree |
+| 702 | PASS\* | go:pkg/webui, test_rt_budget.c, test_dvs_decoder.c, test_dvsd.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 703 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 704 | PASS | go:pkg/mods, go:pkg/webui, test_mods.py, test_az01_packer.py, test_data_bundle.py, test_ui_mod.py, test_inspector_parity.cjs, test_qml_cache.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 705 | PASS | test_cfx_454.c, test_flanger_scope.c, test_jet_flanger.c, test_pioneer_selector.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 706 | PASS | test_mods.py, test_inspector_parity.cjs, test_rt_callback.c, test_enginex_rmxd.c, test_rt_budget.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 707 | PASS\* | go:pkg/stagelinq, go:pkg/tracklist, go:pkg/webui, test_ui_mod.py, test_tracklist.js, test_tracklist_enginex.js | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 708 | PASS | go:cmd/enginex-installer, go:internal/datagrow, go:internal/installer/azimg, go:internal/installer/ext4, go:internal/installer/proto, go:internal/installer/proto/azupdate, go:internal/installer/proto/fastboot, go:internal/installer/proto/rockchip, go:internal/installer/proto/sparse, go:internal/installer/usb, test_data_bundle.py | - |
+| 709 | PASS\* | test_ui_mod.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 710 | PASS | go:pkg/analyzer, go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb, go:pkg/webui, test_analysis_takeover.c, test_hook_features.c, test_overview_maxima.c, test_rt_budget.c, test_rt_callback.c, test_stems_feature.c, test_stream_overview.c, test_trackgain.c, test_rootfs_overlay.sh, test_az04_hook.c, test_overview_rgb_3band.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 711 | PASS\* | go:docs/mods/src/dual-os-switch, go:pkg/mods, go:pkg/webui, test_mods.py, test_inspector_parity.cjs, test_rkb_switch.sh | + deck step (recorded when the row shipped; not repeated in this release); test_mods_chroot.sh: needs an unpacked rootfs and the built Mod packages; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 712 | PASS\* | go:pkg/providers, go:pkg/webui, test_spotify_review.py, test_ui_mod_bh2.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 713 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 714 | PASS\* | go:pkg/enginedb, go:pkg/prolink, go:pkg/webui, test_ui_mod.py, test_ui_mod_issue485.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 715 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 716 | PASS\* | go:pkg/webui, test_ui_perf.py, test_settings_copy_ui.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 717 | PASS | test_boot_anim.py, test_data_bundle.py, test_site_redesign.py, test_ui_mod.py, test_splash_tool.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 718 | PASS | go:pkg/enginedb | - |
+| 719 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rbstate, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 720 | PASS | go:internal/cli, go:pkg/webui, test_ui_mod.py, test_instant_double.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 721 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 722 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 723 | PASS | go:pkg/webui, test_ui_mod.py | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 724 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 725 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 726 | PASS\* | test_color_fx_hook.c, test_color_fx_new.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 727 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_color_fx_new.c | + deck step (recorded when the row shipped; not repeated in this release); test_colorfx_native.c: driver of a real-Engine sandbox; not rerun on the final tree |
+| 728 | PASS | test_ui_perf.py, test_ui_mod.py | - |
+| 729 | PASS | test_ui_mod.py | - |
+| 730 | PASS | test_data_bundle.py, test_splash_tool.py, test_boot_anim.py, test_bootvid_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 731 | PASS | test_data_bundle.py | gate (5.4.0.6) |
+| 732 | PASS | go:internal/installer/ext4, test_data_bundle.py | - |
+| 733 | PASS | go:internal/installer/ext4 | - |
+| 734 | PASS | test_data_bundle.py | - |
+| 735 | PASS | test_data_bundle.py | - |
+| 736 | PASS | test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 737 | PASS | test_data_bundle.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 738 | PASS | go:pkg/webui, test_data_bundle.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 739 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 740 | PASS | test_ui_mod.py, test_rootfs_overlay.sh | - |
+| 741 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 742 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree; jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 743 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 744 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 745 | PASS | test_ui_mod.py | - |
+| 746 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 747 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 748 | PASS\* | go:pkg/webui, test_az01_packer.py | test_gen1_ssh_password.sh: needs an unpacked release image; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 749 | PASS\* | test_data_bundle.py, test_sclive4_bootstrap.sh | + deck step (recorded when the row shipped; not repeated in this release); test_gen2_ssh_hostkey.sh: needs an unpacked stock image; not rerun on the final tree |
+| 750 | PASS | go:pkg/bridge, test_rekordbox_stage.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 751 | PASS | test_az01_packer.py, test_data_bundle.py | - |
+| 752 | PASS | test_gen2_img.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 753 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 754 | PASS\* | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree; jog-scratch-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 755 | PASS | go:pkg/webui, test_boot_safety.sh, crash-log-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 756 | PASS\* | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); log-copy-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 757 | PASS\* | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); pid1-stop-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 758 | PASS | test_64bit_board_lists.py, test_gen2_gate_guards.py, test_hook_feature_coverage.py, upgrade gates (7 gates), test_az04_hook.c | gate (5.4.0.6); + deck step (recorded when the row shipped; not repeated in this release) |
+| 759 | PASS\* | test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 760 | PASS\* | go:pkg/webui, test_ui_mod.py | doc-shots.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 761 | PASS | test_hook_feature_coverage.py, test_az04_hook.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 762 | PASS | test_64bit_board_lists.py, test_az04_hook.c | - |
+| 763 | PASS | test_boot_anim.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 764 | PASS\* | go:internal/cli, go:pkg/webui, upgrade gates (7 gates) | + deck step (recorded when the row shipped; not repeated in this release); prolink-stop-replay.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 765 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 766 | PASS | test_ui_mod.py | - |
+| 767 | PASS\* | test_lang_switch_compare.py, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 768 | PASS | go:pkg/bridge, go:pkg/enginedb, go:pkg/rekordbox, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 769 | PASS | test_rekordbox_stage.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 770 | PASS\* | test_flanger_scope.c, test_pioneer_selector.c, test_rt_callback.c | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 771 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 772 | PASS | go:docs/mods/src/usb-4ch-mixer | + deck step (recorded when the row shipped; not repeated in this release) |
+| 773 | PASS | go:pkg/mods | + deck step (recorded when the row shipped; not repeated in this release) |
+| 774 | PASS | go:pkg/mods | + deck step (recorded when the row shipped; not repeated in this release) |
+| 775 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 776 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 777 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 778 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 779 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 780 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 781 | PASS\* | test_reverb_time.c, test_stems_feature.c, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); test_reverb_beatfx_540.c: driver of a real-Engine sandbox; not rerun on the final tree; test_reverb_beatfx_sandbox.sh: real-Engine sandbox; not rerun on the final tree |
+| 782 | PASS\* | test_flanger_scope.c, test_px_phase_bands.c | + deck step (recorded when the row shipped; not repeated in this release); test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 783 | PASS | go:docs/mods/src/track-tags/src, go:pkg/offsetengine, go:pkg/prolink, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 784 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 785 | PASS | test_rt_budget.c, test_rt_callback.c, test_hook_features.c, test_mixstream_hook.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 786 | PASS\* | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 787 | PASS | go:pkg/analyzer, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 788 | PASS | go:internal/cli, go:pkg/enginedb, go:pkg/offsetengine, go:pkg/providers, go:pkg/traktor, go:pkg/webui, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 789 | PASS | go:cmd/enginex-relay, go:internal/stems, go:internal/stemsproc, go:pkg/webui, test_stems_deck_list_qml.py, test_quality507.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 790 | PASS | test_stems_manager_qml.py, test_stems_prepare507_qml.py, test_stems_reanalyze_qml.py, release-workflow step 2 suites (all units) | + deck step (recorded when the row shipped; not repeated in this release) |
+| 791 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 792 | PASS | go:pkg/webui, test_ui_mod.py, test_rest_hidden_waveforms.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 793 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 794 | PASS | go:cmd/enginex-installer | - |
+| 795 | PASS | go:pkg/webui, test_ui_mod_issue513.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 796 | PASS | go:pkg/webui, test_mic_fx_hook.c, test_rt_budget.c, test_rt_callback.c, test_output_eq_mic_fx.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 797 | PASS | go:pkg/webui, test_output_eq_mic_fx.c, test_sclive_aux.c, test_mic_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 798 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 799 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 800 | PASS | test_ui_mod.py | - |
+| 801 | PASS | test_pioneer_selector.c, test_px_off_golden.c, test_px_phase_bands.c | - |
+| 802 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 803 | PASS | test_ui_mod_issue485.py, test_ui_mod_issue314.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 804 | PASS | go:pkg/enginedb, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 805 | PASS | test_ui_mod_issue513.py | - |
+| 806 | PASS | test_ui_mod_issue513.py | - |
+| 807 | PASS | test_ui_mod_issue513.py | - |
+| 808 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 809 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 810 | PASS | go:internal/stems, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 811 | PASS | test_az01_packer.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 812 | PASS | test_az01_packer.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 813 | PASS | test_data_bundle.py | - |
+| 814 | PASS | test_az04_hook.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 815 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 816 | PASS | go:pkg/enginedb | - |
+| 817 | PASS | go:pkg/enginedb | - |
+| 818 | PASS | go:pkg/enginedb, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 819 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 820 | PASS | go:pkg/enginedb | - |
+| 821 | PASS | go:pkg/providers | + deck step (recorded when the row shipped; not repeated in this release) |
+| 822 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 823 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 824 | PASS | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 825 | PASS | go:pkg/deemixclient | - |
+| 826 | PASS | go:internal/cli, go:pkg/deemixclient | + deck step (recorded when the row shipped; not repeated in this release) |
+| 827 | PASS | go:pkg/deemixclient | + deck step (recorded when the row shipped; not repeated in this release) |
+| 828 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 829 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 830 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 831 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 832 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 833 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 834 | PASS | go:docs/mods/src/dmx-studio | - |
+| 835 | PASS | go:pkg/mods, test_mods.py | - |
+| 836 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 837 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 838 | PASS | go:docs/mods/src/dmx-studio | - |
+| 839 | PASS | go:docs/mods/src/dmx-studio, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 840 | PASS | go:docs/mods/src/dmx-studio | - |
+| 841 | PASS | go:docs/mods/src/dmx-studio | - |
+| 842 | PASS | go:docs/mods/src/dmx-studio | - |
+| 843 | PASS | go:docs/mods/src/dmx-studio | - |
+| 844 | PASS | test_ui_mod.py | - |
+| 845 | PASS | test_az04_hook.c, test_hook_features.c, test_link_clock_start.c, test_stems_feature.c | - |
+| 846 | PASS | go:pkg/stagelinq | - |
+| 847 | PASS | test_checklist_citations.py | - |
+| 848 | PASS | go:pkg/bridge, test_twin_scoped_kill.py, test_data_bundle.py, test_gen2_gate_tool.py, test_rekordbox_analysis.py | - |
+| 849 | PASS | test_mic_fx_hook.c | - |
+| 850 | PASS | test_mic_fx_hook.c | - |
+| 851 | PASS | test_mic_fx_hook.c, test_rt_callback.c | - |
+| 852 | PASS | go:pkg/webui, test_ui_mod.py, test_az04_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 853 | PASS\* | test_ui_mod.py | gate (5.4.0.6); doc-shots.sh: not part of suites.py; not rerun on the final tree |
+| 854 | PASS | test_ui_mod.py | - |
+| 855 | PASS | test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 856 | PASS | test_boot_anim.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 857 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 858 | PASS | test_engine_choice.py, test_quality507.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 859 | PASS\* | test_ui_monkey.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 860 | PASS | test_ui_monkey.py | - |
+| 861 | PASS | test_ui_monkey.py | - |
+| 862 | PASS | test_ui_monkey.py | - |
+| 863 | PASS\* | test_ui_monkey.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 864 | PASS | test_deck_root.py, test_gen2_gate_guards.py, upgrade gates (7 gates) | - |
+| 865 | PASS\* | go:pkg/webui, test_auto_tracklist_qml.py | auto-tracklist-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 866 | PASS | go:pkg/dbhealer | - |
+| 867 | PASS | test_suites.py | - |
+| 868 | PASS | go:pkg/webui, test_ui_mod_issue513.py, tidal-stems-sandbox.sh | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 869 | PASS | tidal-stems-sandbox.sh | - |
+| 870 | PASS | go:pkg/webui, test_ui_mod_issue513.py | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 871 | PASS | test_ui_mod_issue513.py | gate (5.4.0.6) |
+| 872 | PASS | test_ui_mod_issue513.py, tidal-stems-sandbox.sh | gate (5.4.0.6) |
+| 873 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 874 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 875 | PASS | go:pkg/webui, test_ui_mod_issue513.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 876 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 877 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 878 | PASS | go:pkg/mods | - |
+| 879 | PASS | go:pkg/mods | - |
+| 880 | PASS\* | test_dvs_scratch_site.py, test_ui_mod.py, test_dvs_motion.c, test_dvs_route.c, test_rt_budget.c, test_rt_callback.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 881 | PASS\* | test_dvs_motion.c, test_dvs_route.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 882 | PASS | test_dvsd.c, test_dvs_route.c | - |
+| 883 | PASS\* | test_dvsd.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 884 | PASS | go:pkg/webui, test_ui_mod.py, tidal-stems-sandbox.sh | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 885 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 886 | PASS | go:pkg/webui, test_ui_mod.py, test_library_analyze.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 887 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 888 | PASS | go:pkg/dbhealer | - |
+| 889 | PASS | test_fx_ramp_layout.py, test_dsp_smooth.c, test_fx_ramp_owner.c, test_rt_callback.c | gate (5.4.0.6) |
+| 890 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 891 | PASS | test_ui_mod.py | - |
+| 892 | PASS | go:pkg/webui, test_ui_mod.py, test_rootfs_overlay.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 893 | PASS | go:pkg/dbhealer | - |
+| 894 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 895 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 896 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 897 | PASS | go:pkg/dbhealer | - |
+| 898 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 899 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 900 | PASS | go:pkg/webui, test_shadow_analysis.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 901 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 902 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 903 | PASS | test_ui_mod.py | - |
+| 904 | PASS | go:pkg/webui, test_ui_mod.py, test_shadow_line.c, test_shadow_position_follow.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 905 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 906 | PASS | test_boot_safety.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 907 | PASS | go:pkg/webui, test_ui_mod_issue514.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 908 | PASS | go:pkg/bridge, go:pkg/webui, test_az04_hook.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 909 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 910 | PASS | go:pkg/bridge, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 911 | PASS | test_check_link_ondemand.py, test_ui_mod.py | - |
+| 912 | PASS | test_ui_mod.py | - |
+| 913 | PASS | go:pkg/bridge, go:pkg/webui, test_az04_hook.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 914 | PASS | test_az04_hook.c | - |
+| 915 | PASS | test_integrate.sh | - |
+| 916 | PASS | go:pkg/bridge | - |
+| 917 | PASS | go:pkg/bridge | - |
+| 918 | PASS | go:pkg/bridge, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 919 | PASS | go:pkg/bridge | - |
+| 920 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 921 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 922 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 923 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 924 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 925 | PASS | go:pkg/webui | gate (5.4.0.6); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 926 | PASS | go:internal/cli, test_az04_hook.c, test_stems_folder_row.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 927 | PASS | test_az04_hook.c | - |
+| 928 | PASS | upgrade gates (7 gates) | - |
+| 929 | CHECK | - | - |
+| 930 | PASS | upgrade gates (7 gates), test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 931 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 932 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 933 | PASS\* | go:pkg/webui, test_preview_button.py | + deck step (recorded when the row shipped; not repeated in this release); preview-sound-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 934 | PASS | test_edisksd_hook.c | - |
+| 935 | PASS | go:pkg/bridge, go:pkg/rekordbox | + deck step (recorded when the row shipped; not repeated in this release) |
+| 936 | PASS | go:pkg/bridge | - |
+| 937 | PASS | go:pkg/bridge | - |
+| 938 | PASS | go:pkg/webui, test_az04_hook.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 939 | PASS | go:pkg/webui, test_az04_hook.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 940 | PASS | test_integrate.sh | - |
+| 941 | PASS | go:pkg/bridge | - |
+| 942 | PASS | go:pkg/bridge | - |
+| 943 | PASS | go:pkg/bridge | - |
+| 944 | PASS | go:pkg/bridge | - |
+| 945 | PASS | go:pkg/bridge | - |
+| 946 | PASS | go:pkg/bridge | - |
+| 947 | PASS | go:pkg/bridge | - |
+| 948 | PASS | go:pkg/bridge, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 949 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 950 | PASS | test_preview_button.py | - |
+| 951 | PASS | go:pkg/webui, test_preview_button.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 952 | PASS | test_ui_mod.py | - |
+| 953 | PASS | go:internal/shadowmount, go:pkg/bridge, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 954 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 955 | PASS | test_browser_lifetimes.py | - |
+| 956 | PASS | test_browser_lifetimes.py | - |
+| 957 | PASS | test_browser_lifetimes.py | - |
+| 958 | PASS | test_browser_lifetimes.py | - |
+| 959 | PASS | test_ui_mod.py | - |
+| 960 | PASS | test_settings_copy_ui.py | - |
+| 961 | PASS | test_ui_mod.py | - |
+| 962 | PASS | test_rekordbox_browse.c | - |
+| 963 | PASS | test_az04_hook.c | - |
+| 964 | PASS | test_stems_feature.c | - |
+| 965 | PASS | test_shadow_position_follow.c, test_tap4_hook.c | - |
+| 966 | PASS | test_shadow_position_follow.c, test_stems_feature.c, test_trackgain.c | - |
+| 967 | PASS | test_edisksd_hook.c | - |
+| 968 | PASS | test_ui_monkey.py | - |
+| 969 | PASS | test_ui_monkey.py | - |
+| 970 | PASS | test_ui_monkey.py | - |
+| 971 | PASS | test_ui_monkey.py | - |
+| 972 | PASS | go:pkg/webui, test_ui_mod_old_numbers.py, tidal-stems-sandbox.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 973 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 974 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 975 | PASS\* | test_browse_storm.py | browse-storm-short.sh: not part of suites.py; not rerun on the final tree |
+| 976 | CHECK | - | - |
+| 977 | PASS | test_list_row_cost.py | - |
+| 978 | PASS | test_browser_lifetimes.py | - |
+| 979 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 980 | PASS\* | go:pkg/webui, test_ui_mod.py, test_rt_budget.c, test_rt_callback.c, test_stem_fx.c, test_stem_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 981 | PASS\* | test_stem_fx_hook.c | test_reader.py: needs the disk images made on a Mac; not rerun on the final tree; stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 982 | PASS\* | test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 983 | PASS\* | test_ui_mod.py, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 984 | PASS\* | test_px_stock_controls.c | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree; test_fx_selector.sh: its programs are in c-tests.txt one by one; not rerun on the final tree |
+| 985 | PASS\* | test_fx_ms.c, test_px_stock_controls.c | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 986 | PASS\* | test_fx_ms_ui.py | px-controls-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 987 | PASS | test_list_row_cost.py | - |
+| 988 | PASS | test_ui_perf.py | - |
+| 989 | PASS\* | test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 990 | PASS\* | test_ui_perf.py | browse-storm.sh: not part of suites.py; not rerun on the final tree |
+| 991 | PASS\* | test_browser_lifetimes.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 992 | PASS | test_color_fx_new.c, test_color_fx_threads.c, test_hook_memory.c, test_ms_lazy.c, test_px_off_golden.c, test_rt_callback.c | - |
+| 993 | PASS | test_hook_memory.c | - |
+| 994 | PASS | hook-static-memory | - |
+| 995 | PASS\* | go:pkg/webui | ui-monkey.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 996 | PASS\* | go:pkg/webui, test_ui_perf.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 997 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 998 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 999 | PASS | go:pkg/providers | - |
+| 1000 | PASS\* | test_live_stems.c, test_live_stems_hook.c, test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1001 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1002 | PASS | go:internal/deemixd, go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1003 | PASS | go:pkg/webui, test_row_art.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1004 | PASS | test_list_row_cost.py | - |
+| 1005 | PASS\* | test_bt_out.c, test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1006 | PASS | test_perf_optimizations.c | - |
+| 1007 | PASS | test_ui_mod.py | - |
+| 1008 | PASS\* | test_dvs_decoder.c, test_dvs_start.c, test_dvsd.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1009 | PASS | go:pkg/enginedb, go:pkg/traktor, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1010 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1011 | PASS\* | test_panel_identity.py, test_ui_mod.py | fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1012 | PASS | panel-sweep.sh | - |
+| 1013 | PASS\* | test_live_stems_hook.c, test_stem_fx_hook.c | + deck step (recorded when the row shipped; not repeated in this release); stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1014 | PASS | go:pkg/deemixclient, tidal-stems-sandbox.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1015 | PASS | go:pkg/webui, test_ui_mod_issue513.py, test_stems_deck_list_qml.py, tidal-stems-sandbox.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1016 | PASS | tidal-stems-sandbox.sh | - |
+| 1017 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_mixer_inputs.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1018 | PASS | test_launcher_certificates.py | - |
+| 1019 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_mixer_inputs.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1020 | PASS\* | go:pkg/webui, test_mixer_inputs.c, test_dvsd.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1021 | PASS | test_dsp_smooth.c, test_mixer_inputs.c | - |
+| 1022 | PASS\* | test_mixer_inputs.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1023 | PASS | test_mixer_inputs.c | - |
+| 1024 | PASS | go:pkg/webui, test_mixer_inputs.c, test_dvsd.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1025 | PASS\* | test_stem_solo.c, test_rt_callback.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1026 | PASS\* | test_stem_fx_hook.c, test_live_stems_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1027 | PASS | test_edisksd_hook.c | - |
+| 1028 | PASS | go:pkg/webui, test_ui_mod_issue485.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1029 | PASS | go:pkg/webui, test_boot_anim.py, test_bootvid_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1030 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1031 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1032 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1033 | PASS | test_source_bank_recall.py | - |
+| 1034 | PASS | test_comment_column.py, test_dual_column.py | - |
+| 1035 | PASS | go:pkg/webui, test_ui_mod.py, test_dsp_smooth.c, test_src_mode.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1036 | PASS\* | go:pkg/webui, test_ui_mod.py, test_dvs_motion.c, test_dvs_route.c, test_dvs_rt.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1037 | PASS | test_mic_live.c | - |
+| 1038 | PASS | test_mods_hide_screens.py | - |
+| 1039 | PASS\* | test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1040 | PASS | test_live_stems_hook.c, test_stem_fx_hook.c | - |
+| 1041 | PASS\* | go:pkg/webui | + deck step (recorded when the row shipped; not repeated in this release); power-off-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1042 | PASS | go:pkg/bridge | - |
+| 1043 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1044 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1045 | PASS | go:pkg/providers | - |
+| 1046 | PASS\* | test_ui_mod.py | fx-led-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1047 | PASS | go:pkg/deemixclient, go:pkg/providers | - |
+| 1048 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1049 | PASS | test_ui_mod.py | - |
+| 1050 | PASS | go:pkg/webui, test_fx_ms_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1051 | PASS | test_ui_mod.py | - |
+| 1052 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1053 | PASS | test_ui_perf.py | - |
+| 1054 | PASS | go:pkg/bridge, go:pkg/compat | - |
+| 1055 | PASS | test_stems_feature.c | - |
+| 1056 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1057 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1058 | PASS | test_analysis_takeover.c | - |
+| 1059 | PASS | test_ui_mod.py | - |
+| 1060 | PASS | test_ui_mod.py | - |
+| 1061 | PASS | test_ui_mod.py | - |
+| 1062 | PASS | test_ui_perf.py | - |
+| 1063 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1064 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1065 | PASS | test_layout_notes.py | - |
+| 1066 | PASS | go:pkg/bridge | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1067 | PASS | go:pkg/providers | - |
+| 1068 | PASS | test_ui_mod.py | - |
+| 1069 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1070 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1071 | PASS | test_ui_mod.py | - |
+| 1072 | PASS | go:pkg/mods, test_mods.py | - |
+| 1073 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1074 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1075 | PASS\* | go:pkg/mods, go:pkg/webui, test_mod_tiles.py, test_inspector_parity.cjs | + deck step (recorded when the row shipped; not repeated in this release); mod-tiles-review-sandbox.sh: not part of suites.py; not rerun on the final tree; mod-tiles-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1076 | PASS | go:pkg/mods | - |
+| 1077 | PASS | test_stems_identity_qml.py, test_stems_manager_qml.py, test_stems_console_pin_qml.py | - |
+| 1078 | PASS | go:pkg/webui, test_docs_5403_labels.py, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1079 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1080 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1081 | PASS | test_ui_perf.py | - |
+| 1082 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1083 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1084 | PASS | test_console_parity.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1085 | PASS | test_console_parity.py | - |
+| 1086 | PASS | test_console_parity.py | - |
+| 1087 | PASS | test_console_parity.py | - |
+| 1088 | PASS | test_console_parity.py | - |
+| 1089 | PASS | test_console_parity.py | - |
+| 1090 | PASS | test_console_parity.py | - |
+| 1091 | PASS | go:pkg/webui, test_console_parity.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1092 | CHECK | - | - |
+| 1093 | PASS | test_console_parity.py | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1094 | PASS | test_console_parity.py | - |
+| 1095 | PASS | test_console_parity.py | - |
+| 1096 | PASS | test_console_parity.py | - |
+| 1097 | PASS | test_console_parity.py | - |
+| 1098 | PASS | test_console_parity.py | - |
+| 1099 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1100 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1101 | PASS | go:pkg/webui, tidal-stems-sandbox.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1102 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 1103 | PASS | test_track_turns.py, test_track_turns.c | - |
+| 1104 | PASS\* | test_ui_mod.py, test_dvs_tempo.c, test_dvsd.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1105 | PASS\* | test_ui_mod.py, test_dvs_needle.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1106 | PASS | test_dvs_needle.c | - |
+| 1107 | PASS | test_ui_mod.py | - |
+| 1108 | PASS | test_ui_mod.py | - |
+| 1109 | PASS\* | test_ui_mod.py, test_dvs_needle.c, test_dvsd.c | + deck step (recorded when the row shipped; not repeated in this release); dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1110 | PASS | test_dvs_needle.c | - |
+| 1111 | PASS | test_dvs_needle.c | - |
+| 1112 | PASS\* | test_rt_budget.c, test_rt_callback.c, test_mixer_inputs.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1113 | PASS | test_ui_mod.py | - |
+| 1114 | PASS | test_dvsd.c, test_dvs_needle.c | - |
+| 1115 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1116 | PASS | test_ui_mod.py | - |
+| 1117 | PASS | test_ui_mod.py, test_dvs_needle.c | - |
+| 1118 | PASS | go:pkg/webui, test_console_parity.py, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1119 | PASS | go:pkg/webui, test_ui_mod.py, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1120 | PASS | go:pkg/webui, test_ui_mod.py, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1121 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1122 | PASS | test_boot_anim.py | - |
+| 1123 | PASS\* | test_data_bundle.py | gen2-start-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1124 | PASS\* | test_boot_anim.py | gen2-start-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1125 | CHECK | - | - |
+| 1126 | PASS | test_boot_anim.py | - |
+| 1127 | PASS\* | test_boot_anim.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release); gen2-start-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1128 | PASS\* | test_data_bundle.py, test_rootfs_overlay.sh | gen2-start-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1129 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1130 | PASS | test_console_parity.py | - |
+| 1131 | PASS | go:pkg/webui, test_ui_mod.py, test_mic_fx_hook.c, test_rt_callback.c, test_mic2_fx_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1132 | PASS | test_input_wait.c, test_stems_feature.c | - |
+| 1133 | PASS | test_ui_mod.py, test_start_later.py | - |
+| 1134 | PASS | test_layer_switch_fast.py, test_start_later.py | - |
+| 1135 | PASS | test_start_later.py | - |
+| 1136 | PASS | go:pkg/webui, test_track_arrows.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1137 | PASS\* | go:pkg/webui, test_headphone_gain_row.py, test_console_parity.py, test_rt_callback.c, test_headphone_gain.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1138 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1139 | PASS\* | go:pkg/webui, test_rt_callback.c, test_stem_solo.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1140 | PASS | test_song_sound_hook.c, test_stem_solo.c | - |
+| 1141 | PASS | test_stem_solo.c | - |
+| 1142 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1143 | PASS\* | test_rt_callback.c, test_sync_phase.c | + deck step (recorded when the row shipped; not repeated in this release); stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1144 | PASS | test_az04_hook.c, test_stems_feature.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1145 | PASS | test_rt_budget.c, test_rt_callback.c, test_song_reader.c, test_song_sound_hook.c | - |
+| 1146 | PASS | test_rt_callback.c, test_keylock_curve.c | - |
+| 1147 | PASS | test_song_sound_hook.c | - |
+| 1148 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1149 | PASS | test_song_sound_hook.c | - |
+| 1150 | PASS | go:pkg/webui, test_stems_home.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1151 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1152 | PASS | go:pkg/webui, test_az04_hook.c, test_stems_feature.c, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1153 | PASS | test_ui_mod.py | - |
+| 1154 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1155 | PASS | go:pkg/webui, test_stems_home.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1156 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1157 | PASS | test_rt_callback.c, test_keylock_grid.c | - |
+| 1158 | PASS | test_sync_phase.c | - |
+| 1159 | PASS | go:pkg/webui, test_stems_home.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1160 | PASS | go:pkg/webui, test_stems_home.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1161 | PASS | go:pkg/webui, test_stems_console_page.py, test_stems_console_pin_qml.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1162 | PASS | test_keylock_grid.c | - |
+| 1163 | PASS | test_sync_phase.c | - |
+| 1164 | PASS | test_keylock_grid.c | - |
+| 1165 | PASS | test_stem_solo.c | - |
+| 1166 | PASS | test_ui_mod.py | - |
+| 1167 | PASS | test_sync_phase.c | - |
+| 1168 | PASS | test_keylock_grid.c | - |
+| 1169 | PASS | test_ui_perf.py, test_stems_deck_list_qml.py | - |
+| 1170 | PASS | go:pkg/mods, test_mods.py, test_mods_hide_screens.py | - |
+| 1171 | PASS | test_ui_mod.py | - |
+| 1172 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 1173 | PASS | go:internal/cli | - |
+| 1174 | PASS | go:pkg/bridge | - |
+| 1175 | PASS | go:pkg/dbhealer | - |
+| 1176 | PASS | go:pkg/enginedb, go:pkg/webui, test_console_parity.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1177 | PASS | go:internal/stems, go:pkg/webui, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1178 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1179 | PASS | test_edisksd_hook.c, test_folders_ahead.c | - |
+| 1180 | PASS | test_perf_optimizations.c | - |
+| 1181 | PASS\* | test_local_sources.c | no-internet-world.sh: not part of suites.py; not rerun on the final tree |
+| 1182 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1183 | PASS | test_wifi_suppression.py | - |
+| 1184 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1185 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1186 | PASS | go:internal/deezer | - |
+| 1187 | PASS | go:internal/deemixd, go:pkg/deemixclient, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1188 | PASS | go:internal/stems | - |
+| 1189 | PASS | go:internal/stems, go:internal/stemsproc, go:pkg/webui, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1190 | PASS | go:internal/stemsd | - |
+| 1191 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1192 | PASS | test_dvs_needle.c, test_dvs_spin.c | - |
+| 1193 | PASS | test_dvs_tempo.c | - |
+| 1194 | PASS | test_ui_mod.py, test_dvs_tempo.c | - |
+| 1195 | PASS | go:internal/stems, go:pkg/webui, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1196 | PASS | go:pkg/prolink | - |
+| 1197 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1198 | PASS | go:pkg/webui, test_stagelinq_timeout_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1199 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1200 | PASS | test_ui_mod.py | - |
+| 1201 | PASS | go:pkg/mods, test_console_parity.py | - |
+| 1202 | PASS | test_ui_mod.py | - |
+| 1203 | PASS | go:pkg/dbhealer | - |
+| 1204 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1205 | PASS | test_launcher_python.py | - |
+| 1206 | PASS | test_drive_stems.py | - |
+| 1207 | PASS | test_launcher_python.py | - |
+| 1208 | PASS\* | go:pkg/webui, test_computer_mode_start.sh | computer-mode-sandbox.sh: not part of suites.py; not rerun on the final tree; TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1209 | PASS | test_boot_safety.sh, test_computer_mode_start.sh | - |
+| 1210 | PASS\* | test_computer_mode_start.sh | computer-mode-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1211 | PASS | test_computer_mode_start.sh | - |
+| 1212 | PASS | test_drive_stems.py, test_launcher_drive.py, test_stems_plain.c | - |
+| 1213 | PASS | test_drive_stems.py | - |
+| 1214 | PASS | test_drive_stems.py | - |
+| 1215 | PASS | go:internal/stems | - |
+| 1216 | PASS\* | test_pack_delta.py, test_qml_cache.c | pack-tree-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1217 | PASS | test_dvs_scratch_site.py, test_dvs_read.c, test_dvs_route.c, test_rt_callback.c, test_dvs_run.c | - |
+| 1218 | PASS | test_ui_mod.py | - |
+| 1219 | PASS | go:internal/stems, go:pkg/webui, test_drive_stems.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1220 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1221 | PASS | go:internal/stems, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1222 | PASS | go:pkg/webui, test_stems_console_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1223 | PASS | go:pkg/webui, test_stems_computers_qml.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1224 | PASS | go:pkg/webui, test_custom_pads.py, test_custom_pads_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1225 | PASS\* | test_ui_mod.py | ui-monkey.sh: not part of suites.py; not rerun on the final tree |
+| 1226 | PASS | test_ui_mod.py, test_local_sources.c | - |
+| 1227 | PASS | test_analysis_takeover.c, test_drive_protect.c | - |
+| 1228 | PASS | go:pkg/prolink, go:pkg/webui, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1229 | PASS | test_edisksd_hook.c | - |
+| 1230 | PASS | go:pkg/bridge, go:pkg/prolink | - |
+| 1231 | PASS\* | go:internal/driverest | power-off-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1232 | PASS | go:internal/driverest | - |
+| 1233 | PASS | test_dvs_scratch_site.py, test_dvs_route.c, test_rt_callback.c, test_dvs_slip.c | - |
+| 1234 | PASS | test_ui_mod.py | - |
+| 1235 | PASS | go:pkg/webui, test_console_parity.py, test_console_pin_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1236 | PASS | go:pkg/webui, test_console_settings_file_page.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1237 | PASS | go:pkg/webui, test_ui_mod.py, test_mic_echo_beat.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1238 | PASS | test_mic_echo_beat.c | - |
+| 1239 | PASS | test_mic_echo_beat.c | - |
+| 1240 | CHECK | - | - |
+| 1241 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1242 | PASS | test_custom_pads.py, test_ui_mod.py | - |
+| 1243 | PASS | test_list_top_579.py | - |
+| 1244 | PASS | test_list_top_579.py, test_ui_mod.py | - |
+| 1245 | PASS | test_ui_mod.py | - |
+| 1246 | PASS | test_auto_mix_ui.py, test_ui_mod.py, test_dvs_spin.c | - |
+| 1247 | PASS | test_stems_track_screen_qml.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release) |
+| 1248 | PASS | test_engine_choice.py | - |
+| 1249 | PASS | go:pkg/rbstate, go:pkg/webui, test_rekordbox_browse.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1250 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1251 | PASS | go:internal/qmlpage, go:pkg/mods | - |
+| 1252 | PASS | go:pkg/mods | - |
+| 1253 | PASS | go:pkg/mods, test_boot_safety.sh | - |
+| 1254 | PASS | go:pkg/mods, test_console_parity.py | - |
+| 1255 | PASS | go:internal/qmlpage | - |
+| 1256 | PASS | go:pkg/webui, test_ui_mod.py | + deck step (recorded when the row shipped; not repeated in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1257 | PASS | go:pkg/prolink, go:pkg/rekordbox, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1258 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1259 | PASS | go:pkg/webui, test_auto_mix_ui.py, test_auto_mix_hook.c, test_rt_budget.c, test_rt_callback.c, test_auto_mix.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1260 | PASS | test_auto_mix_ui.py, test_auto_mix.c | - |
+| 1261 | PASS | test_auto_mix_ui.py | - |
+| 1262 | PASS | test_auto_mix_ui.py | - |
+| 1263 | PASS | test_auto_mix_ui.py, test_auto_mix.c, test_auto_mix_hook.c | - |
+| 1264 | PASS | go:internal/qmlpage | - |
+| 1265 | PASS | go:pkg/mods, test_boot_safety.sh | - |
+| 1266 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1267 | PASS | test_ui_mod.py | - |
+| 1268 | PASS | test_ui_mod.py | - |
+| 1269 | PASS | test_auto_mix_ui.py | - |
+| 1270 | PASS | test_auto_mix_ui.py | - |
+| 1271 | PASS | go:pkg/prolink | - |
+| 1272 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1273 | PASS | go:pkg/prolink, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1274 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1275 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1276 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1277 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1278 | PASS | go:pkg/prolink | - |
+| 1279 | PASS | go:pkg/prolink | - |
+| 1280 | PASS | go:pkg/prolink | - |
+| 1281 | PASS | test_dvs_motion.c | - |
+| 1282 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1283 | PASS | go:pkg/prolink, go:pkg/resourceguard | - |
+| 1284 | PASS | test_mod_sound.c, test_mod_sound_hook.c, test_rt_budget.c, test_rt_callback.c | - |
+| 1285 | PASS | go:pkg/mods, go:pkg/webui, test_console_parity.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1286 | PASS | test_mod_sound.c, test_mod_sound_hook.c | - |
+| 1287 | PASS | test_inspector_parity.cjs | - |
+| 1288 | PASS | test_drive_stems.py | - |
+| 1289 | PASS | go:pkg/webui, test_dvs_motion.c, test_dvs_route.c, test_dvs_rt.c, test_rt_budget.c, test_rt_callback.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1290 | PASS | go:pkg/webui, test_ui_mod.py, test_dvs_missing.c, test_dvs_route.c, test_dvsd.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1291 | PASS | test_dvs_decoder.c | - |
+| 1292 | PASS | test_dvs_route.c | - |
+| 1293 | PASS | test_auto_mix_ui.py, test_ui_mod.py | - |
+| 1294 | PASS | test_dvs_inputs.c | - |
+| 1295 | PASS | go:pkg/webui, test_console_parity.py, test_dvs_route.c, test_dvs_rt.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1296 | PASS | test_dvs_inputs.c, test_dvs_rt.c, test_dvsd.c | - |
+| 1297 | PASS | test_dvs_rt.c | - |
+| 1298 | CHECK | - | - |
+| 1299 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1300 | PASS | test_console_parity.py, test_ui_mod.py | - |
+| 1301 | PASS | test_cue_light.py, test_rootfs_overlay.sh | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1302 | PASS | test_cue_light.py, test_rootfs_overlay.sh | - |
+| 1303 | PASS | test_song_sound_hook.c | - |
+| 1304 | PASS | test_mic_live.c | - |
+| 1305 | PASS | test_dvs_route.c | - |
+| 1306 | PASS | test_ui_mod.py | - |
+| 1307 | PASS | test_song_reader.c, test_dsp_smooth.c, test_mixer_inputs.c, test_rt_budget.c, test_rt_callback.c | - |
+| 1308 | PASS | go:cmd/enginex-relay, go:internal/stems | - |
+| 1309 | PASS | go:internal/stemsd, test_worker.py | - |
+| 1310 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1311 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1312 | PASS | go:pkg/deemixclient, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1313 | PASS | test_s13_audio_guards.c | - |
+| 1314 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1315 | PASS | go:pkg/deemixclient, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1316 | PASS | test_data_bundle.py, test_dvsd.c | - |
+| 1317 | PASS | test_drive_stems.py | - |
+| 1318 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1319 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1320 | PASS | test_dvs_change.c, test_dvs_inputs.c | - |
+| 1321 | PASS | test_ui_mod.py, test_dvs_motion.c, test_dvs_route.c, test_dvsd.c | - |
+| 1322 | PASS | test_official_bug_sites.py | - |
+| 1323 | PASS | test_preview_deck.py | - |
+| 1324 | PASS | test_engine_connect_ask.py | - |
+| 1325 | PASS | test_ui_mod.py | - |
+| 1326 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1327 | PASS | go:pkg/stagelinq, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1328 | PASS | test_dvs_needle.c | - |
+| 1329 | PASS | test_dvs_change.c | - |
+| 1330 | PASS | test_preview_deck.py | - |
+| 1331 | PASS | test_track_turns.py, test_track_turns.c | - |
+| 1332 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1333 | PASS | go:internal/cli, go:pkg/dbhealer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1334 | PASS | test_layer_colours.c | - |
+| 1335 | PASS | go:pkg/webui, test_engine_connect_ask.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1336 | PASS | test_layer_colours.c | - |
+| 1337 | PASS | go:pkg/webui, test_auto_mix_ui.py, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1338 | PASS\* | test_ui_mod.py, test_rt_budget.c, test_rt_callback.c, test_stem_fx.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1339 | PASS\* | test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1340 | CHECK | - | - |
+| 1341 | PASS | test_launcher_drive.py, test_drive_stems.py | - |
+| 1342 | PASS | go:pkg/prolink | - |
+| 1343 | PASS | go:pkg/prolink | - |
+| 1344 | PASS | go:pkg/prolink | - |
+| 1345 | PASS | go:pkg/prolink | - |
+| 1346 | CHECK | - | - |
+| 1347 | CHECK | - | - |
+| 1348 | PASS | go:pkg/bridge, go:pkg/dbhealer, go:pkg/enginedb | - |
+| 1349 | PASS | test_dvs_scratch_site.py, test_platter_join.py, test_ui_mod.py, test_dvs_rest.c, test_dvs_route.c, test_dvsd.c | + deck step (recorded when the row shipped; not repeated in this release) |
+| 1350 | PASS | test_ui_mod.py | - |
+| 1351 | PASS | test_ui_mod.py | - |
+| 1352 | PASS | test_ui_mod.py | - |
+| 1353 | PASS | go:pkg/prolink | - |
+| 1354 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1355 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1356 | PASS | go:pkg/prolink | - |
+| 1357 | PASS | test_computer_mode_start.sh | - |
+| 1358 | PASS | go:pkg/webui, test_ui_mod.py, test_dvs_why.c, test_dvsd.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1359 | PASS | go:pkg/webui, test_beat_place.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1360 | PASS | go:pkg/prolink, go:pkg/webui, test_link_follow.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1361 | PASS | go:pkg/prolink, test_link_follow.py | - |
+| 1362 | PASS | go:pkg/analyzer, go:pkg/webui, test_play_along.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1363 | PASS | test_play_along.c | - |
+| 1364 | PASS | go:pkg/analyzer | - |
+| 1365 | PASS | go:pkg/webui, test_play_along.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1366 | PASS | go:pkg/webui, test_play_along.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1367 | PASS | go:pkg/analyzer | - |
+| 1368 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1369 | PASS | go:pkg/webui, test_remote_hint_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1370 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1371 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1372 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1373 | PASS | go:internal/soundfile, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1374 | PASS | go:internal/cli, go:pkg/dbhealer | - |
+| 1375 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1376 | PASS | test_auto_mix_ui.py | - |
+| 1377 | PASS | test_ui_mod.py, test_stems_import_only.c | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release) |
+| 1378 | PASS | go:pkg/mods, test_mods.py | - |
+| 1379 | PASS | go:pkg/bridge, go:pkg/webui, test_ui_mod.py, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1380 | PASS | go:pkg/bridge | - |
+| 1381 | PASS | go:pkg/bridge | - |
+| 1382 | PASS | go:pkg/bridge | - |
+| 1383 | PASS | go:pkg/bridge | - |
+| 1384 | CHECK | - | - |
+| 1385 | CHECK | - | - |
+| 1386 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 1387 | PASS | go:pkg/prolink, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1388 | PASS | go:pkg/bridge | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release) |
+| 1389 | PASS | test_stem_fx_hook.c | - |
+| 1390 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1391 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1392 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1393 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1394 | PASS | test_auto_mix_ui.py | - |
+| 1395 | PASS | test_auto_mix_ui.py | - |
+| 1396 | PASS | go:pkg/webui, test_auto_mix_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1397 | PASS | test_az04_hook.c, test_stems_feature.c | - |
+| 1398 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1399 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1400 | PASS | test_field_guard.c | - |
+| 1401 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1402 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1403 | PASS | go:pkg/mods, test_mods.py | - |
+| 1404 | PASS | go:internal/soundfile | - |
+| 1405 | PASS | test_dvs_route.c, test_dvs_run.c, test_dvs_slip.c, test_dvs_dust.c | - |
+| 1406 | PASS | test_song_reader.c, test_mixer_inputs.c, test_dsp_smooth.c | - |
+| 1407 | PASS | test_rt_callback.c, test_mixer_inputs.c | - |
+| 1408 | PASS | go:pkg/webui, test_rest_hidden_waveforms.c, test_screen_gap.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1409 | PASS | test_ui_mod.py | - |
+| 1410 | PASS | go:pkg/bridge, go:pkg/webui, test_rekordbox_list_link.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1411 | PASS | go:pkg/webui, test_rekordbox_list_link.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1412 | PASS | test_rekordbox_list_link.c | - |
+| 1413 | CHECK | - | - |
+| 1414 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1415 | PASS | test_show_linked_player.py | - |
+| 1416 | PASS | test_rekordbox_browse.c | - |
+| 1417 | PASS | test_announce_ready.c | - |
+| 1418 | PASS | go:pkg/deemixclient, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1419 | PASS | go:pkg/webui, test_folder_stems.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1420 | PASS | test_keylock_curve.c, test_keylock_grid.c | - |
+| 1421 | PASS | go:pkg/enginedb, go:pkg/offsetengine, go:pkg/serato, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1422 | PASS | go:pkg/webui, test_stems_manager_qml.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1423 | PASS | test_stems_manager_qml.py | - |
+| 1424 | PASS | test_console_drive_menus.py | - |
+| 1425 | PASS | go:pkg/webui, test_ui_mod.py, test_mic_fx_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1426 | PASS | test_mic_fx_hook.c | - |
+| 1427 | PASS | go:pkg/webui, test_stems_manager_qml.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1428 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1429 | PASS\* | test_stem_fx.c, test_stem_fx_hook.c | stem-fx-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1430 | PASS | test_ui_mod.py | - |
+| 1431 | PASS | test_keylock_curve.c, test_rt_budget.c, test_rt_callback.c, test_keylock_grid.c | - |
+| 1432 | PASS | go:pkg/bridge, go:pkg/rekordbox | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release) |
+| 1433 | PASS | go:pkg/bridge, go:pkg/enginedb | - |
+| 1434 | PASS | go:pkg/bridge | - |
+| 1435 | PASS | go:pkg/webui, test_console_drive_menus.py, test_console_folder_browse.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1436 | PASS | go:pkg/enginedb | - |
+| 1437 | PASS | test_auto_mix_ui.py | - |
+| 1438 | PASS | go:pkg/webui, test_ui_mod.py, test_auto_mix_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1439 | PASS | go:pkg/webui, test_auto_mix_ui.py, test_rt_budget.c, test_rt_callback.c, test_auto_mix.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1440 | PASS | test_auto_mix_ui.py | - |
+| 1441 | PASS | test_ui_mod.py | - |
+| 1442 | PASS | go:pkg/webui, tidal-stems-sandbox.sh, test_stems_carry.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1443 | PASS | go:pkg/webui, test_auto_mix_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1444 | PASS | go:pkg/webui, test_auto_mix.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1445 | PASS | go:pkg/webui, test_auto_mix_ui.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1446 | PASS | go:pkg/webui, test_stems_streamed_delete_qml.py, tidal-stems-sandbox.sh | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1447 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1448 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1449 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1450 | PASS | test_rt_budget.c, test_rt_callback.c, test_s13_audio_guards.c | - |
+| 1451 | PASS | go:pkg/webui, test_rekordbox_stage.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1452 | PASS | tidal-stems-sandbox.sh, test_stems_carry_hook.c | - |
+| 1453 | PASS | go:pkg/webui, tidal-stems-sandbox.sh, test_stems_carry.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1454 | PASS | go:pkg/enginedb, go:pkg/webui, test_az04_hook.c, test_stems_feature.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1455 | PASS | test_auto_mix_ui.py | - |
+| 1456 | PASS | test_auto_mix_ui.py | - |
+| 1457 | PASS | test_auto_mix_ui.py | - |
+| 1458 | PASS | test_knob_back.py, test_ui_monkey.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release) |
+| 1459 | PASS | test_keyboard_letters.py | - |
+| 1460 | PASS\* | test_ui_mod.py, test_start_stems.py | start-stems.sh: not part of suites.py; not rerun on the final tree |
+| 1461 | PASS | go:pkg/webui, test_stems_track_screen_qml.py | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1462 | PASS | test_dvs_change.c, test_dvs_decoder.c, test_dvs_motion.c, test_dvs_needle.c, test_dvs_rest.c, test_dvs_spin.c, test_dvs_tempo.c | - |
+| 1463 | PASS | test_dvs_change.c, test_dvs_inputs.c, test_dvs_route.c, test_dvs_rt.c, test_dvsd.c | - |
+| 1464 | PASS\* | test_cue_light.py, test_mixer_inputs.c, test_rt_callback.c | dvs-sandbox.sh: not part of suites.py; not rerun on the final tree |
+| 1465 | PASS | go:pkg/webui, test_data_bundle.py, test_release_manifest.py, test_release_version_strings.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1466 | PASS | go:cmd/enginex-installer | - |
+| 1467 | PASS | go:pkg/dbhealer | - |
+| 1468 | PASS | go:pkg/dbhealer | - |
+| 1469 | PASS | go:pkg/dbhealer | - |
+| 1470 | PASS | go:pkg/webui, test_ui_mod.py, test_playlist_buttons.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1471 | PASS | test_playlist_buttons.py | - |
+| 1472 | PASS | test_playlist_buttons.py | - |
+| 1473 | PASS | test_ui_mod.py | - |
+| 1474 | PASS | test_rootfs_overlay.sh | - |
+| 1475 | PASS | go:internal/qmlpage | - |
+| 1476 | PASS | test_restart_keys.py | - |
+| 1477 | PASS | test_restart_keys.py | - |
+| 1478 | PASS | test_auto_gain_headroom.c, test_mixer_inputs.c | - |
+| 1479 | PASS | test_dsp_smooth.c | - |
+| 1480 | PASS | test_auto_gain_headroom.c | - |
+| 1481 | PASS | test_px_stock_controls.c | - |
+| 1482 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1483 | PASS | test_song_numbers_qml.py | - |
+| 1484 | PASS | test_song_numbers_qml.py | - |
+| 1485 | PASS | go:pkg/mods, test_mods.py | - |
+| 1486 | PASS | go:pkg/dbhealer | - |
+| 1487 | PASS | go:pkg/dbhealer, test_edisksd_hook.c | - |
+| 1488 | PASS | test_stems_home.c | - |
+| 1489 | PASS | go:pkg/bridge, test_edisksd_hook.c | - |
+| 1490 | PASS | go:pkg/bridge | - |
+| 1491 | PASS | test_fx_ms.c, test_px_off_golden.c, test_cfx_first_repeat.c, test_color_fx_hook.c, test_color_fx_new.c | - |
+| 1492 | PASS | test_auto_gain_headroom.c | - |
+| 1493 | PASS | test_song_numbers_qml.py | - |
+| 1494 | PASS | test_az04_hook.c, test_stems_feature.c | - |
+| 1495 | PASS | go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1496 | PASS | go:pkg/mods, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1497 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1498 | PASS\* | test_ui_mod.py, test_az04_hook.c, test_sclive_aux.c, test_hook_features.c | sound-check.sh: not part of suites.py; not rerun on the final tree |
+| 1499 | PASS | test_link_socket.c | - |
+| 1500 | PASS | go:pkg/webui, test_ui_mod_issue314.py, test_edisksd_hook.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1501 | PASS | go:pkg/webui, test_ui_mod_issue314.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1502 | PASS | go:pkg/enginedb | - |
+| 1503 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1504 | PASS | go:pkg/dbhealer | - |
+| 1505 | PASS | test_auto_gain_headroom.c, test_mixer_inputs.c, test_trackgain.c | - |
+| 1506 | PASS | test_live_stems.c | - |
+| 1507 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1508 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1509 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1510 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1511 | PASS | go:pkg/providers | - |
+| 1512 | PASS | test_auto_mix_ui.py | - |
+| 1513 | PASS | test_auto_mix_ui.py | - |
+| 1514 | PASS | test_auto_mix_ui.py | - |
+| 1515 | PASS | test_auto_mix_ui.py | - |
+| 1516 | PASS | test_auto_mix_ui.py | - |
+| 1517 | PASS | test_live_stems.c | - |
+| 1518 | PASS | go:pkg/bridge, go:pkg/webui, test_rekordbox_stage.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1519 | PASS | test_trackgain.c | - |
+| 1520 | PASS | go:internal/lazyre | - |
+| 1521 | PASS\* | test_data_bundle.py, test_rootfs_overlay.sh | gen2-start-sandbox.sh: not part of suites.py; not rerun on the final tree; test_gen2_systemd_activate.sh: boots a real systemd; not rerun on the final tree |
+| 1522 | PASS | test_recording_result.py | - |
+| 1523 | PASS | go:internal/stems | - |
+| 1524 | PASS | test_hold_echo_off.c | - |
+| 1525 | PASS | test_filter_endstop.c | - |
+| 1526 | PASS | test_ui_mod.py | - |
+| 1527 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1528 | PASS | go:internal/stems, go:pkg/webui, test_ui_mod.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1529 | PASS | test_ui_mod.py | - |
+| 1530 | PASS | test_live_stems_hook.c | - |
+| 1531 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1532 | PASS | go:pkg/webui, test_unicode_like.c | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1533 | PASS | test_boot_anim.py | - |
+| 1534 | PASS | go:pkg/webui | real-deck step OWED (row new or changed in 5.4.0.6; no deck run in this release); TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1535 | PASS | test_keylock_grid.c | - |
+| 1536 | PASS | go:pkg/bridge | - |
+| 1537 | PASS | go:pkg/dbhealer | - |
+| 1538 | PASS | go:pkg/bridge | - |
+| 1539 | PASS | go:pkg/bridge | - |
+| 1540 | PASS | go:pkg/bridge | - |
+| 1541 | PASS | go:pkg/bridge | - |
+| 1542 | PASS | go:pkg/bridge | - |
+| 1543 | PASS | go:pkg/dbhealer | - |
+| 1544 | PASS | go:pkg/analyzer | - |
+| 1545 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1546 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1547 | PASS | go:pkg/bridge, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1548 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1549 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1550 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1551 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1552 | PASS | test_dvs_decoder.c | - |
+| 1553 | PASS | test_dvs_why.c | - |
+| 1554 | PASS | test_screen_gap.c | - |
+| 1555 | PASS | go:pkg/dbhealer | - |
+| 1556 | PASS | go:pkg/dbhealer | - |
+| 1557 | PASS | go:pkg/bridge | - |
+| 1558 | PASS | go:pkg/bridge | - |
+| 1559 | PASS | go:pkg/bridge | - |
+| 1560 | PASS | go:pkg/bridge | - |
+| 1561 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1562 | PASS | go:pkg/bridge | - |
+| 1563 | PASS | go:pkg/analyzer, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1564 | PASS | test_mixer_inputs.c | - |
+| 1565 | PASS | go:internal/cli, go:pkg/enginedb | - |
+| 1566 | PASS | go:pkg/dbhealer | - |
+| 1567 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1568 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1569 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1570 | PASS | go:pkg/bridge | - |
+| 1571 | PASS | test_rekordbox_list_link.c | - |
+| 1572 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1573 | PASS | go:pkg/dbhealer | - |
+| 1574 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1575 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1576 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1577 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1578 | PASS | go:pkg/analyzer | - |
+| 1579 | PASS | go:pkg/deemixclient, go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1580 | PASS | go:pkg/providers, go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1581 | PASS | go:internal/soundfile | - |
+| 1582 | PASS | go:internal/soundfile | - |
+| 1583 | PASS | go:pkg/providers | - |
+| 1584 | PASS | go:pkg/providers | - |
+| 1585 | PASS | go:pkg/dbhealer | - |
+| 1586 | PASS | go:pkg/bridge | - |
+| 1587 | PASS | go:pkg/enginedb | - |
+| 1588 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1589 | PASS | go:pkg/prolink | - |
+| 1590 | PASS | test_ui_mod.py | - |
+| 1591 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1592 | PASS | go:pkg/webui, test_console_folder_browse.py | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1593 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1594 | PASS | test_cache_budget.c | - |
+| 1595 | PASS | test_stem_fx_hook.c | - |
+| 1596 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1597 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1598 | PASS | go:internal/stems | - |
+| 1599 | PASS | test_song_numbers_qml.py | - |
+| 1600 | PASS | test_song_numbers_qml.py | - |
+| 1601 | PASS | test_stems_streamed_delete_qml.py | - |
+| 1602 | PASS | test_edisksd_hook.c | - |
+| 1603 | PASS | test_az04_hook.c, test_stems_carry_hook.c, test_stems_feature.c | - |
+| 1604 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1605 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1606 | PASS | test_rekordbox_list_link.c | - |
+| 1607 | PASS | test_rekordbox_list_link.c | - |
+| 1608 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1609 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1610 | PASS | go:internal/cli | - |
+| 1611 | PASS | go:internal/qmlpage | - |
+| 1612 | PASS | test_auto_mix_ui.py | - |
+| 1613 | PASS | test_auto_mix.c | - |
+| 1614 | PASS | test_drive_stems.py, test_launcher_drive.py, test_launcher_mac.py | - |
+| 1615 | PASS | test_launcher_mac.py | - |
+| 1616 | PASS | test_release_version_strings.py | - |
+| 1617 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1618 | PASS | test_start_stems.py | - |
+| 1619 | PASS | test_show_linked_player.py | - |
+| 1620 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1621 | PASS | test_battery_power_opt.sh | - |
+| 1622 | PASS | test_computer_mode_start.sh | - |
+| 1623 | PASS | test_az04_hook.c | - |
+| 1624 | PASS | test_auto_mix_ui.py | - |
+| 1625 | PASS | test_auto_mix_ui.py | - |
+| 1626 | PASS | test_ui_mod_issue314.py | - |
+| 1627 | PASS | test_ui_mod.py, test_link_follow.py | - |
+| 1628 | PASS | test_ui_mod_issue314.py | - |
+| 1629 | PASS | test_beat_place.py | - |
+| 1630 | PASS | test_ui_mod.py, test_battery_power_opt.sh | - |
+| 1631 | PASS | test_stems_manager_qml.py | - |
+| 1632 | PASS | go:internal/stems | - |
+| 1633 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1634 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1635 | PASS | test_stems_track_screen_qml.py | - |
+| 1636 | PASS | test_ui_mod.py | - |
+| 1637 | PASS | go:pkg/analyzer | - |
+| 1638 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1639 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1640 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1641 | PASS | go:cmd/enginex-installer | - |
+| 1642 | PASS | test_start_stems.py | - |
+| 1643 | PASS | test_launcher_python.py, test_start_stems.py | - |
+| 1644 | PASS | go:pkg/prolink | - |
+| 1645 | PASS | go:pkg/dbhealer | - |
+| 1646 | PASS | test_auto_mix_ui.py | - |
+| 1647 | PASS | test_auto_mix_ui.py | - |
+| 1648 | PASS | go:internal/audioheader | - |
+| 1649 | PASS | go:pkg/id3tag, go:pkg/serato, go:pkg/traktor | - |
+| 1650 | PASS | test_backend.sh | - |
+| 1651 | PASS | go:internal/stems | - |
+| 1652 | PASS | test_official_backend.py | - |
+| 1653 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1654 | PASS | go:pkg/enginedb | - |
+| 1655 | PASS | go:cmd/enginex-relay | - |
+| 1656 | PASS | go:cmd/enginex-relay | - |
+| 1657 | PASS | test_avdec_mixed.py | - |
+| 1658 | PASS | go:pkg/rekordbox | - |
+| 1659 | PASS | go:internal/apfsro | - |
+| 1660 | PASS | go:pkg/id3tag, go:pkg/serato, go:pkg/traktor | - |
+| 1661 | PASS | go:pkg/djay | - |
+| 1662 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1663 | PASS | go:pkg/enginedb | - |
+| 1664 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1665 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1666 | PASS | test_auto_mix_ui.py | - |
+| 1667 | PASS | test_mixer_inputs.c | - |
+| 1668 | PASS | test_mixer_inputs.c | - |
+| 1669 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1670 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1671 | PASS | go:pkg/bridge | - |
+| 1672 | PASS | test_dvs_start.c | - |
+| 1673 | PASS | test_link_follow.py | - |
+| 1674 | PASS | go:pkg/webui | TestShadowFetchPerfTimesOut failed once next to other tests and passed by itself |
+| 1675 | PASS | go:cmd/enginex-installer | - |
+| 1676 | PASS | go:internal/stemsd | - |
