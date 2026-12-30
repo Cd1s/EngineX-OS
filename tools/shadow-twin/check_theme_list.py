@@ -34,6 +34,21 @@ LIST = """
 """
 
 
+# The theme draws the pitch value itself, not as Engine's SpeedInfo: any text of that shape that a DJ can see.
+PITCH = "typeof o.text === 'string' && /^[+-]?[0-9]+[.][0-9][0-9]%%$/.test(o.text) && o.width > 0 && o.visible"
+PITCHES = """
+ const out = []; const go = o => { if (!o || o.visible === false || o.opacity === 0) return; if (""" + PITCH.replace("%%", "%") + """) out.push([o.text, box(o)]); for (const c of o.children || []) go(c) };
+ go(top); return JSON.stringify(out);
+"""
+OWN_VALUE = "find(top, o => " + PITCH.replace("%%", "%") + " && Number(o.text.replace('%', '')) !== 0)"
+DECK = "JSON.stringify({speed: root.rtTr('/Engine/Deck1/Speed').value, glides: root.scGlideActive(1), on: root.scGlideToOriginal})"
+
+
+def bare(text: str) -> str:
+    """A name without its spaces: a line of the log that wraps loses one."""
+    return text.replace(" ", "")
+
+
 class Theme(check_mod_screens.Screens):
     taken = 0
     begin = check_open_decks.OpenDecks.begin
@@ -89,10 +104,12 @@ class Theme(check_mod_screens.Screens):
             over = [n for n in s["names"] if n[1][2] > s["head"][2] + 1 or n[1][0] < s["head"][0] - 1]
             self.say(not over, "every column name lies inside its row", over)
             self.say(s["rows"][0]["box"][1] >= s["head"][3] - 1, "the first song starts below the names", [s["head"], s["rows"][0]["box"]])
-            words = {n[0].split(" ")[0]: n[1] for n in s["names"]}
+            words = {bare(n[0]).rstrip("▲▼"): n[1] for n in s["names"]}
             r = s["rows"][0]
-            for col, value in (("BPM", r["bpm"]), ("Key", r["key"])):
+            for col, value in (("BPM", r["bpm"]), ("Key", r["key"]), ("Time", next((x[0] for x in r["texts"] if ":" in x[0]), ""))):
                 at = next((t[1] for t in r["texts"] if t[0] == value and value), None)
+                if col == "Time" and col not in words:
+                    continue  # 3.2.0 has no name there
                 if at and col in words:
                     print(f"      column {col}: the name at x {words[col][0]}-{words[col][2]}, the value {value!r} at x {at[0]}-{at[2]}", flush=True)
                     self.say(at[0] < words[col][2] + 12 and words[col][0] - 12 < at[2], f"the name {col} stands over its values", [words[col], at])
@@ -112,18 +129,22 @@ class Theme(check_mod_screens.Screens):
             self.browse()
             self.say(not self.look()["load"], "the load buttons are gone after the load", self.look()["load"])
         # sorting by a column
-        for col, key in (("BPM", "bpm"), ("Key", "key"), ("Track", "song")):
+        for col, key in (("BPM", "bpm"), ("Key", "key"), ("Track", "song"), ("Time", "length")):
             for turn in (1, 2):
+                was = self.look()
+                if col not in [bare(n[0]).rstrip("▲▼") for n in was["names"]]:
+                    print("      no column", col, flush=True)
+                    break
+                want = 1 if was["role"] == key and was["order"] == 0 else 0  # a tap on the column that is sorted already turns the order round
                 s = self.column(col)
-                values = [r[key] for r in s["rows"]]
+                values = [r.get(key, "") for r in s["rows"]]
                 num = [float(v) for v in values if v.replace(".", "", 1).isdigit()]
-                ok = s["role"] == key and s["order"] == turn - 1
-                self.say(ok, f"{col}, tap {turn}: Engine sorts by {s['role']}, {'up' if s['order'] == 0 else 'down'}", {"touched": s["touched"], "role": s["role"], "order": s["order"]})
+                ok = s["role"] == key and s["order"] == want
+                self.say(ok, f"{col}, tap {turn}: Engine sorts by {s['role']}, {'up' if s['order'] == 0 else 'down'}", {"touched": s["touched"], "role": s["role"], "order": s["order"], "before": [was["role"], was["order"]]})
                 if key == "bpm" and len(num) > 1:
-                    self.say(num == sorted(num, reverse=turn == 2), f"{col}, tap {turn}: the list is in that order: {num}", values)
-                shown = [n[0] for n in s["names"]]
-                arrow = " ▲" if s["order"] == 0 else " ▼"
-                self.say(any(n == col + arrow for n in shown), f"{col}, tap {turn}: the arrow says so: {shown}", shown)
+                    self.say(num == sorted(num, reverse=want == 1), f"{col}, tap {turn}: the list is in that order: {num}", values)
+                shown = [bare(n[0]) for n in s["names"]]
+                self.say(col + ("▲" if s["order"] == 0 else "▼") in shown and sum(n[-1] in "▲▼" for n in shown) == 1, f"{col}, tap {turn}: the arrow says so: {shown}", shown)
         self.picture("sorted")
         # the pitch value: hold it, and the tempo glides back (only with the switch on)
         self.ask("POST", "/v1/enginex/ui?glideToOriginal=true&glideRate=5")
@@ -140,14 +161,28 @@ class Theme(check_mod_screens.Screens):
             time.sleep(1.5)
             twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = false; 'decks'")
             time.sleep(0.8)
-            values = twin.evj(SIDE, check_glide.VALUES)
             twin.ev(SIDE, "(() => { const t = root.rtTr('/Engine/Deck1/Speed'); t.softValue = 0.35; t.value = 0.35 })(); 'speed'")
             time.sleep(0.8)
-            hit = twin.evj(SIDE, page.FINGER % (check_glide.VALUE % 1, "press"))
-            time.sleep(1.35)
-            glides = twin.evj(SIDE, "JSON.stringify({glides: root.scGlideActive(1), on: root.scGlideToOriginal})")
-            twin.evj(SIDE, page.FINGER % (check_glide.VALUE % 1, "release"))
-            self.say(bool(hit) and glides["glides"], f"{view}: holding the pitch value of deck 1 glides back to 0 %", {"touched": hit, **glides, "values": values["at"]})
+            seen = self.js(PITCHES)
+            stock = bool(twin.evj(SIDE, check_glide.VALUES)["at"])
+            value = check_glide.VALUE % 1 if stock else OWN_VALUE
+            hit = self.finger(value, 1.35)
+            now = twin.evj(SIDE, DECK)
+            self.say(bool(hit) and now["glides"], f"{view}: holding the pitch value of deck 1 lets it glide", {"touched": hit, **now, "seen": seen, "stock": stock})
+            if now["glides"]:
+                end = time.monotonic() + 40
+                while time.monotonic() < end and twin.evj(SIDE, DECK)["glides"]:
+                    time.sleep(0.3)
+                now = twin.evj(SIDE, DECK)
+                self.say(now["speed"] == 0.5 and not now["glides"], f"{view}: it ends at exactly 0 %", now)
+                twin.ev(SIDE, "(() => { const t = root.rtTr('/Engine/Deck1/Speed'); t.softValue = 0.35; t.value = 0.35 })(); 'speed'")
+                time.sleep(0.8)
+                self.finger(value, 1.35)
+                time.sleep(0.4)
+                self.finger(value, 0.08)
+                time.sleep(0.4)
+                now = twin.evj(SIDE, DECK)
+                self.say(not now["glides"] and 0.35 < now["speed"] < 0.5, f"{view}: a tap stops it where it is", now)
             twin.ev(SIDE, "root.scGlideCancel(1); 'stop'")
             self.picture("deck-" + view)
         new = {k: n for k, n in self.complaints().items() if k not in plain}
