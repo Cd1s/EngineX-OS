@@ -215,6 +215,28 @@ func syncBesideACDJ(t *testing.T, four bool) {
 	if d := off(); math.Abs(d-want) > 15 {
 		t.Errorf("PLAY with SYNC on: %.1f ms beside the CDJ's beat, %.0f expected; told %+v", d, want, o)
 	}
+	// A busy unit: the report of a PLAY waits, and the CDJ's next beat is heard before the answer is made.
+	plays = false
+	run(time.Now())
+	report(syncBeat, false)
+	time.Sleep(1700 * time.Millisecond) // no jump follows another at once
+	for f := 0.0; f < .4 || f > .5; {   // the CDJ is in the middle between two beats
+		time.Sleep(3 * time.Millisecond)
+		f = math.Mod(leadAt(time.Now()), 1)
+	}
+	at0, plays = time.Now(), true
+	s.shadow.mu.Lock()
+	go func() {
+		time.Sleep(time.Duration((math.Ceil(leadAt(at0))-leadAt(at0))*60/leadBPM*float64(time.Second)) + 60*time.Millisecond)
+		s.shadow.mu.Unlock()
+	}()
+	if o = report(syncBeat, false); o == nil {
+		t.Fatal("PLAY with SYNC on while the unit is busy, and nothing is said")
+	}
+	obey(o)
+	if d := off(); math.Abs(d-want) > 15 {
+		t.Errorf("PLAY with SYNC on, a beat heard meanwhile: %.1f ms beside the CDJ's beat, %.0f expected; told %+v", d, want, o)
+	}
 	// Keep the page's last applied order across two fresh stream-sync followers.
 	jumped = 0
 	for restart := range 2 {

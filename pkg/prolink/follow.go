@@ -71,12 +71,14 @@ func (l *leadLine) heard(now time.Time, inBar int, track, pitch float64) {
 	l.pos = math.Mod(l.pos-off*max(take, 1/float64(l.agreed))+4, 4)
 }
 
-// beatIn is where the player is in its bar at now; not known before it has said a few beats, nor when it says none any more.
+// beatIn is where the player is in its bar at now; not known before it has said a few beats, nor when it says none any more. now is when our deck's report
+// came: on a busy unit a beat can be heard before the answer to it is made, and then lies ahead. It was taken for the place at now, and a deck of ours that
+// was started with SYNC on went up to a whole beat beside the CDJ.
 func (l *leadLine) beatIn(now time.Time) (pos float64, ok bool) {
 	if l == nil || l.agreed < leadSure || l.bpm <= 0 || now.Sub(l.beat).Seconds() > 2.5*60/l.bpm {
 		return 0, false
 	}
-	return math.Mod(l.pos+max(0, now.Sub(l.at).Seconds())*l.bpm/60, 4), true
+	return around(l.pos+now.Sub(l.at).Seconds()*l.bpm/60-2, 4) + 2, true
 }
 
 // around is v in the middle of a ring that is n long: -n/2 <= v < n/2.

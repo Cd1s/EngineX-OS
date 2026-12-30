@@ -195,6 +195,23 @@ func TestABarAHalfAndTwiceTheTempo(t *testing.T) {
 	}
 }
 
+// An answer to our deck is worked out for the moment its report came. A beat of the CDJ that is heard while it is worked out is later than that: the CDJ was
+// so much in front of that beat, and not on it.
+func TestABeatThatIsHeardMeanwhileLiesAhead(t *testing.T) {
+	var l leadLine
+	at := time.UnixMilli(1_700_000_000_000)
+	for n := range 9 { // the last one begins a bar
+		l.heard(at.Add(time.Duration(n)*468750*time.Microsecond), n%4, 128, 0)
+	}
+	last := at.Add(8 * 468750 * time.Microsecond)
+	for _, ago := range []float64{0, 1, 40, 297, 468.75, 900} { // ms
+		pos, ok := l.beatIn(last.Add(-time.Duration(ago * float64(time.Millisecond))))
+		if want := -ago * 128 / 60000; !ok || pos < 0 || pos >= 4 || math.Abs(around(pos-want, 4)) > 0.001 {
+			t.Errorf("%.2f ms before the last beat: at %.3f of the bar (%v), want %.3f", ago, pos, ok, math.Mod(want+4, 4))
+		}
+	}
+}
+
 func TestTheDeckGoesOnWhenTheCDJIsNotHeard(t *testing.T) {
 	b := newBeside(t, 124, 128, 0, 0.2)
 	b.run(8 * time.Second)
