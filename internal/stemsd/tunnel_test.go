@@ -343,3 +343,95 @@ func TestAnAddressThatNobodyKnowsIsNotCalledAWayToThisComputer(t *testing.T) {
 		time.Sleep(50 * time.Millisecond) // the stand-in ends
 	}
 }
+
+// Discussion 554: a new address came to exist only after minutes. The window had given up by then and advised a new start, which begins the wait anew.
+func TestTheWindowSaysWhenTheAddressWorks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	look, later, lookup, patience, blocked := tunnelLook, tunnelLookLater, tunnelLookup, tunnelPatience, tunnelBlocked
+	defer func() {
+		tunnelLook, tunnelLookLater, tunnelLookup, tunnelPatience, tunnelBlocked = look, later, lookup, patience, blocked
+	}()
+	tunnelLook, tunnelLookLater, tunnelPatience, tunnelBlocked = 5*time.Millisecond, 5*time.Millisecond, 60*time.Millisecond, 20*time.Millisecond
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho '2026-12-30T19:42:27Z INF |  https://some-words-here.trycloudflare.com  |' >&2\nexec sleep 60\n"
+	if err := os.WriteFile(filepath.Join(bin, "cloudflared"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	var exists, offline atomic.Bool
+	tunnelLookup = func(context.Context, string) error {
+		switch {
+		case exists.Load():
+			return nil
+		case offline.Load():
+			return errors.New("the network is down")
+		}
+		return &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); time.Sleep(50 * time.Millisecond) }()
+	var window written
+	if err := openTunnel(ctx, t.TempDir(), homeBackend(), &window, sayTunnel(&window)); err != nil {
+		t.Fatal(err)
+	}
+	until := func(want string) string {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !strings.Contains(window.String(), want); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%q does not come:\n%s", want, window.String())
+			}
+		}
+		return window.String()
+	}
+	if got := until("Leave this window open: it says here when the address works."); strings.Contains(got, "works now") || strings.Contains(got, "start it once more") {
+		t.Errorf("before it exists:\n%s", got)
+	}
+	time.Sleep(200 * time.Millisecond) // more than one more round of looking
+	if n := strings.Count(window.String(), "can't be found yet"); n != 1 {
+		t.Errorf("said %d times", n)
+	}
+	offline.Store(true)
+	time.Sleep(200 * time.Millisecond)
+	if strings.Contains(window.String(), "works now") {
+		t.Errorf("nobody could be asked, and it says that the address works:\n%s", window.String())
+	}
+	exists.Store(true)
+	until("The address above works now")
+	time.Sleep(100 * time.Millisecond)
+	if got := window.String(); strings.Count(got, "works now") != 1 || strings.Count(got, "some-words-here") != 1 {
+		t.Errorf("one address, and once that it works:\n%s", got)
+	}
+}
+
+// Cloudflare refuses whoever asks for too many addresses. Asking again after five seconds makes that longer.
+func TestARefusedTunnelWaitsLonger(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	again, refused := tunnelAgain, tunnelRefused
+	defer func() { tunnelAgain, tunnelRefused = again, refused }()
+	tunnelAgain, tunnelRefused = 5*time.Millisecond, 30*time.Second
+	bin, notes := t.TempDir(), t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\necho x >> %s/asked\necho '2026-12-30T18:00:00Z ERR Error unmarshaling QuickTunnel response: error code: 1015 error=\"invalid character\" status_code=\"429 Too Many Requests\"' >&2\nexit 1\n", notes)
+	if err := os.WriteFile(filepath.Join(bin, "cloudflared"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); time.Sleep(50 * time.Millisecond) }()
+	var window written
+	if err := openTunnel(ctx, t.TempDir(), homeBackend(), &window, sayTunnel(&window)); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(window.String(), "the next try is in 30s"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the window says:\n%s", window.String())
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if asked, _ := os.ReadFile(filepath.Join(notes, "asked")); strings.Count(string(asked), "x") != 1 {
+		t.Errorf("asked %d times", strings.Count(string(asked), "x"))
+	}
+}

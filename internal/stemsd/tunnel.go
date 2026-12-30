@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
@@ -33,7 +34,9 @@ var (
 	tunnelAddress   = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 	tunnelAgain     = 5 * time.Second      // from its end to its next start; twice as long each time, five minutes at most
 	tunnelOld       = 180 * 24 * time.Hour // Cloudflare serves a program for a year after it came out
+	tunnelRefused   = time.Minute          // at least, when Cloudflare says that too many addresses were asked for
 	tunnelLook      = 2 * time.Second      // from one look for the address to the next
+	tunnelLookLater = 10 * time.Second     // once the window has said that nobody knows it yet
 	tunnelPatience  = 90 * time.Second     // for an address that does not exist yet
 	tunnelBlocked   = 15 * time.Second     // for one that this network does not let us ask about
 	tunnelLookup    = askCloudflare
@@ -197,8 +200,14 @@ func openTunnel(ctx context.Context, dir string, b *stems.Backend, log io.Writer
 		wait := tunnelAgain
 		for {
 			began := time.Now()
+			early := false // the address stands in the window already, before it can be used
 			err := runTunnel(ctx, program, "http://"+ln.Addr().String(), func(address string, known bool) {
+				if early && known {
+					fmt.Fprint(log, tunnelWorksNow)
+					return
+				}
 				if say(address, password); !known {
+					early = true
 					fmt.Fprint(log, tunnelUnknown)
 				}
 			})
@@ -208,7 +217,12 @@ func openTunnel(ctx context.Context, dir string, b *stems.Backend, log io.Writer
 			if time.Since(began) > 10*time.Minute {
 				wait = tunnelAgain
 			}
-			fmt.Fprintf(log, "EngineX OS: the tunnel ended (%v); it starts again in %s, with another address\n", err, wait)
+			if err != nil && strings.Contains(err.Error(), "429") {
+				wait = max(wait, tunnelRefused)
+				fmt.Fprintf(log, "EngineX OS: Cloudflare gives out no new address at the moment, too many were asked for. Leave this window open: the next try is in %s\n", wait)
+			} else {
+				fmt.Fprintf(log, "EngineX OS: the tunnel ended (%v); it starts again in %s, with another address\n", err, wait)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -259,8 +273,11 @@ func askCloudflare(ctx context.Context, host string) error {
 	return err
 }
 
-// runTunnel runs Cloudflare's program until it ends, and says its address as soon as it can be used, or that nobody knows it.
+// runTunnel runs Cloudflare's program until it ends, and says its address as soon as it can be used. When that takes long it says it before (known: false), and
+// once more when it can: on 30 December 2026 five new addresses came to exist after four to thirteen minutes.
 func runTunnel(ctx context.Context, program, to string, say func(address string, known bool)) error {
+	var looking sync.WaitGroup
+	defer looking.Wait() // no word about an address after its tunnel has ended
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, "tunnel", "--no-autoupdate", "--url", to)
@@ -281,11 +298,23 @@ func runTunnel(ctx context.Context, program, to string, say func(address string,
 		}
 		if a := tunnelAddress.FindString(line); a != "" && !said && a != "https://api.trycloudflare.com" {
 			said = true
-			go func() {
-				if known := tunnelKnown(ctx, a); ctx.Err() == nil {
-					say(a, known)
+			looking.Go(func() {
+				lookup, later := tunnelLookup, tunnelLookLater
+				known := tunnelKnown(ctx, a)
+				if ctx.Err() != nil {
+					return
 				}
-			}()
+				for say(a, known); !known; { // only a yes counts from here on, not a network that doesn't let the question through
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(later):
+					}
+					if known = lookup(ctx, strings.TrimPrefix(a, "https://")) == nil; known {
+						say(a, true)
+					}
+				}
+			})
 		}
 	}
 	io.Copy(io.Discard, out) // a line that is too long ends the scanner, not the program
@@ -297,9 +326,14 @@ func runTunnel(ctx context.Context, program, to string, say func(address string,
 }
 
 // tunnelUnknown stands below an address that Cloudflare gave out and does not know. From the evening of 29 December 2026 on that was every new one for hours.
+// It said "close the window and start it once more": that begins the wait anew, and Cloudflare refuses whoever asks for too many (discussion 554).
 const tunnelUnknown = `  This address can't be found yet, so a unit does not get through to this computer. That lies with
-  Cloudflare's free service, not with your network or the password. Leave this window open and try the
-  address again later. If it still doesn't work then, close the window and start it once more.
+  Cloudflare's free service, not with your network or the password, and can take ten minutes or more.
+  Leave this window open: it says here when the address works. A new start only begins the wait anew.
+
+`
+
+const tunnelWorksNow = `  The address above works now: your unit gets through to this computer.
 
 `
 
