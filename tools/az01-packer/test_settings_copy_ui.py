@@ -271,6 +271,57 @@ assert.equal(scCopyLoadStage, 2);
         subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_always_no_answers_every_drive_and_not_only_the_first_issue618(self):
+        """Engine asks at each drive that has a profile. `show` is bound to the question's state as in LoadPreferencesDialog.qml, and Qt drops a change that a
+        binding causes while it is being evaluated: an answer given in there left `show` at true, and nobody answered the second question."""
+        script = r'''
+const assert = require('assert');
+const Prompt = {No: 1, Yes: 2, AcceptRole: 3};
+let later = [], loops = 0, state = false, evaluating = false, posts = 0;
+const Qt = {callLater: f => later.push(f)};
+const flush = () => { while (later.length) later.shift()(); };
+const loadPreferenceDialog = {show: false, messageText: 'Load?'}, pQuitting = false, subItem = null, loadPreferences = () => { throw Error('loaded') };
+function evaluate() { // Qt: one evaluation at a time; a change from within is a binding loop, and is dropped
+    if (evaluating) { loops++; return }
+    evaluating = true;
+    if (loadPreferenceDialog.show !== state) { loadPreferenceDialog.show = state; onShowChanged(loadPreferenceDialog.show) }
+    evaluating = false;
+}
+const pShow = {translator: {get state() { return state }, set state(v) { if (v !== state) { state = v; evaluate() } }}};
+const pFinshedLoadingProfile = {translator: {state: false}};
+const scT = s => s, scCopyEscape = s => s, scCopySummary = () => '', scCopyCapture = () => ({native: {}}), scCopyCurrentDrive = () => '/media/Stick';
+const scCopyNotice = m => { throw Error(m) }, scCopyRequest = () => { throw Error('asked the service') };
+const PlanckGUI = {views: {prompts: {post: () => { posts++; return {finished: {connect: () => {}}} }}}};
+let scCopyState = {operation: {}}, scCopyReturning = false, scCopyReturnUntil = 0, scCopyUSBLoading = false, scCopyAutoUSB = false;
+PROMPT_FN
+const root = {scProfileLoadMode: 'always_no', scCopyUSBPrompt};
+function onShowChanged(show) {
+    if (show && !pQuitting) {
+ASK
+        throw Error('the official question, although ours is there');
+    }
+}
+for (let drive = 1; drive <= 4; drive++) {
+    pShow.translator.state = true;
+    flush();
+    assert.equal(state, false, 'the question of drive ' + drive + ' stays open');
+    assert.equal(loadPreferenceDialog.show, false, 'after drive ' + drive);
+}
+assert.equal(loops, 0); assert.equal(posts, 0);
+// a question that is gone before it could be answered is not answered
+pShow.translator.state = true; pShow.translator.state = false; pFinshedLoadingProfile.translator.state = false; flush();
+assert.equal(pFinshedLoadingProfile.translator.state, false);
+'''.replace("PROMPT_FN", with_extras("scCopyUSBPrompt")).replace("ASK", self.build_packs().LOAD_PROFILE_ASK)
+        subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+    @staticmethod
+    def build_packs():
+        spec = importlib.util.spec_from_file_location("build_packs_618", BUILD)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_source_allows_only_after_its_own_prompt(self):
         script = r'''
 const assert=require('assert'); let finish, actions=[], captured=0, scCopySeenIncoming='';

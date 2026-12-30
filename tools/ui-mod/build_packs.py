@@ -15246,6 +15246,17 @@ ABOUT_ACCESS_CODE_ROW = (
     "		onClicked: root.scConsoleSecretToggle(\"code\")\n"
     "	}")
 
+# Engine's question whether to load a drive's profile, handed on to scCopyUSBPrompt. Not from within the change that asks: `show` is bound to the question's
+# state, and "Always No" took the question back in there. Qt drops such a change ("Binding loop detected"), `show` stayed true, and the next question found
+# nobody: open, on no screen, and Engine ignores VIEW while a question is open (#618). SOURCE on a player still works then.
+LOAD_PROFILE_ASK = """            if (typeof root !== "undefined" && root && root.scCopyUSBPrompt) {
+                Qt.callLater(function() {
+                    if (loadPreferenceDialog.show) root.scCopyUSBPrompt(loadPreferenceDialog, pShow, pFinshedLoadingProfile, function() { loadPreferences() }, subItem)
+                })
+                return
+            }
+"""
+
 PROFILE_LOAD_ENTRY = """
         EntryBase.ListEntry {
             text: "Load Profile Prompt"
@@ -28312,7 +28323,7 @@ def edits(dev: bool):
         ("    signal loadPreferences()\n", "    signal loadPreferences()\n    property bool scCopyIncludeAvailable: false\n    property bool scCopyInclude: true\n"),
         ("        Row {\n", "        Column {\n            spacing: 12\n            Row {\n"),
         ("            spacing: 20\n            anchors.verticalCenter: parent.verticalCenter\n", "            spacing: 20\n"),
-        ("        if (show && !pQuitting) {\n", "        if (show && !pQuitting) {\n            if (typeof root !== \"undefined\" && root && root.scCopyUSBPrompt) {\n                root.scCopyUSBPrompt(loadPreferenceDialog, pShow, pFinshedLoadingProfile, function() { loadPreferences() }, subItem)\n                return\n            }\n"),
+        ("        if (show && !pQuitting) {\n", "        if (show && !pQuitting) {\n" + LOAD_PROFILE_ASK),
     ]
     # Close the nested stock Row before adding the optional companion switch.
     out[dialog].append(("        }\n    }\n\n    readonly property bool show:",
