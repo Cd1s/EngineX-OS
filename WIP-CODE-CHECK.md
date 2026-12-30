@@ -1,6 +1,6 @@
-# Code check, work in progress
+# Code check before 5.4.0.6, finished
 
-This branch holds the next version with all repairs of the code check as they stand at this moment. It is not finished, not everything in it has been checked, and it is no release. The finished part is the branch `test/next11-1`; the list for people is issue #610.
+The check is closed and 5.4.0.6 is released with every repair of it: the code is in `main`. This branch stays as the record of the work and gets nothing new. The list for people is issue #610.
 
 | No. | State | Kind | Place | What |
 | --- | --- | --- | --- | --- |
@@ -159,8 +159,10 @@ This branch holds the next version with all repairs of the code check as they st
 | 153 | repaired | bug | `tools/stems/worker.py (whole songs)` | **The Stems of a whole song could arrive damaged when the computer writes them out in two pieces.** It has never been seen. 5.4.0.5 r10 does this, too. |
 | 154 | repaired | neighbour (repair 1507) | `pkg/webui/relocate.go:60-130` | **"Find moved songs" does not notice an exchange of drives while it works**, when the order comes without saying which drive was meant. |
 | 155 | repaired | bug | `pkg/enginedb/pending.go:525` | **A corrected place of a song that waits for its drive was thrown away when the drive could not be read for a moment.** |
+| 156 | repaired | bug | `pkg/webui/system_admin.go` | **In the Web Console, a network drive could be given any folder of the unit as its place, and the name of its server went to the mounting program as it was typed.** Only somebody who was signed in to the Web Console could do that. Now its place is a folder of its own beside the drives, and the name of the server is checked. 5.4.0.5 r10 does this, too. |
 | 157 | repaired | bug | `cmd/enginex-relay/main.go:290` | **An expired sign-in page could block new sign-ins from the same network for a minute.** Only for people who run a sign-in server of their own. 5.4.0.5 r10 does this, too. |
 | 158 | repaired | bug | `cmd/enginex-relay/pages.go:134, 169` | **Signing in to Beatport and Deezer did not work on a sign-in server of one's own that lies below another address** (/enginex). 5.4.0.5 r10 does this, too. |
+| 159 | repaired | bug | `cmd/enginex-relay/decks.go:199` | **The page of a login relay showed the address of a unit as a link without looking at it.** This concerns only people who run a relay of their own (`enginex-relay`). Somebody who knew its password could put a script there that ran in the owner's browser. Now only web addresses are kept and shown, also of those saved before. If you run a relay, please update it. 5.4.0.5 r10 does this, too. |
 | 160 | repaired | bug | `tools/avdec/enginex-avdec.c:348` | **A song whose sound format changes in the middle could be analysed wrongly from there on.** 5.4.0.5 r10 does this, too. |
 | 161 | repaired | bug | `pkg/webui/tidal_gateway.go (internalTrackID)` | **Of two entries for one and the same file in the unit's own library the newer one was taken, also when the older one was meant.** It has not been seen on a unit. |
 | 162 | not true | bug | `internal/shadowmount/mount_linux.go:184` | **The size of a Mac drive (APFS) is asked for in a way that fails on the 32-bit models.** The program that does it is only on the PRIME 4 G2 and the SYSTEM ONE, and there the question is right. The other models read Mac drives in another way. |
