@@ -127,6 +127,7 @@ func TestShadowPositionFeedNamesTheSourceDeck(t *testing.T) {
 	shadowPositionFeedPath = filepath.Join(t.TempDir(), "feed")
 	defer func() { shadowPositionFeedPath = old }()
 	s := &Server{shadow: newShadowState()}
+	defer s.shadow.stopCopyWorkers() // the lane asks for the peer's file, and the next test sets how long that waits
 	post := func(body string) []byte {
 		t.Helper()
 		w := httptest.NewRecorder()
