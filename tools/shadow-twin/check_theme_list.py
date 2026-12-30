@@ -153,6 +153,8 @@ class Theme(check_mod_screens.Screens):
             self.load(deck - 1, deck)
             self.play(deck)
         for view in ("2deck", "4deck", "vertical"):
+            self.ask("POST", "/v1/enginex/ui?glideToOriginal=true&glideRate=5")
+            time.sleep(0.4)
             try:
                 twin.switch_view_one(SIDE, view)
             except Exception as e:  # noqa: BLE001
