@@ -705,6 +705,42 @@ static int alsa_path_ends_with_sound(const char *path) {
     return len >= 6u && path[len - 6u] == '/' && alsa_ascii_eq_ci(path + len - 5u, "sound");
 }
 
+/* ALSA's list of the sound cards: " 1 [Audio          ]: USB-Audio - PRIME 4 Audio", and a line with where it is. Is this the card of that name?
+ * -1: no card has it, or there is no list. */
+static const char *alsa_cards_path = "/proc/asound/cards";
+static int alsa_card_is_called(unsigned long number, const char *name) {
+    FILE *f = fopen(alsa_cards_path, "r");
+    if (!f) return -1;
+    char line[160];
+    int any = 0, is = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *end, *at = strstr(line, "]: ");
+        const unsigned long n = strtoul(line, &end, 10);
+        if (end == line || !at || !(at = strstr(at, " - "))) continue;
+        at += 3;
+        at[strcspn(at, "\n")] = '\0';
+        if (strcmp(at, name)) continue;
+        any = 1;
+        is |= n == number;
+    }
+    fclose(f);
+    return any ? is : -1;
+}
+
+/* A PRIME 4's own sound card is a USB one, "PRIME 4 Audio", and Engine looks for that name. Its number is 0 unless another USB device was ready sooner when
+ * the unit was switched on: with a lighting controller at the socket it was 1, and no turntable was heard (discussion 565). */
+static int prime4_own_card(const char *board_code, const char *name) {
+    if (!name || !dvs_rt_is_prime4(board_code)) return 0;
+    const char *p = alsa_ascii_prefix_ci(name, "plughw:") ? name + 7 : alsa_ascii_prefix_ci(name, "hw:") ? name + 3 : "";
+    if (*p >= '0' && *p <= '9') {
+        char *end;
+        const unsigned long number = strtoul(p, &end, 10);
+        const int is = *end && strcmp(end, ",0") ? 0 : alsa_card_is_called(number, "PRIME 4 Audio");
+        if (is >= 0) return is;
+    }
+    return dvs_rt_is_prime4_capture_name(board_code, name);
+}
+
 static int alsa_card_index_is_internal_dac(const char *card_num, const char *board_code) {
     char id_path[256], id[64];
     int n = snprintf(id_path, sizeof id_path, "%s/card%s/id",
@@ -1495,7 +1531,7 @@ static void hook_scratch_fill(void *self, uint32_t frames) {
     if ((__atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED) & bit) == 0u) __atomic_fetch_or(&dvs_scratch_decks, bit, __ATOMIC_RELAXED);
 }
 
-#define DVS_CAPTURE_REFUSAL_PATH "/run/enginex-dvs-capture-refused"
+static const char *dvs_refusal_path = "/run/enginex-dvs-capture-refused"; /* what the page says when no turntable can be heard */
 struct dvs_open_diag {
     void *pcm;
     char name[96];
@@ -1514,18 +1550,37 @@ static unsigned dvs_format_bytes(int format) {
 }
 
 static void dvs_diag_refusal_file(const char *reason) {
-    if (!reason || !*reason || !strcmp(reason, "accepted")) {
-        (void)unlink(DVS_CAPTURE_REFUSAL_PATH);
+    char tmp[128];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", dvs_refusal_path);
+    if (n <= 0 || (size_t)n >= sizeof tmp) return;
+    if (!*reason) {
+        (void)unlink(dvs_refusal_path);
         return;
     }
-    char tmp[sizeof DVS_CAPTURE_REFUSAL_PATH + 8u];
-    int n = snprintf(tmp, sizeof tmp, "%s.tmp", DVS_CAPTURE_REFUSAL_PATH);
-    if (n <= 0 || (size_t)n >= sizeof tmp) return;
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     fprintf(f, "%s\n", reason);
-    if (fclose(f) == 0) (void)rename(tmp, DVS_CAPTURE_REFUSAL_PATH);
+    if (fclose(f) == 0) (void)rename(tmp, dvs_refusal_path);
     else (void)unlink(tmp);
+}
+
+/* Two may have a reason: a deck that has no input, and the unit's own input as Engine opened it last. Switching DVS on told the page about the decks and
+ * wiped the other one, so it said no more than "No input in use" while the journal knew why (discussion 565). */
+static char dvs_refused_decks[256], dvs_refused_input[96];
+static pthread_mutex_t dvs_refused_mu = PTHREAD_MUTEX_INITIALIZER;
+static void dvs_refused(char *whose, size_t size, const char *reason) {
+    pthread_mutex_lock(&dvs_refused_mu);
+    snprintf(whose, size, "%s", reason);
+    dvs_diag_refusal_file(dvs_refused_decks[0] ? dvs_refused_decks : dvs_refused_input);
+    pthread_mutex_unlock(&dvs_refused_mu);
+}
+
+/* A sound card's input that is not taken. What Engine opens beside the one in use, the socket to a computer and Bluetooth are no news for the page. */
+static void dvs_input_refused(const void *pcm, const char *name, const char *reason) {
+    const uintptr_t own = __atomic_load_n(&dvs_capture_pcm, __ATOMIC_ACQUIRE);
+    if ((own && own != (uintptr_t)pcm) || !strncmp(reason, "board=", 6)) return;
+    if ((alsa_ascii_prefix_ci(name, "hw:") || alsa_ascii_prefix_ci(name, "plughw:")) && !alsa_ascii_contains_ci(name, "uac2gadget"))
+        dvs_refused(dvs_refused_input, sizeof dvs_refused_input, reason);
 }
 
 static unsigned dvs_board_pair_capacity(const char *board_code) {
@@ -1545,7 +1600,7 @@ static void dvs_publish_deck_refusals(void) {
         used += (size_t)n;
     }
     buf[used] = '\0';
-    dvs_diag_refusal_file(buf);
+    dvs_refused(dvs_refused_decks, sizeof dvs_refused_decks, buf);
 }
 
 /* #333, #506: which stereo pair each deck reads. On PRIME 4 / PRIME 4+ a deck starts on the pair of its own input and,
@@ -1828,12 +1883,13 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
             break;
         }
     }
+    const char *log_name = slot && slot->name[0] ? slot->name : (name ? name : "");
+    if (!accepted) dvs_input_refused(pcm, log_name, reason ? reason : "unknown");
     if (slot && slot->logged) {
         pthread_mutex_unlock(&dvs_diag_mu);
         return;
     }
     if (slot) slot->logged = 1;
-    const char *log_name = slot && slot->name[0] ? slot->name : (name ? name : "");
     unsigned need_channels = dvs_required_capture_channels(__atomic_load_n(&dvs_ring.packed_aux_mic, __ATOMIC_RELAXED) ? DVS_BOARD_PACKED_AUX_MIC : DVS_BOARD_STEREO);
     if (accepted) {
         fprintf(stderr, "engine-ui-hook: DVS capture open name=%s channels=%u format=%d rate=%u access=%d accepted pairs=",
@@ -1861,8 +1917,6 @@ static void dvs_diag_hw_params(void *pcm, const char *name, unsigned rate, unsig
                 log_name, channels, format, rate, access, reason ? reason : "unknown");
     }
     fflush(stderr);
-    if (accepted) dvs_diag_refusal_file("");
-    else if (reason) dvs_diag_refusal_file(reason);
     pthread_mutex_unlock(&dvs_diag_mu);
 }
 
@@ -1876,9 +1930,9 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     if (out_board_mode) *out_board_mode = bm;
 
     if (alsa_ascii_prefix_ci(name, "bt")) return 0;
-    /* JC11/JC11S stock Engine passes hw:0 for the card whose label is
+    /* JC11/JC11S stock Engine passes hw:<number> for the card whose label is
      * "PRIME 4 Audio". It is the eight-channel internal interface, despite
-     * ALSA labelling card 0 as USB-Audio. UAC2Gadget remains denied below. */
+     * ALSA labelling it as USB-Audio. UAC2Gadget remains denied below. */
     static const char *const deny[] = {
         "bluealsa", "bluetooth", "loopback", "null", "dummy", "dmix", "dsnoop",
         "display", "controller", "usb"
@@ -1886,8 +1940,7 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     for (size_t i = 0; i < sizeof deny / sizeof *deny; i++)
         if (alsa_ascii_contains_ci(name, deny[i])) return 0;
 
-    if (dvs_rt_is_prime4_capture_name(board_code, name))
-        return 1;
+    if (prime4_own_card(board_code, name)) return 1;
 
     const char *p = NULL;
     if (alsa_ascii_prefix_ci(name, "hw:")) p = name + 3;
@@ -1930,7 +1983,7 @@ static int dvs_pcm_is_capture_name(const char *name, int *out_board_mode) {
     if (alsa_card_index_is_internal_dac(card, board_code)) return 1;
     /* All-in-one card 0 whose sysfs id is a vendor name (e.g. "PRIME 4 Audio")
      * instead of the board code, provided it is not on the deny list. */
-    if (idx == 0ul) {
+    if (idx == 0ul && !dvs_rt_is_prime4(board_code)) {
         char id_path[256], id[64];
         int n = snprintf(id_path, sizeof id_path, "%s/card0/id",
                          alsa_sysfs_sound_root ? alsa_sysfs_sound_root : "/sys/class/sound");
@@ -2050,6 +2103,7 @@ static void dvs_pcm_record_capture(void *pcm, const char *name, unsigned rate, u
     __atomic_store_n(&dvs_capture_meta, meta, __ATOMIC_RELEASE);
     __atomic_store_n(&dvs_capture_pcm, (uintptr_t)pcm, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&alsa_dac_write_mu);
+    dvs_refused(dvs_refused_input, sizeof dvs_refused_input, "");
 }
 
 static void dvs_pcm_forget_capture(void *pcm) {
@@ -2223,11 +2277,11 @@ static int mi_block(const struct alsa_pcm_info *info) {
     return info->access_ok && info->channels == MI_CH && info->format == DVS_ALSA_FMT_S32_LE && info->frame_bytes == 4u * MI_CH;
 }
 
-/* Engine sets a stream up. The PRIME 4s' own output is a USB sound card there ("hw:0", id "Audio"), which alsa_pcm_is_dac_name does not take for a built-in one. */
+/* Engine sets a stream up. The PRIME 4s' own output is a USB sound card there (id "Audio"), which alsa_pcm_is_dac_name does not take for a built-in one. */
 static void mi_note_output(void *pcm, const char *name, unsigned rate, unsigned channels, int format, int access, int is_playback) {
     char board[32] = "";
     const int form = channels == MI_CH && format == DVS_ALSA_FMT_S32_LE && access == 3 && sc_phono_rate_supported(rate);
-    const int ours = is_playback && alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4_capture_name(board, name);
+    const int ours = is_playback && alsa_read_trimmed_line(product_code_path, board, sizeof board) && prime4_own_card(board, name);
     if (ours) MI_SET(mi_other, form ? 0 : (int)(channels << 8 | ((unsigned)format & 0xffu)));
     if (ours && form) {
         mi_opened(&mi);
@@ -2394,6 +2448,8 @@ int snd_pcm_open(void **pcm, const char *name, int stream, int mode) {
  * one ("PRIME 4 Audio"), which alsa_pcm_is_dac_name leaves out, and Auto-Gain and the limiter took 96 kHz for its 44.1 (#506). A player has its
  * display and its panel as cards of their own, so there only the DAC counts. */
 static int alsa_pcm_is_main_output(const char *name) {
+    char board[32] = "";
+    if (alsa_read_trimmed_line(product_code_path, board, sizeof board) && dvs_rt_is_prime4(board)) return prime4_own_card(board, name);
     return alsa_pcm_is_dac_name(name) || (name && !player_board() && (alsa_ascii_eq_ci(name, "hw:0") || alsa_ascii_eq_ci(name, "hw:0,0")));
 }
 

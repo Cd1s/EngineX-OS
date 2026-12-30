@@ -306,6 +306,7 @@ static void write_file(const char *path, const char *text) {
     assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
 }
 
+static const char *own_card = "hw:0"; /* what Engine opens: its own sound card, in and out */
 static void start(const char *dir, const char *board) {
     static char code[300], path[300];
     snprintf(code, sizeof code, "%s/product-code", dir);
@@ -319,8 +320,8 @@ static void start(const char *dir, const char *board) {
     hw.way = 2; hw.noise = 2e-5; engine_t = hw.played = capture_t = 0; half_n = 0; heard_mix = 1; engine_hears_input = 0; clock_ms += 100000;
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     dvs_refresh_deck_bindings(board, 4u);
-    dvs_pcm_record_capture(&in_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
-    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    dvs_pcm_record_capture(&in_pcm, own_card, FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+    mi_note_output(&out_pcm, own_card, FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
     look();
 }
 static void stop(void) { dvs_pcm_forget_capture(&in_pcm); mi_out = 0; }
@@ -1371,6 +1372,51 @@ static void test_cue_after_a_silent_hand_back(const char *dir) {
     assert(ok);
 }
 
+/* Discussion 565: a lighting controller at a PRIME 4's USB socket was ready before the unit's own sound card, which then was number 1. Engine finds it by its
+ * name; the hook took number 0 only, and neither CH3 nor CH4 was heard. The list is ALSA's, as such a unit has it. */
+static void test_another_card_is_number_0(const char *dir) {
+    static const char first[] = " 0 [One            ]: USB-Audio - SoundSwitch Control One\n                      SoundSwitch SoundSwitch Control One at usb-ff540000.usb-1.1, full speed\n",
+        own[] = " 1 [Audio          ]: USB-Audio - PRIME 4 Audio\n                      DENON DJ PRIME 4 Audio at usb-ff500000.usb-1.3.1, high speed\n"
+                " 2 [Surface        ]: USB-Audio - PRIME 4 Control Surface\n                      DENON DJ PRIME 4 Control Surface at usb-ff500000.usb-1.3.2, full speed\n";
+    static const char *const names[] = {"hw:1", "hw:1,0"}, *const others[] = {"hw:0", "hw:0,0", "hw:2", "hw:10", "hw:1,1", "hw:UAC2Gadget"};
+    static int other_pcm;
+    char list[300], both[sizeof first + sizeof own];
+    snprintf(list, sizeof list, "%s/cards", dir);
+    snprintf(both, sizeof both, "%s%s", first, own);
+    write_file(list, both);
+    const char *const real = alsa_cards_path;
+    alsa_cards_path = list;
+    for (unsigned k = 0; k < 4u; k++) {
+        own_card = names[k & 1u];
+        start(dir, k < 2u ? "JC11" : "JC11S");
+        assert(dvs_capture_pcm == (uintptr_t)&in_pcm && mi_out == (uintptr_t)&out_pcm);
+        engine_sets_up();
+        dvs_on(12);
+        run(4000);
+        assert(mi_change.state == MI_SECOND && mi_ch3 == DVS_CH3_USED && fabs(out.now - MI_LOW) < .006);
+        hw.tone3 = .2; hw.tone4 = .1;
+        memset(peak, 0, sizeof peak);
+        run(500);
+        assert(peak[1] > 6000 && peak[1] < 6700 && peak[2] > 3000 && peak[2] < 3400); /* both records reach the decks */
+        no_harm("own card is number 1", FADE);
+        stop();
+        for (unsigned i = 0; i < sizeof others / sizeof *others; i++) { /* the device that came first, and all else */
+            dvs_pcm_record_capture(&other_pcm, others[i], FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
+            mi_note_output(&other_pcm, others[i], FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+            assert(!dvs_capture_pcm && !mi_out);
+        }
+    }
+    /* A list that cannot be read, or without the card: number 0, as until now. */
+    own_card = "hw:0";
+    for (unsigned k = 0; k < 2u; k++) {
+        if (k) (void)unlink(list); else write_file(list, first);
+        start(dir, "JC11");
+        assert(dvs_capture_pcm == (uintptr_t)&in_pcm && mi_out == (uintptr_t)&out_pcm);
+        stop();
+    }
+    alsa_cards_path = real;
+}
+
 int main(void) {
     char dir[] = "/tmp/mixer-inputs-XXXXXX";
     assert(mkdtemp(dir));
@@ -1408,6 +1454,7 @@ int main(void) {
     test_levels_by_the_minute();
     test_written_by_the_settings_poll(dir);
     test_other_units(dir);
+    test_another_card_is_number_0(dir);
     puts("PRIME 4 / PRIME 4+: CH3 and CH4 for DVS, never too loud, no click, always back, other units untouched: PASS");
     return 0;
 }

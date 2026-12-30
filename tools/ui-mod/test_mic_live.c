@@ -42,7 +42,8 @@ static int fake_get_rate(const void *params, unsigned *rate, int *dir) {
     (void)params; *rate = fake_rate; *dir = 0; return 0;
 }
 static int fake_get_fmt(const void *params, int *fmt) { (void)params; *fmt = SC_PHONO_FMT_S32_LE; return 0; }
-static int fake_get_ch(const void *params, unsigned *ch) { (void)params; *ch = 2u; return 0; }
+static unsigned fake_channels = 2u;
+static int fake_get_ch(const void *params, unsigned *ch) { (void)params; *ch = fake_channels; return 0; }
 static int fake_get_access(const void *params, int *access) { (void)params; *access = 3; return 0; }
 static int fake_fmt_width(int fmt) { (void)fmt; return 32; }
 
@@ -313,6 +314,87 @@ static void test_rate_of_the_output(const char *product) {
     set_product(product, "JC11\n");
 }
 
+static int page_says(const char *path, const char *want) { /* what the Web Console is told about the turntables' input */
+    char line[300] = "";
+    (void)alsa_read_trimmed_line(path, line, sizeof line);
+    if (strcmp(line, want)) printf("the page is told \"%s\", not \"%s\"\n", line, want);
+    return !strcmp(line, want);
+}
+static void opens(void *pcm, const char *name, unsigned channels) {
+    fake_pcm_name = name;
+    fake_channels = channels;
+    assert(snd_pcm_hw_params(pcm, NULL) == 0);
+}
+
+/* Discussion 565: another USB device has number 0 and the PRIME 4's own sound card number 1. The rate of the sound is that of the unit's own output all the
+ * same; and an input that is not taken says why on the page for as long as that is so, also after DVS was switched on. */
+static void test_a_prime4_card_with_another_number(const char *product) {
+    static int in, out, other;
+    static const char own[] = " 0 [One            ]: USB-Audio - SoundSwitch Control One\n                      SoundSwitch\n 1 [Audio          ]: USB-Audio - PRIME 4 Audio\n                      DENON DJ\n";
+    char dir[] = "/tmp/enginex-test-number-XXXXXX", list[96], page[96];
+    assert(mkdtemp(dir));
+    snprintf(list, sizeof list, "%s/cards", dir);
+    snprintf(page, sizeof page, "%s/refused", dir);
+    const char *const old_list = alsa_cards_path, *const old_page = dvs_refusal_path;
+    const unsigned old_rate = master_rate;
+    alsa_cards_path = list;
+    dvs_refusal_path = page;
+    set_product(product, "JC11\n");
+    set_product(list, own);
+    dvs_pcm_forget_capture(NULL);
+
+    static const struct { const char *name; unsigned rate, want; } plays[] = {{"hw:1", 44100, 44100}, {"hw:0", 48000, 12345}, {"hw:1,0", 44100, 44100}, {"hw:UAC2Gadget", 48000, 12345}};
+    fake_is_input = 0;
+    for (size_t i = 0; i < sizeof plays / sizeof *plays; i++) {
+        master_rate = 12345u;
+        fake_rate = plays[i].rate;
+        opens(&out, plays[i].name, 8u);
+        if (master_rate != plays[i].want) printf("%s: %u\n", plays[i].name, master_rate);
+        assert(master_rate == plays[i].want);
+    }
+
+    fake_is_input = 1;
+    fake_rate = 44100u;
+    opens(&in, "hw:1", 8u);
+    assert(dvs_capture_pcm == (uintptr_t)&in && page_says(page, ""));
+    opens(&other, "hw:UAC2Gadget", 8u); /* the socket to a computer: Engine opens it as well, and no turntable is there */
+    opens(&other, "hw:0", 2u);
+    assert(dvs_capture_pcm == (uintptr_t)&in && page_says(page, ""));
+    assert(snd_pcm_close(&in) == 0 && !dvs_capture_pcm);
+
+    opens(&other, "hw:UAC2Gadget", 8u);
+    opens(&other, "null", 2u);
+    assert(page_says(page, ""));
+    opens(&in, "hw:3", 8u); /* a card that is not the unit's own */
+    assert(!dvs_capture_pcm && page_says(page, "name=hw:3"));
+    dvs_requested_modes[3] = 1;
+    dvs_refresh_deck_bindings("JC11", 0u); /* DVS is switched on: this wiped it */
+    assert(page_says(page, "name=hw:3"));
+    dvs_refresh_deck_bindings("JC11", 1u); /* a deck without an input comes first, */
+    assert(page_says(page, "deck4:pair3-unavailable(capture_pairs=1)"));
+    dvs_requested_modes[3] = 0;
+    dvs_refresh_deck_bindings("JC11", 0u); /* and then the other one is still there */
+    assert(page_says(page, "name=hw:3"));
+    opens(&in, "hw:1", 8u);
+    assert(dvs_capture_pcm == (uintptr_t)&in && page_says(page, ""));
+    assert(snd_pcm_close(&in) == 0);
+
+    set_product(product, "JC16\n"); /* a unit without DVS: nothing to say */
+    opens(&in, "hw:0", 2u);
+    assert(page_says(page, ""));
+    assert(snd_pcm_close(&in) == 0);
+
+    (void)unlink(list);
+    assert(rmdir(dir) == 0);
+    alsa_cards_path = old_list;
+    dvs_refusal_path = old_page;
+    master_rate = old_rate;
+    fake_pcm_name = "hw:JC11";
+    fake_rate = 48000u;
+    fake_channels = 2u;
+    set_product(product, "JC11\n");
+}
+
 int main(void) {
     static char product[] = "/tmp/enginex-test-product-390";
     hook_test_engine = 1;
@@ -333,6 +415,7 @@ int main(void) {
     test_close_race();
     test_stale_master_fallback();
     test_rate_of_the_output(product);
+    test_a_prime4_card_with_another_number(product);
     alsa_pcm_forget_capture(NULL);
     remove(product);
     puts("mic live capture, formats, races, board gate, fallback and the output's rate: PASS");
