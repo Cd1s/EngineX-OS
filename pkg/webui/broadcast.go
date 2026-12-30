@@ -436,14 +436,26 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 
 // BroadcastEnabled reports whether broadcast streaming (or set tracklist on standalone players) is enabled.
 func (s *Server) BroadcastEnabled() bool {
+	enabled, _ := s.deckBroadcastState()
+	return enabled
+}
+
+func (s *Server) deckBroadcastState() (bool, string) {
 	if !s.hasInternalMixer() {
 		_, active := s.TracklistManager().Active()
-		return active
+		return active, "tracklist"
 	}
 	if b := s.loadedBroadcaster(); b != nil {
-		return b.Status().Enabled
+		return b.DeckState()
 	}
-	return s.loadBroadcastConfig().Enabled
+	cfg := s.loadBroadcastConfig()
+	if cfg.ServerURL == "" {
+		return cfg.Enabled, "unconfigured"
+	}
+	if cfg.Enabled {
+		return true, "connecting"
+	}
+	return false, "off"
 }
 
 // SetBroadcastEnabled toggles broadcast streaming (or standalone set tracklist) and persists the preference.

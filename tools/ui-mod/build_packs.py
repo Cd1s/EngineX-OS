@@ -7036,6 +7036,39 @@ SERVICES_MAIN = """
 	}
 	property string scUpdateText: ""
 	property bool scBroadcastOn: false
+	property bool scBroadcastQuickAccess: false
+	property string scBroadcastState: "unconfigured"
+	property bool scBroadcastStale: false
+	readonly property bool scShowOnAir: scHasMixer && scBroadcastQuickAccess && !scOff("dsp-guards")
+	readonly property color scOnAirColor: scAirColor(scBroadcastOn, scBroadcastState, scBroadcastStale || scAirRejected.running)
+	function scAirColor(on, state, failed) {
+		if (failed) return "#ff5252"
+		if (!on || state === "unconfigured") return "#989fa6"
+		if (state === "live") return "#51e36c"
+		return state === "connecting" ? "#ffcf33" : "#ff5252"
+	}
+	function scToggleOnAir() {
+		if (!scShowOnAir || !scUiLoaded || scUiPending > 0) return
+		if (scBroadcastState === "unconfigured" || (!scBroadcastOn && scPerfBlocksOptional)) {
+			scAirRejected.restart()
+			return
+		}
+		scAirRejected.stop()
+		scCall("broadcast=" + (scBroadcastOn ? 0 : 1), function(reply) {
+			if (!reply || reply.broadcastEnabled === undefined) scAirRejected.restart()
+		})
+	}
+	Timer { id: scAirRejected; interval: 3000 }
+	Timer {
+		id: scAirWatch
+		interval: 9000
+		onTriggered: root.scBroadcastStale = root.scShowOnAir && root.scBroadcastOn
+	}
+	function scAirHeartbeat() {
+		scBroadcastStale = false
+		if (scShowOnAir && scBroadcastOn) scAirWatch.restart()
+		else scAirWatch.stop()
+	}
 	property bool scAutoTracklist: false
 	property var scAudibleSince: ({})
 	property var scReportedTracks: ({})
@@ -9376,7 +9409,12 @@ SERVICES_MAIN = """
 			else if (key === "stemsTarget" && val) scStemsTarget = val
 			else if (key === "stemsQuality") scStemsQuality = val === "high" ? "high" : "standard"
 			else if ((key === "performanceMode" || key === "performance_mode") && ["standard", "club", "minimal", "ultra"].indexOf(val) >= 0) scPerformanceMode = val
-			else if (key === "broadcast") scBroadcastOn = on
+			else if (key === "broadcast") {
+				scBroadcastOn = on
+				scBroadcastState = on ? "connecting" : "off"
+				scBroadcastStale = false
+			}
+			else if (key === "broadcastQuickAccess") scBroadcastQuickAccess = on
 			else if (key === "soundSwitchQuickAccess") scSoundSwitchQuickAccess = on
 			else if (key === "prolinkShare") scProlinkShare = on
 			else if (key === "remoteLoad") scRemoteLoad = on
@@ -9795,6 +9833,7 @@ SERVICES_MAIN = """
 	}
 	function scUiPollReply() {
 		if (scUiPoll.readyState !== 4) return
+		if ((scUiPoll.status === 200 || scUiPoll.status === 304) && typeof scAirHeartbeat === "function") scAirHeartbeat()
 		if (scUiPoll.status === 304) {
 			if (typeof scUiPending !== "undefined" && (scUiPending > 0 || scUiPollGen !== scUiWriteGen)) return
 			if (typeof scUiDigest !== "undefined" && !scUiDigest) {
@@ -10085,6 +10124,9 @@ SERVICES_MAIN = """
 		if (JSON.stringify(v.nas || []) !== JSON.stringify(scNasServers)) scNasServers = v.nas || []
 		if (JSON.stringify(v.linkedServers || []) !== JSON.stringify(scLinkedServers)) scLinkedServers = v.linkedServers || []
 		scBroadcastOn = !!v.broadcastEnabled
+		if (v.broadcastQuickAccess !== undefined) scBroadcastQuickAccess = !!v.broadcastQuickAccess
+		if (v.broadcastState !== undefined) scBroadcastState = String(v.broadcastState)
+		if (typeof scAirHeartbeat === "function") scAirHeartbeat()
 		if (v.autoTracklist !== undefined) scAutoTracklist = !!v.autoTracklist
 		else if (v.auto_tracklist !== undefined) scAutoTracklist = v.auto_tracklist === "1" || v.auto_tracklist === 1 || v.auto_tracklist === true
 		scInstantStems = !!v.instantStems
@@ -10293,6 +10335,7 @@ SERVICES_MAIN = """
 		scBpmDecimals = 2
 		scTracklistWaveform = true
 		scTapWaveformToPreview = false
+		root.scBroadcastQuickAccess = false
 		root.scSoundSwitchQuickAccess = false
 		root.scEqModeBadges = false
 		root.scPlaylistButtons = false
@@ -10344,6 +10387,7 @@ SERVICES_MAIN = """
 			if (key === "browser_dual_column") root.scDualColumn = val === "1"
 			else if (key === "tracklist_waveform") root.scTracklistWaveform = val !== "0" && val !== "false"
 			else if (key === "tap_waveform_preview") root.scTapWaveformToPreview = val === "1" || val.toLowerCase() === "true" // as Go reads it
+			else if (key === "broadcast_quick_access") root.scBroadcastQuickAccess = val === "1" || val === "true"
 			else if (key === "sound_switch_quick_access") root.scSoundSwitchQuickAccess = val === "1" || val === "true"
 			else if (key === "analysis_engine" && (val === "beatgridx" || val === "engine")) root.scAnalyzer = val
 			else if (key === "analyze_playlist") root.scAnalyzeButtons = val === "1"
@@ -11018,7 +11062,7 @@ SERVICES_MAIN = """
 	}
 	Timer {
 		id: scUiPollTimer
-		interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : (!root.scUiLoaded || (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen) || root.scUsbPreparing || root.scPendingTap !== "" || root.scLogin !== "") ? 3000 : (root.scPerformanceMode === "ultra" ? 15000 : 8000)
+		interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : root.scShowOnAir && root.scBroadcastOn ? 2000 : (!root.scUiLoaded || (typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter && PlanckGUI.views.controlCenter.isOpen) || root.scUsbPreparing || root.scPendingTap !== "" || root.scLogin !== "") ? 3000 : (root.scPerformanceMode === "ultra" ? 15000 : 8000)
 		running: true; repeat: true; triggeredOnStart: true
 		onTriggered: {
 			if (root.scAskSoon > 0) root.scAskSoon--
@@ -14480,6 +14524,7 @@ PAUSED_HINT_ENTRY = """
 
 SERVICES_ENTRIES = (PAUSED_HINT_ENTRY + QUALITY_ENTRY + INSTANT_STEMS_ENTRY
     + switch_entry("Live Stream", "scBroadcastOn", "broadcast", '\t\t\tobjectName: "ControlCenter_LiveStream"\n\t\t\tvisible: !root.scOff("dsp-guards")\n')
+    + switch_entry("Live Stream Quick Access", "scBroadcastQuickAccess", "broadcastQuickAccess", '\t\t\tobjectName: "EngineX_BroadcastQuickAccess"\n\t\t\tvisible: root.scHasMixer && !root.scOff("dsp-guards")\n')
     + switch_entry("SoundSwitch Quick Access", "scSoundSwitchQuickAccess", "soundSwitchQuickAccess", '\t\t\tvisible: !!(Config.integrations && Config.integrations.soundSwitch) && root.scBoard !== "JP20" && root.scBoard !== "JP21"\n')
     + """\t\tText {\n\t\t\tvisible: !root.scHasMixer\n\t\t\tLayout.fillWidth: true\n\t\t\tleftPadding: 24; rightPadding: 24\n\t\t\twrapMode: Text.WordWrap\n\t\t\tcolor: "#9a9a9a"\n\t\t\tfont.pixelSize: 16\n\t\t\ttext: "No internal mixer: records shared set tracklist across linked players (:8080)"\n\t\t},\n"""
     + switch_entry("Auto Tracklist on Record", "scAutoTracklist", "autoTracklist", '\t\t\tvisible: root.scHasMixer\n')
@@ -16964,6 +17009,45 @@ MOD_TILES = """
 					onTriggered: scModTile.leaveOut(scModFile.status === Loader.Error ? "it cannot be loaded" : "it is not an item")
 				}
 			}
+		}
+"""
+
+# Only occupy a spare slot at the normal tile size. Exclude our own tile from
+# the count so visibility cannot oscillate when the last free slot is taken.
+ON_AIR_TILE = """
+		Rectangle {
+			id: scAirTile
+			objectName: "ControlCenter_OnAir"
+			width: 256
+			height: 104
+			radius: 16
+			color: Style.surface03Color
+			visible: root.scShowOnAir && scRoom
+			readonly property bool scRoom: {
+				const grid = parent
+				if (!grid || !grid.parent || !scUber) return false
+				const gap = grid.spacing
+				const cols = Math.floor(grid.parent.width / (256 + gap))
+				if (cols < 1) return false
+				let row = 1, col = 0
+				for (let i = 0; i < grid.children.length; ++i) {
+					const cell = grid.children[i]
+					if (cell === scAirTile || !cell.visible || cell.width <= 0) continue
+					const span = Math.min(cols, Math.ceil((cell.width + gap) / (256 + gap)))
+					if (col + span > cols) { ++row; col = 0 }
+					col += span
+				}
+				if (col === cols) ++row
+				return row * (104 + gap) <= scUber.y - grid.y
+			}
+			Text {
+				anchors.centerIn: parent
+				font.pixelSize: 28
+				font.bold: true
+				text: "ON AIR"
+				color: root.scOnAirColor
+			}
+			MouseArea { anchors.fill: parent; onClicked: root.scToggleOnAir() }
 		}
 """
 
@@ -20395,6 +20479,35 @@ class PatchDict(dict):
 
 # #463: read the actual mixer mode, including changes made with SHIFT+CUE.
 # A two-column grid keeps the width constant on four-channel mixers.
+ON_AIR_BUTTON = """            Rectangle {
+                objectName: "StatusBar_OnAir"
+                visible: typeof root !== "undefined" && !!root && !!root.scShowOnAir
+                implicitWidth: 66
+                implicitHeight: 48
+                color: "transparent"
+                Text {
+                    anchors.centerIn: parent
+                    text: "ON AIR"
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: typeof root !== "undefined" && root ? root.scOnAirColor : "#989fa6"
+                }
+                MouseArea { anchors.fill: parent; onClicked: root.scToggleOnAir() }
+            }
+"""
+
+
+def place_on_air(text):
+    # Use the same row as Quantize. On layouts without it, keep the button
+    # next to the existing quick-access slot instead of dropping the stop control.
+    match = re.search(r"(?m)^(?P<i>[ \t]*)(?:\w+\.)?QuantizeButton\s*\{(?:[^{}\n]*\}|.*?^(?P=i)\})[ \t]*\n", text, re.S)
+    if match:
+        return text[:match.end()] + ON_AIR_BUTTON + text[match.end():]
+    if text.count(SOUNDSWITCH_BUTTON) != 1:
+        raise SystemExit("LegacyStatusBar: no unique slot for ON AIR")
+    return text.replace(SOUNDSWITCH_BUTTON, ON_AIR_BUTTON + SOUNDSWITCH_BUTTON)
+
+
 # Quick access to the stock SoundSwitch / Lighting view. A new file cannot be added to the stock resources (only
 # existing files are replaced), so the button is written inline in LegacyStatusBar.
 SOUNDSWITCH_BUTTON = """            Compounds.StatusBarButton {
@@ -21306,7 +21419,7 @@ def edits(dev: bool):
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
             ("        CCContinue {}\n", CONTINUE_TILE),
-            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]).replace("@BLUE_LOW@", BLUE_COLORS["Low"]).replace("@BLUE_MID@", BLUE_COLORS["Mid"]).replace("@BLUE_HIGH@", BLUE_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES),
+            ("		DayModeEnable { }\n", "		DayModeEnable { }\n" + WAVE_TILE.replace("@LOW@", BAND_COLORS["Low"]).replace("@MID@", BAND_COLORS["Mid"]).replace("@HIGH@", BAND_COLORS["High"]).replace("@BLUE_LOW@", BLUE_COLORS["Low"]).replace("@BLUE_MID@", BLUE_COLORS["Mid"]).replace("@BLUE_HIGH@", BLUE_COLORS["High"]) + UPFADER_ECHO_TILE + SYNC_TILE + COLOR_FX_TILE + MOD_TILES + ON_AIR_TILE),
             ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [
@@ -29485,6 +29598,8 @@ def main():
             verify_boot_ready_loader(text)
         for old, new in change:
             text = patch(text, old, new, rel)
+        if rel.endswith("/StatusBar/LegacyStatusBar.qml"):
+            text = place_on_air(text)
         base[rel] = text
     for rel, kind in shadow_targets(a.qrc).items():
         text = base.get(rel)

@@ -500,7 +500,7 @@ window.ENGINEX_INTRO = {
         "items": [
           { "s": "手机或电脑打开的控制页面，用访问码保护", "t": "手機或電腦開啟的控制頁面，用存取碼保護", "e": "The unit's page on phone or computer, with an access code" },
           { "s": "Wi-Fi 传歌：拖进来就存到 U 盘", "t": "Wi-Fi 傳歌：拖進來就存到隨身碟", "e": "Wi-Fi Music Drop onto a stick or the internal drive" },
-          { "s": "一体机直播：局域网收听，或推到 Icecast、Shoutcast", "t": "一體機直播：區域網路收聽，或推到 Icecast、Shoutcast", "e": "Live stream from the all-in-ones: your network, Icecast or Shoutcast" },
+          { "s": "一体机直播：局域网收听，或用 ON AIR 控制 Icecast、Shoutcast 推流", "t": "一體機直播：區域網路收聽，或用 ON AIR 控制 Icecast、Shoutcast 推流", "e": "Live streaming on all-in-ones, with local listening and ON AIR controls for Icecast and Shoutcast" },
           { "s": "录音或直播时自动生成歌单", "t": "錄音或直播時自動產生歌單", "e": "Tracklist written while you record or stream" },
           { "s": "局域网远程加载曲目（需先开启）", "t": "區域網路遠端載入曲目（需先開啟）", "e": "Load tracks from your network (off by default)" },
           { "s": "复制设置到第二台设备，下载日志，SSH", "t": "複製設定到第二台設備，下載日誌，SSH", "e": "Settings copied to a second unit, logs, SSH" },

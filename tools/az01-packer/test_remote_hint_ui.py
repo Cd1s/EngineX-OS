@@ -308,7 +308,7 @@ class RemoteHintSourceTest(unittest.TestCase):
         # A silent deck says it within two seconds, and stops saying it as fast; the screen asks that often only while a song may come in.
         self.assertIn("root.scAskSoon = 4", layer)
         self.assertIn("scSongsCome = !!v.coming", bp.SERVICES_MAIN)
-        self.assertIn("interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : (", bp.SERVICES_MAIN)
+        self.assertIn("interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : root.scShowOnAir && root.scBroadcastOn ? 2000 : (", bp.SERVICES_MAIN)
         self.assertIn("if (root.scAskSoon > 0) root.scAskSoon--", bp.SERVICES_MAIN)  # an unchanged answer is not applied: the count ends by itself
         known = {line.split("\t")[0]: line for line in SOURCE.with_name("i18n.tsv").read_text(encoding="utf-8").splitlines()}
         texts = re.findall(r'"([A-Z][^"]+ [^"]+)"', layer[layer.index("text: ["):])

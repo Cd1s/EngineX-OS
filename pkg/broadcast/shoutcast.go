@@ -382,6 +382,9 @@ func (b *Broadcaster) streamAAC(ctx context.Context, conn net.Conn, feed <-chan 
 				return err
 			}
 			b.bytesSent.Add(int64(len(frame)))
+			if !b.audioSent.Load() {
+				b.audioSent.Store(true)
+			}
 		}
 	}
 }

@@ -1182,7 +1182,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for switch handlers")
     def test_both_bases_follow_external_state_after_clicks_in_all_languages(self):
         expected = {
-            "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scSoundSwitchQuickAccess": "soundSwitchQuickAccess", "scProlinkShare": "prolinkShare",
+            "scBroadcastQuickAccess": "broadcastQuickAccess", "scBroadcastOn": "broadcast", "scAutoTracklist": "autoTracklist", "scInstantStems": "instantStems", "scSoundSwitchQuickAccess": "soundSwitchQuickAccess", "scProlinkShare": "prolinkShare",
             "scMasterLimiter": "masterLimiter",
             "scOutputEq": "outputEq", "scOutputEqBooth": "outputEqBooth",  # #511
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
@@ -3278,6 +3278,7 @@ assert.strictEqual(vfx.enabled, false);
         rows = {
             "Instant Stems": ("scInstantStems", "instantStems", bp.SERVICES_ENTRIES),
             "SoundSwitch Quick Access": ("scSoundSwitchQuickAccess", "soundSwitchQuickAccess", bp.SERVICES_ENTRIES),
+            "Live Stream Quick Access": ("scBroadcastQuickAccess", "broadcastQuickAccess", bp.SERVICES_ENTRIES),
             "Live Stream": ("scBroadcastOn", "broadcast", bp.SERVICES_ENTRIES),
             "Pro DJ Link": ("scProlinkShare", "prolinkShare", bp.SERVICES_ENTRIES),
             "Remote Load (LAN API)": ("scRemoteLoad", "remoteLoad", bp.SERVICES_ENTRIES),

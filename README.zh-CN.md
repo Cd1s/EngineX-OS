@@ -274,7 +274,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 - 手机或电脑打开的控制页面，用访问码保护
 - Wi-Fi 传歌：拖进来就存到 U 盘
-- 一体机直播：局域网收听，或推到 Icecast、Shoutcast
+- 一体机直播：局域网收听，或用 ON AIR 控制 Icecast、Shoutcast 推流
 - 录音或直播时自动生成歌单
 - 局域网远程加载曲目（需先开启）
 - 复制设置到第二台设备，下载日志，SSH

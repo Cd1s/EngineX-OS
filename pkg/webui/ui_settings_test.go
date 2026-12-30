@@ -408,10 +408,19 @@ func TestUIBroadcastSetting(t *testing.T) {
 		t.Fatalf("broadcast default wrong: %+v", v)
 	}
 
+	if code, v := uiPost(t, srv.URL, "broadcastQuickAccess=1"); code != 200 || !v.BroadcastQuickAccess || v.BroadcastEnabled {
+		t.Fatalf("showing the controls must not start a stream: %+v", v)
+	}
+	if _, v := uiPost(t, srv.URL, ""); !v.BroadcastQuickAccess || v.BroadcastEnabled {
+		t.Fatal("quick access did not persist independently")
+	}
 	if code, v := uiPost(t, srv.URL, "broadcast=1"); code != 200 || !v.BroadcastEnabled {
 		t.Fatalf("broadcast enable failed: code=%d, v=%+v", code, v)
 	}
 
+	if code, v := uiPost(t, srv.URL, "broadcastQuickAccess=0"); code != 200 || v.BroadcastQuickAccess || !v.BroadcastEnabled {
+		t.Fatal("hiding the controls changed the stream")
+	}
 	if code, v := uiPost(t, srv.URL, "broadcast=false"); code != 200 || v.BroadcastEnabled {
 		t.Fatalf("broadcast disable failed: code=%d, v=%+v", code, v)
 	}

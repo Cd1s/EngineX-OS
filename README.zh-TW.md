@@ -274,7 +274,7 @@ TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport 與 Apple Mus
 
 - 手機或電腦開啟的控制頁面，用存取碼保護
 - Wi-Fi 傳歌：拖進來就存到隨身碟
-- 一體機直播：區域網路收聽，或推到 Icecast、Shoutcast
+- 一體機直播：區域網路收聽，或用 ON AIR 控制 Icecast、Shoutcast 推流
 - 錄音或直播時自動產生歌單
 - 區域網路遠端載入曲目（需先開啟）
 - 複製設定到第二台設備，下載日誌，SSH

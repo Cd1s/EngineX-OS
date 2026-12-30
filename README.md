@@ -274,7 +274,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 
 - The unit's page on phone or computer, with an access code
 - Wi-Fi Music Drop onto a stick or the internal drive
-- Live stream from the all-in-ones: your network, Icecast or Shoutcast
+- Live streaming on all-in-ones, with local listening and ON AIR controls for Icecast and Shoutcast
 - Tracklist written while you record or stream
 - Load tracks from your network (off by default)
 - Settings copied to a second unit, logs, SSH

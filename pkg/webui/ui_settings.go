@@ -566,6 +566,7 @@ type uiSettings struct {
 	CloudAvailable         []string          `json:"cloudAvailable"`
 	SpotifySource          string            `json:"spotifySource"`
 	EngineLighting         bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
+	BroadcastQuickAccess   bool              `json:"broadcastQuickAccess"`
 	SoundSwitchQuickAccess bool              `json:"soundSwitchQuickAccess"`
 	USBPreparing           bool              `json:"usbPreparing,omitempty"`
 	USBPrepare             *usbPrepareStatus `json:"usbPrepare,omitempty"`
@@ -678,6 +679,7 @@ type uiSettings struct {
 	FourDeckRole       string   `json:"fourDeckRole"`
 	ShadowMode         string   `json:"shadowMode"` // which path draws a shadow deck: auto = Engine loads every source whose file this player can have and stock components draw it (EngineX peer; CDJ playing from USB or SD), a CDJ without such a file goes to the display renderer, engine = Engine loads every source, cdj = display renderer for every source
 	ProlinkWaveform    bool     `json:"prolinkWaveform"`
+	BroadcastState     string   `json:"broadcastState"`
 	BroadcastEnabled   bool     `json:"broadcastEnabled"`
 	AutoTracklist      bool     `json:"autoTracklist"`
 	InstantStems       bool     `json:"instantStems"` // the saved switch of real-time Stems (#197): instant-stems.json, not settings.conf
@@ -988,6 +990,8 @@ func (s *Server) loadUI() uiSettings {
 		switch key {
 		case "engine_lighting":
 			v.EngineLighting = val == "1" || strings.EqualFold(val, "true")
+		case "broadcast_quick_access":
+			v.BroadcastQuickAccess = val == "1" || strings.EqualFold(val, "true")
 		case "sound_switch_quick_access":
 			v.SoundSwitchQuickAccess = val == "1" || strings.EqualFold(val, "true")
 		case "performance_mode":
@@ -1584,6 +1588,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
+	}
+	if v.BroadcastQuickAccess {
+		text += "broadcast_quick_access=1\n"
 	}
 	if v.SoundSwitchQuickAccess {
 		text += "sound_switch_quick_access=1\n"
@@ -2212,7 +2219,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.AmHelperConfigured = s.appleMusic != nil && s.appleMusic.HelperConfig().URL != ""
 		v.TidalLoggedIn = s.tidal != nil && s.tidal.hasRealAuth()
 		v.TidalSynthetic = s.tidal != nil && s.tidal.isSyntheticAccountOnly()
-		v.BroadcastEnabled = s.BroadcastEnabled()
+		v.BroadcastEnabled, v.BroadcastState = s.deckBroadcastState()
 		v.InstantStems = s.instantStemsOn.Load()
 		v.LoggedIn = []string{}
 		if s.tidal != nil {
@@ -2600,6 +2607,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		query, legacy string
 		dst           *bool
 	}{
+		{"broadcastQuickAccess", "broadcast_quick_access", &v.BroadcastQuickAccess},
 		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
 		{"eqModeBadges", "eq_mode_badges", &v.EqModeBadges},
 		{"playlistButtons", "playlist_buttons", &v.PlaylistButtons},

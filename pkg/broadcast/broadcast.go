@@ -117,6 +117,8 @@ type Broadcaster struct {
 	cfg          Config
 	currentTrack string
 	streaming    bool
+	pushFailed   bool // transport failure, independent of LAN and metadata errors
+	audioSent    atomic.Bool
 	capturing    bool // local capture loop is running (works without an external server)
 	connectedAt  string
 	lastError    string
@@ -384,9 +386,29 @@ func (b *Broadcaster) startLocked() {
 	}()
 }
 
+// DeckState reports the external source only. The aggregate Streaming flag
+// also covers the local WAV feed and LAN, neither of which proves we are on air.
+func (b *Broadcaster) DeckState() (bool, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case !b.cfg.pushes():
+		return b.cfg.Enabled, "unconfigured"
+	case !b.cfg.Enabled:
+		return false, "off"
+	case b.streaming && b.audioSent.Load():
+		return true, "live"
+	case b.pushFailed:
+		return true, "error"
+	default:
+		return true, "connecting"
+	}
+}
+
 // startOutputsLocked starts what the settings send the capture to: the LAN stream
 // and the external pusher. Caller must hold b.mu.
 func (b *Broadcaster) startOutputsLocked() {
+	b.pushFailed = false
 	if b.cfg.LANMode != "" && b.cfg.LANMode != "off" && b.cfg.LANTarget == "" {
 		b.lanErr = "no target set" // on, and nowhere to send: say so instead of "connecting"
 	} else if b.cfg.LANMode != "" && b.cfg.LANMode != "off" {
@@ -736,6 +758,7 @@ func (b *Broadcaster) pushLoop(ctx context.Context, cfg Config, feed <-chan []by
 		if err != nil && ctx.Err() == nil {
 			b.mu.Lock()
 			b.streaming = false
+			b.pushFailed = true
 			b.lastError = sanitizeError(err, cfg.Password)
 			b.mu.Unlock()
 
@@ -818,6 +841,8 @@ func (b *Broadcaster) streamOnce(ctx context.Context, cfg Config, feed <-chan []
 	handshook = true
 
 	b.mu.Lock()
+	b.audioSent.Store(false)
+	b.pushFailed = false
 	b.streaming = true
 	b.connectedAt = time.Now().UTC().Format(time.RFC3339)
 	b.lastError = ""
@@ -865,6 +890,9 @@ func (b *Broadcaster) streamFrames(ctx context.Context, conn net.Conn, feed <-ch
 			return err
 		}
 		b.bytesSent.Add(int64(len(frame)))
+		if !b.audioSent.Load() {
+			b.audioSent.Store(true)
+		}
 	}
 }
 
