@@ -302,6 +302,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **After the release, Mod list only: Automix DJ 3.3.4 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1679 | 1095a1eec | a real PRIME GO, by its author |
 | **After the release, Mod list only: Automix DJ 3.3.6 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1680 | - | a real PRIME GO, by its author |
 | **After the release, on the test branch only and not in 5.4.0.6: with Auto Mix on the picture stood still every few seconds (#615)** | `tools/ui-mod/auto_mix.qml` | 1681 | 0b0c51e03 | a real PRIME 4+ |
+| **After the release, on the test branch only and not in 5.4.0.6: with a USB sound or MIDI device plugged in at power-on a PRIME 4 did not hear its turntables (discussion 565)** | `tools/ui-mod/engine_ui_hook.c` | 1682 | 96d3e4840 | a real PRIME 4 with a Control One |
 
 ## 1b. Deferred to the next update
 
