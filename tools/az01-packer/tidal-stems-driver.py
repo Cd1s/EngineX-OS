@@ -1667,6 +1667,10 @@ def case_cuesback():
 
 VIEW_KEY = {"JC11": (15, 7), "JC11S": (15, 7), "JP07": (0, 14)}  # channel and note, from the board's controller file
 SOURCE_KEY = {"JP07": (0, 13)}  # a player's own key for the Source page
+KNOB = {"JP07": (0, 18, 6, 16)}  # channel, the knob's press, its turn, BACK
+KNOB_AT = """(() => { const g = n => { const p = Planck.getRedirectProperty("/Qml/ControlFocus/" + n); return p ? String(p.path) : "-" }, i = Planck.getRedirectProperty("/Qml/ControlFocus/Index");
+ return {turn: g("Index"), press: g("Action"), back: g("Back"), at: i && i.translator ? Number(i.translator.unnormalized) : -1, focus: String((prop("/Qml/ControlFocus/FocusArea") || {}).string),
+  library: !!prop("/GUI/ShowBrowseView").state} })()"""
 VIEW_NOW = """(() => { const t = p => prop(p) || {}, m = Planck.librarianController.browserSourceControllerPtr().model(); let from = "";
  for (let i = 0; i < m.rowCount(); i++) if (m.data(m.index(i, 0), 265)) from = String(m.data(m.index(i, 0), 257));
  return {library: !!t("/GUI/ShowBrowseView").state, window: !!t("/GUI/HasOpenDialogs").state, overlay: root.currentOverlay ? String(root.currentOverlay) : "", dialog: !!root.dialogOpen,
@@ -1681,6 +1685,25 @@ def press_key(key):
         r.read()
     time.sleep(1.1)  # the official VIEW key waits for a second press
     return js(VIEW_NOW)
+
+
+def knob_works(what):
+    """In the library: a turn of the knob moves the mark, its press on a list with a song goes to that song, BACK goes back to the lists."""
+    channel, push, turn, back = KNOB[a.board]
+    js("(prop('/GUI/ShowBrowseView').state = true, 1)")
+    time.sleep(0.8)
+    seen = [js(KNOB_AT)]
+    for value in (1, 1, 127, 1):  # the third row is the playlist; the first two are the whole collection and Stems, which is empty
+        with urllib.request.urlopen("http://127.0.0.1:8098/cc?ch=%d&cc=%d&val=%d" % (channel, turn, value), timeout=10) as r:
+            r.read()
+        time.sleep(0.5)
+        seen.append(js(KNOB_AT))
+    for note in (push, back):
+        press_key((channel, note))
+        seen.append(js(KNOB_AT))
+    check(len({s["at"] for s in seen[:5]}) > 1, "KNOB, %s: a turn moves the mark" % what, [s["at"] for s in seen[:5]])
+    check(seen[5]["focus"] == "Tracklist" and seen[6]["focus"] == "CollectionNavigation", "KNOB, %s: its press goes to the song and BACK to the lists" % what,
+          [[s["focus"], s["at"]] for s in seen[4:]])
 
 
 def press_view():
@@ -1741,7 +1764,31 @@ def case_viewprofile():
             check(v["sourcePage"], "SOURCE, profile %d after %s: the Source page opens" % (n + 1, name), "" if v["sourcePage"] else v)
             js("(PlanckGUI.views.sourceScreenView.visible && PlanckGUI.views.sourceScreenView.close(), 1)")
             time.sleep(0.6)
+        if a.board in KNOB and name != "TIDAL":
+            knob_works("profile %d after %s" % (n + 1, name))
     check(not js(VIEW_NOW)["question"], "no question of a drive's profile stays open unseen", js(VIEW_NOW))
+
+
+def case_viewone():
+    """The reporter's own case (#618): one drive with a saved profile, and TIDAL beside it."""
+    seed((("Plain Track", "Mock Artist", "streaming://TIDAL/Track/77640619"),), "Stick List", "STICK")
+    clear()
+    pick_source("STICK")
+    time.sleep(3)
+    js("(prop('/Client/Preferences/Profile/SaveApplicationProfile').state = true, 1)")
+    time.sleep(4)
+    restart_engine()
+    time.sleep(4)
+    mode = js("String(root.scProfileLoadMode)")
+    say("INFO", "started again, mode %s" % mode, js(VIEW_NOW))
+    view_both("one drive, just started")
+    for n, name in enumerate(("TIDAL", "STICK", "TIDAL", "STICK", "Deezer", "STICK")):
+        ok = pick_source(name)
+        time.sleep(4)
+        say("INFO", "%s, touched %s" % (name, ok), js(VIEW_NOW))
+        view_both("one drive, %d after %s" % (n + 1, name))
+    v = js(VIEW_NOW)
+    check(not v["question"], "one drive: no question of its profile stays open unseen", v)
 
 
 def case_view():
@@ -1788,7 +1835,7 @@ def case_view():
     view_both("after the search")
 
 
-CASES = {"view": case_view, "viewprofile": case_viewprofile, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
+CASES = {"view": case_view, "viewprofile": case_viewprofile, "viewone": case_viewone, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
          "cuesold": case_cuesold, "gain": case_gain, "rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted,
          "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins,
          "soak": case_soak, "delete": case_delete, "deletelists": case_deletelists, "deleteplanted": case_deleteplanted}
@@ -1806,7 +1853,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain", "view", "viewprofile") and not n.startswith(("cues", "delete"))]:
+        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain", "view", "viewprofile", "viewone") and not n.startswith(("cues", "delete"))]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])
