@@ -12,7 +12,7 @@
 	// level within a moment, and nothing is stopped. Two things are for playing over a mix and do not end it: the Sweep FX (their buttons and every knob)
 	// and the crossfader. Auto Mix never moves the crossfader; where the next song cannot be heard because of it, it says so and goes on from there.
 	//
-	// Where to mix, the glide back to the song's own tempo and the watch on the controls are ideas of Automix DJ by Loris Linic (GPL-3.0-or-later), the
+	// Where to mix, the glide back to the song's own tempo and the watch on the controls are ideas of Automix DJ by LoxlC (GPL-3.0-or-later), the
 	// Mod for the PRIME GO. While that Mod is on, this stays off.
 	property bool scAutoMix: false
 	property bool scAutoMixKnown: false // stream-sync has said it once since the start

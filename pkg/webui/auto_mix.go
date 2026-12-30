@@ -27,7 +27,7 @@ import (
 // The unit's screen decides when and on which decks (scAm* in tools/ui-mod/auto_mix.qml), Engine picks the next song itself, and the hook fades
 // (tools/ui-mod/auto_mix.h). Here is what only the library knows, where a song's sound begins and ends and where its bars are, and the way to the hook.
 //
-// The idea of taking the place from beat grid and waveform is that of Automix DJ by Loris Linic (GPL-3.0-or-later), the community Mod for the PRIME GO.
+// The idea of taking the place from beat grid and waveform is that of Automix DJ by LoxlC (GPL-3.0-or-later), the community Mod for the PRIME GO.
 
 var (
 	uiAutoMixBars = []string{"2", "4", "8", "16"}

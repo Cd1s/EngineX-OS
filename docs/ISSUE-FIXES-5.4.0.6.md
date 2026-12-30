@@ -42,7 +42,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **A damaged beat grid or overview no longer takes the unit down** | `tools/ui-mod/field_guard.h`, `engine_ui_hook.c` | 1400 | 897b372e8, ac1ba65c8, bc8ca4985, f994199d0, 097ceede4 | none reported by an owner |
 | **Loudness values: a new library on a known card is seen at once (discussion 554; found by the public tests)** | `pkg/webui/track_gain_drive.go` | 1401 | 4035397fb | none reported by an owner |
 | **Loudness values found by the file: once heard, no other unit measures them again (discussion 554)** | `pkg/analyzer/loudness_drive.go` | 1402 | 892d9ead8 | none reported by an owner |
-| **#517, Automix DJ 3.3.2 by Loris Linic in the Mod list** | `docs/mods/packages/automix-go-3.3.2.tar.gz`, `docs/mods/registry.json`, `tools/mods/build_official_mods.py`, `docs/mods/test_mods.py` | 1403 | 78fc37106, b07539510, 1dd78f60b | a real PRIME GO, by its author |
+| **#517, Automix DJ 3.3.2 by LoxlC in the Mod list** | `docs/mods/packages/automix-go-3.3.2.tar.gz`, `docs/mods/registry.json`, `tools/mods/build_official_mods.py`, `docs/mods/test_mods.py` | 1403 | 78fc37106, b07539510, 1dd78f60b | a real PRIME GO, by its author |
 | **The Mods' packages are rebuilt and compared by the automatic tests** | `internal/soundfile/sound.go`, `pkg/providers/selfhosted.go`, `tools/dev/suites.py` | 1404 | 0fc14d7c8 | - |
 | **#506, #333: Key Lock on a record holds through dust, pops and a run-down; SLIP the same** | `tools/ui-mod/dvs_run.h`, `tools/ui-mod/dvs_slip.h`, `tools/ui-mod/engine_ui_hook.c` | 1405 | cad97351b | the reporters' PRIME 4 and PRIME 4+ |
 | **#506: with DVS on Deck 1 to 3 of PRIME 4 / 4+ the level stays while mixing** | `tools/ui-mod/master_limiter.h`, `tools/ui-mod/mixer_inputs.h`, `pkg/webui/index.html` | 1406 | fcd820b1d | the reporter's PRIME 4 |
@@ -72,7 +72,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#505: `Browse` for the folder of the Traktor / Serato import; the chosen folder is matched as the drive's file system sees it** | `pkg/webui/traktor_folders.go`, `pkg/enginedb/traktor_import.go` (`folderFilter`), `pkg/webui/index.html` | 1435, 1436 | 3b5d0f0bb | the reporter's PRIME 4+ with their own drive or NAS |
 | **#578: the Sweep FX and the crossfader do not end Auto Mix** | `tools/ui-mod/auto_mix.qml` | 1437 | 690ee1750 | piatekdamian08-lang (PRIME 4 G2); maintainer's decision 2026-12-27 |
 | **#578: Back to Own BPM `Auto` and `2 Bars`, Auto Mix Length `16 Bars`** | `pkg/webui/auto_mix.go`, `tools/ui-mod/auto_mix.qml`, `tools/ui-mod/build_packs.py` | 1438 | 0681de5e4 | maintainer's decision 2026-12-27 |
-| **#578: Auto Mix Style `EQ`** | `tools/ui-mod/auto_mix_eq.h`, `tools/ui-mod/auto_mix.h`, `engine_ui_hook.c` (`auto_mix_piece`, `auto_mix_one`), `pkg/webui/auto_mix.go` | 1439 | 802a489de | maintainer's decision 2026-12-27; order of the mix by @Lorisic |
+| **#578: Auto Mix Style `EQ`** | `tools/ui-mod/auto_mix_eq.h`, `tools/ui-mod/auto_mix.h`, `engine_ui_hook.c` (`auto_mix_piece`, `auto_mix_one`), `pkg/webui/auto_mix.go` | 1439 | 802a489de | maintainer's decision 2026-12-27; order of the mix by @LoxlC |
 | **#578: a deck emptied or reloaded on its way back keeps no in-between tempo (since r8)** | `tools/ui-mod/auto_mix.qml` (`scAmWaysLeft`, `scAmWayBack`) | 1440 | 5e87d52cd | found by the real-Engine cases `back` after `tempo`; the base does the same |
 | **#595: Sync Guard Tolerance let half and double time pairs through, which Engine plays at +100 % or -50 %** | `tools/ui-mod/build_packs.py` (`scSyncGuardBlocks`, `scMainSyncGuardBlocks`, `scSyncGuardBlocksLoad`) | 1441 | 90fa7462b | found by @djkavika (PRIME GO); official and ours measured side by side on JP11 and JP21 |
 | **#470: a streamed song keeps its hot cues, cue point, loops and grid when it is loaded with its Stems** | `pkg/webui/stems_carry.go`, `stems_carry_sound.go`, `stems_lists.go`; `tools/ui-mod/stems_carry.h`, `engine_ui_hook.c` | 1442 | f4d34fa27, 6e8c89e88, cee3bcd38 | the reporter's PRIME GO+ with real TIDAL |
@@ -296,6 +296,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#610 No. 199: A hot cue could be undone a moment later** | `tools/ui-mod/build_packs.py` | 1673 | 6aba6a4e6 | - |
 | **#610 No. 200: A cue point and a beat grid that the** | `pkg/webui/stems_carry_pairs.go` | 1674 | 06745b1cd | - |
 | **#613, the way back to the official firmware finds the unit** | `cmd/enginex-installer/main.go` | 1675 | 6ae81d922, 09abdbee8, f891df884 | the reporter's own network |
+| **#610 No. 201: an address that nobody can find** | `internal/stemsd/tunnel.go` | 1676 | 95d1feba8 | - |
 
 ## 1b. Deferred to the next update
 

@@ -1,6 +1,6 @@
 # Automix DJ (PRIME GO)
 
-Community Mod by Loris Linic ([#517](https://github.com/Cd1s/EngineX-OS/issues/517)), GPL-3.0-or-later, for the PRIME GO (JP11).
+Community Mod by LoxlC ([#517](https://github.com/Cd1s/EngineX-OS/issues/517)), GPL-3.0-or-later, for the PRIME GO (JP11).
 
 `docs/mods/packages/automix-go-3.3.2.tar.gz` is the author's own archive (`automix-dj-simple-3.3.2.tar.gz`), byte for byte. Its panel (`TimeIndicator.qml`), its script (`start.sh`) and its description are in it as sources.
 

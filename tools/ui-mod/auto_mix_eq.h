@@ -1,5 +1,5 @@
 /* Auto Mix Style "EQ" (#578): the highs of the new song come in first, then its mids, the basses change hands in the middle, then the old mids and
- * highs go out. The order was found and published by @Lorisic for the Mod Automix DJ on the PRIME GO; the idea is taken with thanks, no line of the Mod.
+ * highs go out. The order was found and published by @LoxlC for the Mod Automix DJ on the PRIME GO; the idea is taken with thanks, no line of the Mod.
  *
  * It is done in the deck's own sound, where the fade is: no knob and no fader moves, and it is the same on every model. Two shelves. The low one has
  * its corner at 300 Hz and two steps (Butterworth each), from the gain of the bass at 0 Hz to the gain of the mids above: with the bass out, what is below
