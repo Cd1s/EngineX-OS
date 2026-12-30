@@ -1698,11 +1698,18 @@ def knob_works(what):
             r.read()
         time.sleep(0.5)
         seen.append(js(KNOB_AT))
-    for note in (push, back):
-        press_key((channel, note))
-        seen.append(js(KNOB_AT))
     check(len({s["at"] for s in seen[:5]}) > 1, "KNOB, %s: a turn moves the mark" % what, [s["at"] for s in seen[:5]])
-    check(seen[5]["focus"] == "Tracklist" and seen[6]["focus"] == "CollectionNavigation", "KNOB, %s: its press goes to the song and BACK to the lists" % what,
+    press_key((channel, push))
+    seen.append(js(KNOB_AT))
+    # On JP07 the selected third row is a collection category: the first
+    # press enters Collections and a second press opens its Tracklist.
+    if seen[-1]["focus"] != "Tracklist":
+        press_key((channel, push))
+        seen.append(js(KNOB_AT))
+    track = seen[-1]
+    press_key((channel, back))
+    seen.append(js(KNOB_AT))
+    check(track["focus"] == "Tracklist" and seen[-1]["focus"] == "CollectionNavigation", "KNOB, %s: its press reaches the song list and BACK returns to the lists" % what,
           [[s["focus"], s["at"]] for s in seen[4:]])
 
 

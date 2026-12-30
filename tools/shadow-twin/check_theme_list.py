@@ -177,6 +177,8 @@ class Theme(check_mod_screens.Screens):
                 self.say(now["speed"] == 0.5 and not now["glides"], f"{view}: it ends at exactly 0 %", now)
                 twin.ev(SIDE, "(() => { const t = root.rtTr('/Engine/Deck1/Speed'); t.softValue = 0.35; t.value = 0.35 })(); 'speed'")
                 time.sleep(0.8)
+                self.ask("POST", "/v1/enginex/ui?glideToOriginal=true&glideRate=0.5")
+                time.sleep(0.4)
                 self.finger(value, 1.35)
                 time.sleep(0.4)
                 self.finger(value, 0.08)
