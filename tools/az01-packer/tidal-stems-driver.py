@@ -19,6 +19,7 @@ Cases (all by default, in this order; each can run alone):
              is left afterwards, Stems made again, and the same from the Web Console
   deletelists (only when named) the button on a search result and in the Prepare list, and a delete from the Prepare list
   deleteplanted (only when named) as delete, for the 64-bit boards: their sandbox renders no Stems, so a file stands for them
+  view       (only when named, with TIDAL_PANEL=1) the panel's VIEW key shows the decks and the library again, after every change of source (#618)
   twins      (only when named) two drives hold rows of two players under the same old numbers: this deck's own rows on CARD, the other
              player's on STICK. Own one first and other one first, on two decks: an own row plays its song, the other says where it is from
 --js runs one expression in the probe and prints its value.
@@ -1664,7 +1665,130 @@ def case_cuesback():
     print_rows("both-changed")
 
 
-CASES = {"cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
+VIEW_KEY = {"JC11": (15, 7), "JC11S": (15, 7), "JP07": (0, 14)}  # channel and note, from the board's controller file
+SOURCE_KEY = {"JP07": (0, 13)}  # a player's own key for the Source page
+VIEW_NOW = """(() => { const t = p => prop(p) || {}, m = Planck.librarianController.browserSourceControllerPtr().model(); let from = "";
+ for (let i = 0; i < m.rowCount(); i++) if (m.data(m.index(i, 0), 265)) from = String(m.data(m.index(i, 0), 257));
+ return {library: !!t("/GUI/ShowBrowseView").state, window: !!t("/GUI/HasOpenDialogs").state, overlay: root.currentOverlay ? String(root.currentOverlay) : "", dialog: !!root.dialogOpen,
+  foreground: !!root.foregroundHasChildren, question: !!t("/Client/Preferences/Profile/ShowLoadDialog").state,
+  sourcePage: !!PlanckGUI.views.sourceScreenView.visible, keyboard: !!Qt.inputMethod.visible, search: !!t("/Client/Librarian/SearchBoxOpen").state,
+  from: from, scope: String(root.scScope), kind: String(t("/Client/Librarian/CollectionCategories").string), list: String(t("/Client/Librarian/Collections").string),
+  device: String(t("/Client/Librarian/DevicesController/CurrentDevice").string), focus: String(t("/Qml/ControlFocus/FocusArea").string)} })()"""
+
+
+def press_key(key):
+    with urllib.request.urlopen("http://127.0.0.1:8098/press?ch=%d&note=%d&ms=70" % key, timeout=10) as r:
+        r.read()
+    time.sleep(1.1)  # the official VIEW key waits for a second press
+    return js(VIEW_NOW)
+
+
+def press_view():
+    return press_key(VIEW_KEY[a.board])
+
+
+def view_both(what):
+    """In the library: one press shows the decks, one more the library."""
+    js("(prop('/GUI/ShowBrowseView').state = true, 1)")
+    time.sleep(0.6)
+    before = js(VIEW_NOW)
+    away = press_view()
+    ok = check(before["library"] and not away["library"], "VIEW, %s: the decks" % what, "" if not away["library"] else [before, away])
+    if not ok:
+        shot("%s-view-%d" % (a.board, failures))
+        say("INFO", "pressed again", press_view())
+        js("(prop('/GUI/ShowBrowseView').state = false, 1)")
+        time.sleep(0.5)
+    back = press_view()
+    check(back["library"], "VIEW, %s: the library again" % what, "" if back["library"] else back)
+
+
+def pick_source(text):
+    """The Source page and one of its rows, with a finger."""
+    js("(prop('/GUI/ShowBrowseView').state = true, 1)")
+    time.sleep(0.4)
+    ok = tap("Source", 6)
+    time.sleep(0.9)
+    ok = tap(text, 8) and ok
+    return ok
+
+
+def case_viewprofile():
+    """Two drives with a saved profile: Engine asks at each one whether to load it. TIDAL_SETTINGS=profile_load_mode=always_no: EngineX answers for the DJ."""
+    seed((("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620"),), "Card List", "CARD", restart=False)
+    seed((("Plain Track", "Mock Artist", "streaming://TIDAL/Track/77640619"),), "Stick List", "STICK")
+    clear()
+    for name in ("CARD", "STICK"):
+        pick_source(name)
+        time.sleep(3)
+        js("(prop('/Client/Preferences/Profile/SaveApplicationProfile').state = true, 1)")
+        time.sleep(4)
+        say("INFO", "saved on %s" % name, js(VIEW_NOW))
+        clear()
+    mode = js("String(root.scProfileLoadMode)")
+    for n, name in enumerate(("CARD", "STICK", "CARD", "TIDAL", "STICK", "CARD")):
+        ok = pick_source(name)
+        time.sleep(4)
+        texts = on_screen()
+        asked_dj = any("Load drive profile" in x for x in texts)
+        say("INFO", "%s, touched %s, mode %s, the question is on the screen: %s" % (name, ok, mode, asked_dj), js(VIEW_NOW))
+        if asked_dj:
+            tap("No", 5)
+            time.sleep(1.5)
+        view_both("profile %d after %s" % (n + 1, name))
+        if a.board in SOURCE_KEY:
+            v = press_key(SOURCE_KEY[a.board])
+            check(v["sourcePage"], "SOURCE, profile %d after %s: the Source page opens" % (n + 1, name), "" if v["sourcePage"] else v)
+            js("(PlanckGUI.views.sourceScreenView.visible && PlanckGUI.views.sourceScreenView.close(), 1)")
+            time.sleep(0.6)
+    check(not js(VIEW_NOW)["question"], "no question of a drive's profile stays open unseen", js(VIEW_NOW))
+
+
+def case_view():
+    seed((("Second Plain Track", "Other Artist", "streaming://TIDAL/Track/77640620"),), "Card List", "CARD", restart=False)
+    seed((("Plain Track", "Mock Artist", "streaming://TIDAL/Track/77640619"),), "Stick List", "STICK")
+    clear()
+    view_both("just started")
+    names = [t for t in on_screen()]
+    say("INFO", "on the screen", names[:40])
+    order = ["STICK", "TIDAL", "CARD", "Deezer", "STICK", "Deezer", "TIDAL", "STICK", "CARD", "TIDAL"]
+    for n, name in enumerate(order):
+        ok = pick_source(name)
+        time.sleep(0.3 if n % 2 else 3.0)  # a DJ goes on at once, or waits for the list
+        say("INFO", "%s, touched %s" % (name, ok), js(VIEW_NOW))
+        view_both("%d after %s" % (n + 1, name))
+        clear()
+    # the list of a service, a song on a deck, and on to a drive
+    open_service("tidal")
+    if open_list("Mock Set", "Plain Track"):
+        load_to(1, "Plain Track", "LOAD")
+        until(lambda: js("deck(1)"), lambda v: v["loaded"], 45)
+        view_both("a TIDAL song on deck 1")
+        js("(prop('/Engine/Deck1/Play').state = true, 1)")
+        for name in ("STICK", "TIDAL", "CARD", "Deezer"):
+            pick_source(name)
+            time.sleep(1.5)
+            view_both("deck 1 plays, %s" % name)
+    # the Source page left without a choice: by VIEW, by its own X, by a tap beside it
+    js("PlanckGUI.views.sourceScreenView.onQuickSourceButtonClicked()")
+    time.sleep(1)
+    v = press_view()
+    check(not v["sourcePage"], "VIEW closes the Source page", v)
+    view_both("after the Source page")
+    # the search, open and closed
+    js("(prop('/Client/Librarian/SearchBoxOpen') ? (prop('/Client/Librarian/SearchBoxOpen').state = true) : 0, 1)")
+    time.sleep(1)
+    say("INFO", "search open", js(VIEW_NOW))
+    v = press_view()
+    say("INFO", "VIEW with the search open", v)
+    if v["library"]:
+        say("INFO", "and again", press_view())
+    js("(prop('/Client/Librarian/SearchBoxOpen') ? (prop('/Client/Librarian/SearchBoxOpen').state = false) : 0, 1)")
+    clear()
+    view_both("after the search")
+
+
+CASES = {"view": case_view, "viewprofile": case_viewprofile, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
          "cuesold": case_cuesold, "gain": case_gain, "rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted,
          "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins,
          "soak": case_soak, "delete": case_delete, "deletelists": case_deletelists, "deleteplanted": case_deleteplanted}
@@ -1682,7 +1806,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain") and not n.startswith(("cues", "delete"))]:
+        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain", "view", "viewprofile") and not n.startswith(("cues", "delete"))]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])

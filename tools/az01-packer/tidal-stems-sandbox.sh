@@ -23,6 +23,8 @@
 #   TIDAL_HOLD=fail       run the scenario, and stay up as with TIDAL_HOLD=1 only when something failed
 #   TIDAL_DRIVER=<file>   another scenario in the same sandbox (preview-sound-sandbox.sh)
 #   TIDAL_STICK=<image>   a FAT32 image (Engine refuses an ext4 drive) to plug in as STICK (each board gets its own copy); TIDAL_STICK_BPS=<bytes/s> caps what Engine and stream-sync read from it together
+#   TIDAL_PANEL=1         the board's own control panel is there (controller-seq-fixture.c): GET http://127.0.0.1:8098/press?ch=&note=&ms= in here
+#                         'view' (runs only when it is named, needs TIDAL_PANEL=1 and plugs in CARD): the VIEW key after every change of source (#618)
 #   TIDAL_STOCK=1         stock's own screens: the pack holds nothing but the probe; TIDAL_SETTINGS=<lines> goes into settings.conf
 #   TIDAL_MEDIA_DELAY=<s> the stand-in's media host answers this late
 #   TIDAL_SONG=<s>        length of the test songs (they stay in <work-dir>, so another length needs another directory)
@@ -83,6 +85,7 @@ if [ "${2:-}" != --inner ]; then
         "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/identity.so" "$HERE/cc-fit-identity.c"
         "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/qtlog.so" "$HERE/ui-monkey-log.c" -ldl -lpthread
         "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/soaktrace.so" "$HERE/ui-soak-trace.c" -ldl -lpthread
+        "$cc" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$B/ctlseq.so" "$HERE/controller-seq-fixture.c" -ldl -lpthread
         # The hook only starts when LD_PRELOAD names libengine-ui-hook.so.
         CROSS=${cc%gcc} OUT=$B/libengine-ui-hook.so sh "$REPO/tools/ui-mod/build.sh" > "$B-hook.log" 2>&1
         (cd "$REPO"; [ ! -f /etc/profile.d/buildtools.sh ] || . /etc/profile.d/buildtools.sh
@@ -197,7 +200,7 @@ mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
 # A drive is a mount: the hook makes no library for a plain folder under /media.
 mount -t tmpfs tmpfs "$R/media/STICK"
 drives=(-extraDriveDir=/media/STICK)
-case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; mount -t tmpfs tmpfs "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
+case " ${TIDAL_CASES:-} " in *" twins "*|*" view "*|*" viewprofile "*) mkdir "$R/media/CARD"; mount -t tmpfs tmpfs "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
 cg=
 if [ -n "${TIDAL_STICK:-}" ]; then
     cp --sparse=always "$TIDAL_STICK" "$O/stick.img"
@@ -216,9 +219,13 @@ done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
 trace=()
+if [ "${TIDAL_PANEL:-0}" = 1 ]; then # the hook hands on what the panel sends, so it stands before it
+    cp "$B/ctlseq.so" "$R/mnt/ex/"; preload=$preload:/mnt/ex/ctlseq.so
+    trace+=("CTLSEQ_IDENTITY=$(python3 -I "$HERE/panel_identity.py" "$L" "$b")" CTLSEQ_TRACE=/tmp/ctlseq-trace.log)
+fi
 if [ "${TIDAL_TRACE:-0}" = 1 ]; then
     cp "$B/qtlog.so" "$B/soaktrace.so" "$R/mnt/ex/"; preload=/mnt/ex/soaktrace.so:/mnt/ex/qtlog.so:$preload
-    trace=(UIMONKEY_LOG=/tmp/qt.tsv UIMONKEY_SNAP=/tmp/soak.tsv)
+    trace+=(UIMONKEY_LOG=/tmp/qt.tsv UIMONKEY_SNAP=/tmp/soak.tsv)
 fi
 if [ "$kind" != gen1 ]; then
     mkdir -p "$R/content" "$R/secure-media"; mount -t tmpfs tmpfs "$R/content"; mount -t tmpfs tmpfs "$R/secure-media"
