@@ -25,8 +25,8 @@ func TestConsoleSaysThatARecordIsTooLoud(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^async function showDvsStatus\(\).*renderDvsStatus\(v\);dvsTooLoud\(v\)`).Match(page) {
 		t.Fatal("the status line does not ask it")
 	}
-	if row := string(regexp.MustCompile(`(?m)^dvsTooLoud:\[.*$`).Find(page)); strings.Count(row, "','") != 3 || strings.Count(row, "{0}") != 4 {
-		t.Fatalf("dvsTooLoud is not there in four languages, with the deck: %s", row)
+	if row := string(regexp.MustCompile(`(?m)^dvsTooLoud:\[.*$`).Find(page)); strings.Count(row, "','") != len(uiLanguages)-1 || strings.Count(row, "{0}") != len(uiLanguages) {
+		t.Fatalf("dvsTooLoud is not there in five languages, with the deck: %s", row)
 	}
 	script := `const el={textContent:'x'},$=()=>el,t=(k,a)=>k+'('+a+')';` + string(fn) + `;dvsTooLoud(JSON.parse(process.argv[1]));process.stdout.write(el.textContent)`
 	for _, c := range []struct{ status, want string }{

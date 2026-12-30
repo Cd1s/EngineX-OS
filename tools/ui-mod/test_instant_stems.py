@@ -40,7 +40,7 @@ class InstantStemsSwitchTest(unittest.TestCase):
         rows = [l.split("\t") for l in (Path(bp.__file__).parent / "i18n.tsv").read_text(encoding="utf-8").splitlines()]
         row = [r for r in rows if r[0] == "Instant Stems"]
         self.assertEqual(len(row), 1)
-        self.assertEqual(len(row[0]), 4)
+        self.assertEqual(len(row[0]), len(bp.LANGUAGES))
         self.assertTrue(all(row[0]))
 
 

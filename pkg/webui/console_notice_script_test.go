@@ -35,8 +35,8 @@ func TestConsoleSafeModeAndStorageFullNotices(t *testing.T) {
 		}
 		row := string(page)[m:]
 		row = row[:strings.Index(row, "],\n")]
-		if n := strings.Count(row, "','"); n != 3 {
-			t.Errorf("%s: %d languages, want 4: %s", k, n+1, row)
+		if n := strings.Count(row, "','"); n+1 != len(uiLanguages) {
+			t.Errorf("%s: %d languages, want %d: %s", k, n+1, len(uiLanguages), row)
 		}
 	}
 	if !strings.Contains(string(page), `id="settingsUnsaved"`) {

@@ -270,13 +270,13 @@ assert.equal(scReRender, null);
         self.assertGreaterEqual(len(keys), 14, keys)
         for k in sorted(keys):
             self.assertIn(k, rows, f"i18n.tsv misses {k!r}")
-            self.assertEqual(len(rows[k]), 3, k)
-            for lang, v in zip(("zh-Hans", "zh-Hant", "es"), rows[k]):
+            self.assertEqual(len(rows[k]), 4, k)
+            for lang, v in zip(("zh-Hans", "zh-Hant", "es", "de"), rows[k]):
                 self.assertTrue(v.strip(), f"{k!r} empty in {lang}")
                 if k not in ("Stems", "HTDemucs", "HPSS", "Engine", "Desktop", "Deck"):
                     self.assertNotEqual(v, k, f"{k!r} untranslated in {lang}")
         # Proper names stay; the label words that are ordinary words are translated.
-        self.assertEqual(rows["Deck"], ["本机", "本機", "Deck"])
+        self.assertEqual(rows["Deck"], ["本机", "本機", "Deck", "Deck"])
         # The deck's own words for the Stems list are used in the new messages (i18n.tsv: "Stems List").
         for key, row in rows.items():
             if "Stems list" in key:
@@ -507,7 +507,7 @@ class StemsProcessingRowInLibraryTest(unittest.TestCase):
         rows = i18n_rows()
         for v in re.findall(r'"([^"]+)"', self.rows(bp.STEMS_ANALYSIS_ENTRY)[1]) + ["Stems Processing"]:
             self.assertIn(v, rows)
-            self.assertEqual(len(rows[v]), 3)
+            self.assertEqual(len(rows[v]), 4)
             self.assertTrue(all(c.strip() for c in rows[v]), v)
 
     def test_the_row_sits_next_to_show_stems_list_and_the_lan_line_still_follows_the_list(self):

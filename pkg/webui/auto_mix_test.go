@@ -468,8 +468,8 @@ func TestConsoleAutoMix_578(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"autoMix", "autoMixHint", "autoMixSync", "autoMixBars", "autoMixReturn", "autoMixBackAuto", "autoMixBack2", "autoMixStyle", "autoMixStyleHint", "autoMixFade", "autoMixRange", "autoMixRangeHint", "autoMixRangeDeck", "autoMixBack4", "autoMixBack8", "autoMixBack16", "autoMixMod"} {
-		if !regexp.MustCompile(`(?m)^` + key + `:\['(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+'\],$`).Match(page) {
-			t.Errorf("%s is not there in four languages", key)
+		if !regexp.MustCompile(`(?m)^` + key + `:\['(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+'\],$`).Match(page) {
+			t.Errorf("%s is not there in five languages", key)
 		}
 	}
 	// A hidden row that is nobody's kid is named under "This unit does not have": the three below the first one are not missing, they only stand under it.

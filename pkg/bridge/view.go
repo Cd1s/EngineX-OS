@@ -30,7 +30,7 @@ func stemsRowKey(folder string) string { return "stems\x00" + folder }
 // mergedFolderTitle is the merged view's folder title in the deck's language: the strings of the
 // setting's own entry in the deck's Profile, so the folder and the setting read alike.
 func mergedFolderTitle(lang string) string {
-	if t, ok := map[string]string{"zh-Hans": "合并曲库", "zh-Hant": "合併曲庫", "es": "Biblioteca combinada"}[lang]; ok {
+	if t, ok := map[string]string{"zh-Hans": "合并曲库", "zh-Hant": "合併曲庫", "es": "Biblioteca combinada", "de": "Gemeinsame Bibliothek"}[lang]; ok {
 		return t
 	}
 	return "Merged Library"

@@ -487,6 +487,8 @@ func (g *tidalGateway) stemsNotice(t providers.Track) providers.Track {
 		title, hint = "Stems 尚未完成", "分轨耗时可能与曲长相当，请稍后返回并重新打开此列表。"
 	case "zh-Hant":
 		title, hint = "Stems 尚未完成", "分軌耗時可能與曲長相當，請稍後返回並重新開啟此清單。"
+	case "de":
+		title, hint = "Stems noch nicht fertig", "Die Berechnung kann so lange dauern wie der Track. Gehe zurück und öffne die Liste erneut."
 	case "es":
 		title, hint = "Stems aún no listos", "El renderizado puede tardar tanto como la pista. Vuelve atrás y abre de nuevo esta lista."
 	}

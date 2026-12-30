@@ -158,12 +158,12 @@ func TestConsoleColorFXSingleList(t *testing.T) {
 	}
 }
 
-// consoleTableRow returns the four texts of one key of the console's translation table T.
+// consoleTableRow returns the five texts of one key of the console's translation table T.
 func consoleTableRow(t *testing.T, page, key string) []string {
 	t.Helper()
-	m := regexp.MustCompile(`(?m)^` + key + `:\[((?:'(?:\\.|[^'\\])*',?){4})\]`).FindStringSubmatch(page)
+	m := regexp.MustCompile(`(?m)^` + key + `:\[((?:'(?:\\.|[^'\\])*',?){5})\]`).FindStringSubmatch(page)
 	if m == nil {
-		t.Fatalf("%s is not in the translation table in four languages", key)
+		t.Fatalf("%s is not in the translation table in five languages", key)
 	}
 	var out []string
 	for _, s := range regexp.MustCompile(`'((?:\\.|[^'\\])*)'`).FindAllStringSubmatch(m[1], -1) {

@@ -129,7 +129,7 @@ Two linked players show each other's tracks, waveforms, cues and loops on their 
 Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart.
 
 - What you need during a set is in the Control Center that you pull down.
-- English, Simplified Chinese, Traditional Chinese and Spanish, switched at once.
+- English, Simplified Chinese, Traditional Chinese, Spanish and German, switched at once.
 
 **Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#controls)
 
@@ -203,7 +203,7 @@ Open a borrowed stick read-only: it plays as usual and nothing is written to it.
 - Comments for all eight hot cues, edited on screen
 - Upright layout for SYSTEM ONE
 - SoundSwitch lighting button next to the clock
-- Four languages, switched at once
+- Five languages, switched at once
 
 </td>
 </tr>

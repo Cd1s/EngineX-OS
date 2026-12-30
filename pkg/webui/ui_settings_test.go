@@ -47,6 +47,9 @@ func TestUISettingsPersistAndRestart(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "waveform=3band&sources=spotify,netease&scope=spotify"); code != 200 || v.Waveform != "3band" || v.Scope != "spotify" || !slices.Equal(v.Sources, []string{"netease", "spotify"}) || restarts != 0 {
 		t.Fatalf("%d %+v restarts=%d", code, v, restarts)
 	}
+	if code, v := uiPost(t, srv.URL, "lang=de"); code != 200 || v.Language != "de" || restarts != 0 {
+		t.Fatalf("German live switch: %d %+v restarts=%d", code, v, restarts)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "safe-mode"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -572,8 +575,8 @@ func TestWebConsoleSingleProlinkSwitch(t *testing.T) {
 	if strings.Contains(html, `data-toggle="prolinkExport"`) {
 		t.Fatal("legacy prolinkExport toggle still present in index.html")
 	}
-	if !strings.Contains(html, `tShare:['Pro DJ Link','Pro DJ Link','Pro DJ Link','Pro DJ Link']`) {
-		t.Fatal("tShare must be named Pro DJ Link in all 4 languages")
+	if !strings.Contains(html, `tShare:['Pro DJ Link','Pro DJ Link','Pro DJ Link','Pro DJ Link','Pro DJ Link']`) {
+		t.Fatal("tShare must be named Pro DJ Link in all 5 languages")
 	}
 }
 
@@ -1043,7 +1046,7 @@ func TestBoardCapabilitiesAndSettingsCompatJP07vsJC11(t *testing.T) {
 	// Strip the 26-item MIXSTREAM_FX Beat FX catalog (which legitimately contains Engine's Beat FX named "Echo Out")
 	// before asserting that Fader Echo is never mislabeled "Echo Out" anywhere else in the Web Console.
 	indexWithoutFxCatalog := strings.Replace(indexHTML, "'Echo Out',", "", 1)
-	if !strings.Contains(indexHTML, "tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo']") || strings.Contains(indexWithoutFxCatalog, "Echo Out") {
+	if !strings.Contains(indexHTML, "tEcho:['Fader Echo','推子回音','推桿回音','Fader Echo','Fader Echo']") || strings.Contains(indexWithoutFxCatalog, "Echo Out") {
 		t.Fatal("web console must use Fader Echo everywhere")
 	}
 	for _, f := range hookFeatures {
@@ -2714,7 +2717,7 @@ func TestPadModeSlotsDefaultPersistenceAndValidation(t *testing.T) {
 	}
 }
 
-// #381: the console page offers the new settings in all four languages and fills the selects from the exact enums.
+// #381: the console page offers the new settings in all five languages and fills the selects from the exact enums.
 func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 	b, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -2749,7 +2752,7 @@ func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 			t.Errorf("deckBarAction %s is not offered", v)
 		}
 	}
-	// Every new key has all four languages (en, zh-Hans, zh-Hant, es).
+	// Every new key has all five languages (en, zh-Hans, zh-Hant, es, de).
 	keys := []string{"tDeckBarAction", "sDeckBarAction", "deckBarSlip", "deckBarBeatJump", "deckBarOff", "tRollHideTriplets", "sRollHideTriplets", "sPadModeSlot",
 		"tPadModeSlot1", "tPadModeSlot2", "tPadModeSlot3", "tPadModeSlot4", "padDefault", "padCues", "padLoops", "padAuto", "padRoll", "padSlicer", "padFixed", "padSampler", "padStems", "padBeatJump", "padCustom"}
 	for _, k := range keys {
@@ -2763,14 +2766,14 @@ func TestUIIndexOffersDeckBarRollAndPadModeSlots(t *testing.T) {
 			t.Errorf("no translation entry for %s", k)
 			continue
 		}
-		if n := strings.Count(line, "','") + 1; n != 4 {
-			t.Errorf("%s has %d of 4 languages", k, n)
+		if n := strings.Count(line, "','") + 1; n != len(uiLanguages) {
+			t.Errorf("%s has %d of 5 languages", k, n)
 		}
 	}
 	for _, line := range strings.Split(html, "\n") {
 		if strings.HasPrefix(line, "sRollHideTriplets:[") {
 			for _, want := range []string{"1/4T", "1/2T", "1T"} {
-				if strings.Count(line, want) != 4 {
+				if strings.Count(line, want) != len(uiLanguages) {
 					t.Errorf("sRollHideTriplets must mention %s in every language", want)
 				}
 			}
@@ -3104,17 +3107,17 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 		t.Fatalf("default keyboardLayout: code=%d got=%q", code, v.KeyboardLayout)
 	}
 	if code, _ := uiPost(t, srv.URL, "keyboardLayout=de_DE"); code != 400 {
-		t.Fatalf("invalid keyboardLayout expected 400, got %d", code)
+		t.Fatalf("German without its Mod expected 400, got %d", code)
 	}
 	if code, _ := uiPost(t, srv.URL, "keyboardLayout=ru_RU"); code != 400 {
 		t.Fatalf("Russian without its Mod expected 400, got %d", code)
 	}
-	for _, locale := range []string{"ru_RU", "he_IL"} {
+	for _, locale := range []string{"ru_RU", "he_IL", "de_DE"} {
 		if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, layout := range []string{"ru_RU", "he_IL"} {
+	for _, layout := range []string{"ru_RU", "he_IL", "de_DE"} {
 		if code, v := uiPost(t, srv.URL, "keyboardLayout="+layout); code != 200 || v.KeyboardLayout != layout {
 			t.Fatalf("set %s: code=%d got=%q", layout, code, v.KeyboardLayout)
 		}
@@ -3122,7 +3125,7 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 			t.Fatalf("expected keyboard_layout=%s in settings.conf, got %q", layout, conf())
 		}
 		fresh := newModsSettledServer(t, Config{UIDir: dir, StateDir: t.TempDir()})
-		for _, locale := range []string{"ru_RU", "he_IL"} {
+		for _, locale := range []string{"ru_RU", "he_IL", "de_DE"} {
 			if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
 				fresh.Close()
 				t.Fatal(err)
@@ -3140,7 +3143,7 @@ func TestKeyboardLayoutSetting(t *testing.T) {
 	if code, _ := uiPost(t, srv.URL, "keyboardLayout=he_IL"); code != 400 {
 		t.Fatalf("Hebrew after its Mod is disabled expected 400, got %d", code)
 	}
-	for _, locale := range []string{"ru_RU", "he_IL"} {
+	for _, locale := range []string{"ru_RU", "he_IL", "de_DE"} {
 		if err := os.MkdirAll(filepath.Join(dir, "mods-keyboard-overlay", locale), 0755); err != nil {
 			t.Fatal(err)
 		}

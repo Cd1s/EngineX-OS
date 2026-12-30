@@ -328,7 +328,7 @@ func TestConsoleSongsWithoutStems_549(t *testing.T) {
 	for _, key := range []string{"None", "NoneN", "NoneMost", "NoneEmpty", "NoneLook", "NoneUnread", "NoneHint", "None_audio_missing", "None_read_only", "Make", "ConfirmMake", "ReqMake",
 		"Why_render_queued", "Why_made", "Why_none_made", "Why_not_taken", "Why_has_stems"} {
 		line := regexp.MustCompile(`(?m)^stemsMgr` + key + `:\[(.*)\],$`).FindSubmatch(page)
-		if line == nil || len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)) != 4 {
+		if line == nil || len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)) != len(uiLanguages) {
 			t.Errorf("%s: %s", key, line)
 		}
 	}

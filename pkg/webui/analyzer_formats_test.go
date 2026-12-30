@@ -201,7 +201,7 @@ func TestAnalysisPathsAcceptsEveryEngineFormat(t *testing.T) {
 	}
 }
 
-// The Web Console names the formats it analyzes, in four languages, and sends a playlist's title and
+// The Web Console names the formats it analyzes, in five languages, and sends a playlist's title and
 // its id as separate fields: a title is never turned into an id there either.
 func TestConsoleAnalyzeNamesTheFormatsAndKeepsTitleAndIDApart(t *testing.T) {
 	b, err := os.ReadFile("index.html")
@@ -214,13 +214,13 @@ func TestConsoleAnalyzeNamesTheFormatsAndKeepsTitleAndIDApart(t *testing.T) {
 			t.Errorf("index.html lacks %s", want)
 		}
 	}
-	entry := regexp.MustCompile(`(?m)^(\w+):\[((?:'(?:\\'|[^'])*'(?:,)?){4})\],?$`)
+	entry := regexp.MustCompile(`(?m)^(\w+):\[((?:'(?:\\'|[^'])*'(?:,)?){5})\],?$`)
 	found := map[string][]string{}
 	for _, m := range entry.FindAllStringSubmatch(html, -1) {
 		found[m[1]] = regexp.MustCompile(`'((?:\\'|[^'])*)'`).FindAllString(m[2], -1)
 	}
 	for _, k := range []string{"analyzeHint", "analyzePlaylistIdPh"} {
-		if len(found[k]) != 4 {
+		if len(found[k]) != len(uiLanguages) {
 			t.Fatalf("%s has %d languages", k, len(found[k]))
 		}
 	}

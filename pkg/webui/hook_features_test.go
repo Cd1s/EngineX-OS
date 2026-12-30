@@ -238,7 +238,7 @@ func TestHookFeatureMenuShowsWhatTheRunningEngineHas(t *testing.T) {
 }
 
 // The console's feature card looks names up as hfd_<name> and groups as hfg_<group>,
-// which TestConsoleIsFullyTranslated cannot see: every one needs all four languages.
+// which TestConsoleIsFullyTranslated cannot see: every one needs all five languages.
 func TestHookFeatureMenuIsTranslated(t *testing.T) {
 	b, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -247,9 +247,9 @@ func TestHookFeatureMenuIsTranslated(t *testing.T) {
 	page := string(b)
 	for _, f := range hookFeatures {
 		for _, key := range []string{"hfd_" + strings.ReplaceAll(f.Name, "-", "_"), "hfg_" + f.Group} {
-			re := regexp.MustCompile(`\b` + key + `:\['(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+'\]`)
+			re := regexp.MustCompile(`\b` + key + `:\['(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+'\]`)
 			if !re.MatchString(page) {
-				t.Errorf("%s: not in all four languages", key)
+				t.Errorf("%s: not in all five languages", key)
 			}
 		}
 	}

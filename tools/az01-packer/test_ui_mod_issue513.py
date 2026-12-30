@@ -405,7 +405,7 @@ assert.equal(scStemStream('g'), true); xhrs[1].answer(502); assert.equal(notices
 """)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
         for key in (text, "Too many tracks at once. Add the rest again when these are done."):
-            self.assertEqual(len([v for v in rows.get(key, []) if v]), 3, key)
+            self.assertEqual(len([v for v in rows.get(key, []) if v]), 4, key)
 
     def test_an_encrypted_tidal_track_says_so(self):
         # Not the network and not a missing sign-in: nothing the DJ does under Settings would help.
@@ -418,7 +418,7 @@ assert.equal(scStemRows['700'], 'fail');
 assert.deepEqual(notices, [""" + json.dumps(text) + r"""]);
 """)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
-        self.assertEqual(len([v for v in rows.get(text, []) if v]), 3)
+        self.assertEqual(len([v for v in rows.get(text, []) if v]), 4)
 
     def test_a_tidal_login_that_ended_says_so(self):
         # The words are errTidalSignIn's (pkg/webui/stems_tidal.go). Without them the deck sent the DJ to the network or to Settings.
@@ -435,7 +435,7 @@ assert.equal(scStemOfficial('streaming://TIDAL/Track/98', 'Song', 'A', '3:20'), 
 assert.deepEqual(notices, [""" + json.dumps(text) + ", " + json.dumps(text) + r""", 'Download failed']);
 """)
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
-        self.assertEqual(len([v for v in rows.get(text, []) if v]), 3)
+        self.assertEqual(len([v for v in rows.get(text, []) if v]), 4)
 
     def test_the_rating_makes_room_for_the_rows_message(self):
         # Seen in the real Engine: "Download failed" was drawn over the stars. Stock hides them while it renders a row.

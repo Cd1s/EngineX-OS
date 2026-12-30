@@ -5,7 +5,7 @@
 # changes) looks for crashes, stuck dialogs, a screen that no longer answers and growing memory.
 #   bash tools/az01-packer/ui-monkey.sh <new-private-dir> <board> [arm ...]
 # Arms (default: stock-tour enginex-tour enginex-monkey), one after the other: <ui>-<mode>, ui = stock | enginex | ultra (the Ultra
-# mode pack), mode = tour | monkey. enginex-text takes the pages EngineX added or changed through en, zh-Hans, zh-Hant and es,
+# mode pack), mode = tour | monkey. enginex-text takes the pages EngineX added or changed through en, zh-Hans, zh-Hant, es and de,
 # with their dialogs: a picture of every screenful, and the report lists cut, overlapping and English text. enginex-lang
 # changes the language forty times, to see in memory.tsv whether it gives the memory back. enginex-air (#531) reads deck 1's
 # level on the master with the channel fader and the crossfader moved, and follows the Live Stream's title (AIR| and LIVE| lines).
@@ -255,8 +255,8 @@ case "$ui" in
         mkdir -p "$pack"
         sed -n 's/^ *X([A-Z0-9_]*, "\([a-z0-9-]*\)").*/\1/p' "$REPO/tools/ui-mod/hook_features.h" \
             | grep -vx -e ui-packs -e alsa-timestamp -e src-mode -e dsp-guards > "$R/data/enginex/hook-disable.conf" ;;
-    enginex) for l in en zh-Hans zh-Hant es; do cp -a "$W/packs/$l" "$R/data/enginex/ui/packs/"; done ;;
-    ultra) for l in en zh-Hans zh-Hant es; do cp -a "$W/packs/$l" "$W/packs/$l-ultra" "$R/data/enginex/ui/packs/"; done ;;
+    enginex) for l in en zh-Hans zh-Hant es de; do cp -a "$W/packs/$l" "$R/data/enginex/ui/packs/"; done ;;
+    ultra) for l in en zh-Hans zh-Hant es de; do cp -a "$W/packs/$l" "$W/packs/$l-ultra" "$R/data/enginex/ui/packs/"; done ;;
 esac
 [ "$ui" = stock ] || [ ! -d "$W/packs/shared" ] || cp -a "$W/packs/shared" "$R/data/enginex/ui/packs/"
 [ "$ui" = stock ] || [ ! -d "$W/packs/icons" ] || cp -a "$W/packs/icons" "$R/data/enginex/ui/"

@@ -17,7 +17,7 @@ Item {
         id: search
         x: 32; y: 76; width: parent.width - 64; height: 58
         color: "white"; font.pixelSize: 30
-        text: probe.locale === "he_IL" ? "שלום" : (probe.locale === "ru_RU" ? "Поиск" : "Search")
+        text: probe.locale === "de_DE" ? "Zwölf süße Bässe" : probe.locale === "he_IL" ? "שלום" : (probe.locale === "ru_RU" ? "Поиск" : "Search")
         focus: true
         activeFocusOnPress: true
     }
@@ -27,7 +27,7 @@ Item {
         visible: true
     }
     Component.onCompleted: {
-        VirtualKeyboardSettings.activeLocales = ["en_US", "ru_RU", "he_IL"]
+        VirtualKeyboardSettings.activeLocales = ["en_US", "ru_RU", "he_IL", "de_DE"]
         VirtualKeyboardSettings.locale = probe.locale
         search.forceActiveFocus()
     }

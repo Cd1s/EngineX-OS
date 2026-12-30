@@ -1386,7 +1386,8 @@ ID_PICKER = r'''
 # Translated, and scanned for compared literals.
 TRANSLATED = ("Skins/Embedded/", "Skins/JP22SideScreen/", "Skins/UIKit/")
 # One pack per language; i18n.tsv has a column for each one after English.
-LANGUAGES = ("en", "zh-Hans", "zh-Hant", "es")
+LANGUAGE_NAMES = {"en": "English", "zh-Hans": "简体中文", "zh-Hant": "繁體中文", "es": "Español", "de": "Deutsch"}
+LANGUAGES = tuple(LANGUAGE_NAMES)
 # Engine OS widgets the deck skin shows (deck source names, crossfader calibration, profile
 # card), translated live like Skins/Embedded/. Only these files: the rest of
 # Skins/EngineOS/ has not been reviewed.
@@ -1849,7 +1850,7 @@ SERVICES_MAIN = """
 	property string scKeyboardLayout: "en_US"
 	property var scKeyboardLayouts: ["en_US"]
 	function scKeyboardLayoutName(id) {
-		return id === "en_US" ? "English" : (id === "ru_RU" ? "Русский" : (id === "he_IL" ? "עברית" : String(id)))
+		return id === "de_DE" ? "Deutsch" : id === "en_US" ? "English" : (id === "ru_RU" ? "Русский" : (id === "he_IL" ? "עברית" : String(id)))
 	}
 	function scKeyboardLayoutId(id) {
 		return /^[A-Za-z]{2,3}_[A-Za-z]{2}$/.test(String(id || "")) ? String(id) : ""
@@ -15641,14 +15642,15 @@ POWER_ENTRY = """
 LANGUAGE_ENTRY = """
 		EntryBase.ListEntry {
 			text: "Language"
-			readonly property var ids: ["en", "zh-Hans", "zh-Hant", "es"]
-			values: ["English", "简体中文", "繁體中文", "Español"]
+			readonly property var ids: @LANG_IDS@
+			values: @LANG_NAMES@
 			currentValue: values[Math.max(0, ids.indexOf(root.scLang))]
 			onSelected: function(index) {
 				if (ids[index] !== root.scLang) root.scCall("lang=" + ids[index])
 			}
 		},
-"""
+""".replace("@LANG_IDS@", json.dumps(LANGUAGES)).replace(
+    "@LANG_NAMES@", json.dumps(list(LANGUAGE_NAMES.values()), ensure_ascii=False))
 
 PERFORMANCE_MODE_ENTRY = """
 		EntryBase.ListEntry {
@@ -29098,10 +29100,15 @@ LITERAL = re.compile(r'"([^"\\\n]*)"|`([^`\\\n]*)`')
 
 def load_dict():
     rows = {}
-    for line in (HERE / "i18n.tsv").read_text(encoding="utf-8").splitlines():
+    for number, line in enumerate((HERE / "i18n.tsv").read_text(encoding="utf-8").splitlines(), 1):
         if line and not line.startswith("#"):
-            en, hans, hant, es = line.split("\t")
-            rows[en] = {"zh-Hans": hans, "zh-Hant": hant, "es": es}
+            cells = line.split("\t")
+            if len(cells) != len(LANGUAGES) or not all(cell.strip() for cell in cells):
+                raise SystemExit(f"i18n.tsv:{number}: expected {len(LANGUAGES)} non-empty columns")
+            en = cells[0]
+            if en in rows:
+                raise SystemExit(f"i18n.tsv:{number}: duplicate key {en!r}")
+            rows[en] = dict(zip(LANGUAGES[1:], cells[1:]))
     return rows
 
 
@@ -29112,7 +29119,7 @@ def encoded_dicts(rows):
         d = {}
         for en, t in rows.items():
             to = en if lang == "en" else t[lang]
-            for spelling in (en, t["zh-Hans"], t["zh-Hant"], t["es"]):
+            for spelling in (en, *t.values()):
                 d[spelling] = to
                 if "\\n" in spelling:
                     # QML reads the literal "a\nb" as a line break, so a live lookup asks with one.
@@ -29225,7 +29232,21 @@ def live_template(en, baked, rows):
     return f'(Math.scI18n ? Math.scI18n.pick({{{alts}}}) : `{baked}`)'
 
 
-def translate(text, table, skip, live=False, keyed=frozenset(), rows=None, prefer=None):
+# Only the two compact search controls clip "Abbrechen". Other Cancel actions keep their full text.
+SEARCH_CANCEL_PAGES = {
+    "Skins/Embedded/Views/StatusBar/Buttons/CancelSearchButton.qml",
+    "Skins/UIKit/Compounds/Library/SearchScreen.qml",
+}
+
+
+def search_cancel(lang, rows):
+    choices = {code: "Abbr." if code == "de" else spelling_of(rows, "Cancel", code) for code in LANGUAGES}
+    values = json.dumps(choices, ensure_ascii=False)
+    fallback = json.dumps(choices[lang], ensure_ascii=False)
+    return f"(Math.scI18n ? Math.scI18n.pick({values}) : {fallback})"
+
+
+def translate(text, table, skip, live=False, keyed=frozenset(), rows=None, prefer=None, search_lang=None):
     """keyed: rows whose baked spelling is ambiguous (keyed_rows); rows: i18n.tsv, for live template literals; prefer: collects
     {baked spelling: English row} of the ambiguous values that must stay baked (a ListElement) for the pack's scPrefer."""
     # ListElement values must be constants, so lines inside such a block keep static text.
@@ -29241,6 +29262,8 @@ def translate(text, table, skip, live=False, keyed=frozenset(), rows=None, prefe
         s, q = (m.group(1), '"') if m.group(1) is not None else (m.group(2), "`")
         if s not in table or s in skip:
             return m.group(0)
+        if search_lang and live and not static and s == "Cancel" and re.match(r"^\s*labelText\s*:", line):
+            return search_cancel(search_lang, rows)
         if live and not static and "${" not in s:
             return live_literal(table[s], s if s in keyed else None)
         if live and not static and q == "`" and rows is not None and s in rows:
@@ -29519,7 +29542,8 @@ def main():
         # a literal baked in the pack's language would stay in it until Engine restarts.
         for f, rel in translated_qml(a.qrc):
             source = files.get(rel) or f.read_text(encoding="utf-8", errors="strict")
-            changed = translate(source, table, skip, live=True, keyed=keyed[lang], rows=rows, prefer=prefer)
+            changed = translate(source, table, skip, live=True, keyed=keyed[lang], rows=rows, prefer=prefer,
+                                search_lang=lang if rel in SEARCH_CANCEL_PAGES else None)
             if changed != source:
                 files[rel] = changed
         for rel, text in files.items():

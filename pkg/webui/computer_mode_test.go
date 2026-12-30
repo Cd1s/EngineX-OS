@@ -139,7 +139,7 @@ func TestComputerModeStartIsNotCopied_571(t *testing.T) {
 	}
 }
 
-// The Web Console: one row under Deck, Screen, in four languages, only where the unit has Computer Mode, and it sends the setting alone.
+// The Web Console: one row under Deck, Screen, in five languages, only where the unit has Computer Mode, and it sends the setting alone.
 func TestConsoleComputerModeStart_571(t *testing.T) {
 	page, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -162,7 +162,7 @@ func TestConsoleComputerModeStart_571(t *testing.T) {
 		if line == nil {
 			t.Fatalf("no words for %s", key)
 		}
-		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != 4 {
+		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != len(uiLanguages) {
 			t.Errorf("%s has %d languages", key, n)
 		}
 	}

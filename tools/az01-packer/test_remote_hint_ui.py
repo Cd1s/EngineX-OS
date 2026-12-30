@@ -314,7 +314,7 @@ class RemoteHintSourceTest(unittest.TestCase):
         texts = re.findall(r'"([A-Z][^"]+ [^"]+)"', layer[layer.index("text: ["):])
         self.assertEqual(len(texts), 2)
         for text in texts:
-            self.assertEqual(known[text].count("\t"), 3, text)
+            self.assertEqual(known[text].count("\t"), len(bp.LANGUAGES) - 1, text)
 
     ROTATEABLE = ("import QtQuick 2.0\n\nRectangle {\n    id: rotateableSlipWaveform\n"
                   "    SlipWaveform {\n        id: slipWaveform\n\n        width: 10\n    }\n}\n")
@@ -359,7 +359,7 @@ class RemoteHintSourceTest(unittest.TestCase):
         self.assertEqual(entries.count("visible: root.scRemoteLoad"), 3)
         i18n = (SOURCE.parent / "i18n.tsv").read_text(encoding="utf-8")
         for text in ("Transition Hints", "Hint Duration", "Until dismissed", "Hint Text Size", "Small", "Medium", "Large", "Extra Large"):
-            self.assertRegex(i18n, r"(?m)^" + text + r"\t[^\t\n]+\t[^\t\n]+\t[^\t\n]+$")
+            self.assertRegex(i18n, r"(?m)^" + text + r"(?:\t[^\t\n]+){4}$")
 
     def test_remote_poll_rests_at_one_second(self):
         # Waveform hitches: the poll is the largest recurring GUI-thread job. At rest it

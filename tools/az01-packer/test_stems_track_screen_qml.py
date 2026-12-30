@@ -169,7 +169,7 @@ for (const none of ['', null, undefined, 'toString', 'something']) assert.equal(
         lines = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
         rows = {line.split("\t")[0]: line.split("\t") for line in lines}
         for words in [*WORDS.values(), "Stems"]:
-            self.assertEqual(len(rows[words]), 4, words)
+            self.assertEqual(len(rows[words]), len(bp.LANGUAGES), words)
             self.assertTrue(all(cell.strip() for cell in rows[words]), words)
 
     def test_a_row_of_a_list_says_it_and_one_whose_maker_nobody_knows_yet_says_nothing(self):

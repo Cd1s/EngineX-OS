@@ -231,7 +231,7 @@ func TestBootNoticePollerOnceAndWordingShared(t *testing.T) {
 		t.Fatal("showUI re-registers the boot notice handlers")
 	}
 	for _, key := range []string{"bootFallbackSaved", "bootFallbackNoDrive", "bootFallbackNoReport"} {
-		m := regexp.MustCompile(key + `:(\['(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*'\])`).FindStringSubmatch(page)
+		m := regexp.MustCompile(key + `:(\['(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*','(?:[^'\\]|\\.)*'\])`).FindStringSubmatch(page)
 		if m == nil || !strings.Contains(bootLoginNoticeScript, m[1]) {
 			t.Errorf("%s: login notice wording differs from the console table", key)
 		}

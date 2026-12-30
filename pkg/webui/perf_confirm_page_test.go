@@ -40,8 +40,8 @@ func TestConsolePerformanceModeConfirmAndPausedHints(t *testing.T) {
 		t.Errorf("paused hints: got %d, want streaming, downloads, Stems, Live Stream and library analysis (5)", n)
 	}
 	for _, key := range []string{"perfAskClub", "perfAskMinimal", "perfAskUltra", "perfBodyClub", "perfBodyMinimal", "perfBodyUltra", "perfBack", "perfPaused", "perfSwitch", "perfCancel", "perfRestartNow"} {
-		if !regexp.MustCompile(key + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).MatchString(page) {
-			t.Errorf("%s: not a four-language entry", key)
+		if !regexp.MustCompile(key + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).MatchString(page) {
+			t.Errorf("%s: not a five-language entry", key)
 		}
 	}
 }

@@ -367,14 +367,14 @@ func TestAnalyzeCardSaysWhatItDoes(t *testing.T) {
 			t.Fatalf("no text %s", key)
 		}
 		line, _, _ = strings.Cut(line, "\n")
-		if n := strings.Count(line, "','") + 1; n != 4 {
+		if n := strings.Count(line, "','") + 1; n != len(uiLanguages) {
 			t.Errorf("%s: %d languages", key, n)
 		}
-		want := map[string]int{"analyzeHint": 4, "analyzePlaylistHint": 4}[key]
+		want := map[string]int{"analyzeHint": len(uiLanguages), "analyzePlaylistHint": len(uiLanguages)}[key]
 		if n := strings.Count(line, "BeatGridX"); n < want {
-			t.Errorf("%s names the analyzer in %d of 4 languages: %s", key, n, line)
+			t.Errorf("%s names the analyzer in %d of 5 languages: %s", key, n, line)
 		}
-		if key == "analyzeEngineNote" && strings.Count(line, "Engine") < 4 {
+		if key == "analyzeEngineNote" && strings.Count(line, "Engine") < len(uiLanguages) {
 			t.Errorf("%s: %s", key, line)
 		}
 	}

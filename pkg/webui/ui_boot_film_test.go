@@ -77,7 +77,7 @@ func TestBootFilmSwitch475(t *testing.T) {
 	}
 }
 
-// The switch is in the Web Console, wired as a toggle, and named in all four languages.
+// The switch is in the Web Console, wired as a toggle, and named in all five languages.
 func TestBootFilmConsoleRow475(t *testing.T) {
 	b, err := os.ReadFile("index.html")
 	if err != nil {
@@ -89,9 +89,9 @@ func TestBootFilmConsoleRow475(t *testing.T) {
 		t.Fatal("no Start-up film switch in the console")
 	}
 	for _, key := range []string{"tBootFilm", "sBootFilm"} {
-		m := regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).FindStringSubmatch(page)
+		m := regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).FindStringSubmatch(page)
 		if m == nil {
-			t.Fatalf("%s is not translated into four languages", key)
+			t.Fatalf("%s is not translated into five languages", key)
 		}
 	}
 }

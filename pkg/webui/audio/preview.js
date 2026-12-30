@@ -1,35 +1,35 @@
 "use strict";
 const el = id => document.getElementById(id);
-const languages = ["en","zh-Hans","zh-Hant","es"];
+const languages = ["en","zh-Hans","zh-Hant","es","de"];
 const language = localStorage.getItem("enginex-console-lang") ||
-  (/^zh-(tw|hk|mo|hant)/i.test(navigator.language)?"zh-Hant":/^zh/i.test(navigator.language)?"zh-Hans":/^es/i.test(navigator.language)?"es":"en");
+  (/^zh-(tw|hk|mo|hant)/i.test(navigator.language)?"zh-Hant":/^zh/i.test(navigator.language)?"zh-Hans":/^es/i.test(navigator.language)?"es":/^de(?:-|$)/i.test(navigator.language)?"de":"en");
 const lang = Math.max(0,languages.indexOf(language));
 document.documentElement.lang = languages[lang];
-const t = (en,sc,tc,es) => [en,sc,tc,es][lang];
+const t = (...words) => words[lang] ?? words[0];
 const labels = {
-  back:t("Console","控制台","主控台","Consola"),
-  title:t("Audio preview","音频试听","音訊試聽","Preescucha"),
-  about:t("Render up to 60 seconds in your browser. No upload or change to live deck output.","在浏览器处理最长 60 秒的音频，不上传，不改变碟机实时输出。","在瀏覽器處理最長 60 秒的音訊，不上傳，不改變播放機即時輸出。","Procesa hasta 60 segundos en tu navegador. No se sube el archivo ni se modifica la salida en vivo."),
-  original:t("01 · Original","01 · 原始音频","01 · 原始音訊","01 · Original"),
+  back:t("Console","控制台","主控台","Consola",'Konsole'),
+  title:t("Audio preview","音频试听","音訊試聽","Preescucha",'Audio-Vorschau'),
+  about:t("Render up to 60 seconds in your browser. No upload or change to live deck output.","在浏览器处理最长 60 秒的音频，不上传，不改变碟机实时输出。","在瀏覽器處理最長 60 秒的音訊，不上傳，不改變播放機即時輸出。","Procesa hasta 60 segundos en tu navegador. No se sube el archivo ni se modifica la salida en vivo.",'Bis zu 60 Sekunden im Browser berechnen. Kein Upload und keine Änderung am Live-Ausgang.'),
+  original:t("01 · Original","01 · 原始音频","01 · 原始音訊","01 · Original",'01 · Original'),
   format:"WAV · Mono / Stereo · 44.1 / 48 / 88.2 / 96 kHz · ≤ 48 MiB",
-  convert:t("02 · Sample-rate conversion","02 · 采样率转换","02 · 取樣率轉換","02 · Conversión de frecuencia"),
-  rateLabel:t("Output","输出","輸出","Salida"),filterLabel:t("Filter","滤波器","濾波器","Filtro"),
-  orderLabel:t("Taps","抽头数","抽頭數","Coeficientes"),
-  cornerLabel:t("Cutoff (% of Nyquist)","截止频率（奈奎斯特频率 %）","截止頻率（奈奎斯特頻率 %）","Corte (% de Nyquist)"),
-  gainLabel:t("Gain (dB)","增益 (dB)","增益 (dB)","Ganancia (dB)"),
-  same:t("At matching rates the converter only applies gain.","采样率相同时仅应用增益。","取樣率相同時僅套用增益。","Con la misma frecuencia solo se aplica la ganancia."),
-  effects:t("03 · Effect","03 · 效果","03 · 效果","03 · Efecto"),
-  modeLabel:t("Style","风格","風格","Estilo"),mixLabel:t("Amount (%)","强度 (%)","強度 (%)","Intensidad (%)"),
-  beatLabel:t("Beats","拍数","拍數","Pulsos"),run:t("Render preview","生成试听","產生試聽","Procesar"),
-  output:t("04 · Result","04 · 结果","04 · 結果","04 · Resultado"),
-  save:t("Save WAV · 24 bit","保存 WAV · 24 位","儲存 WAV · 24 位","Guardar WAV · 24 bits")
+  convert:t("02 · Sample-rate conversion","02 · 采样率转换","02 · 取樣率轉換","02 · Conversión de frecuencia",'02 · Abtastrate ändern'),
+  rateLabel:t("Output","输出","輸出","Salida",'Ausgang'),filterLabel:t("Filter","滤波器","濾波器","Filtro",'Filter'),
+  orderLabel:t("Taps","抽头数","抽頭數","Coeficientes",'Filterlänge'),
+  cornerLabel:t("Cutoff (% of Nyquist)","截止频率（奈奎斯特频率 %）","截止頻率（奈奎斯特頻率 %）","Corte (% de Nyquist)",'Grenzfrequenz (% von Nyquist)'),
+  gainLabel:t("Gain (dB)","增益 (dB)","增益 (dB)","Ganancia (dB)",'Verstärkung (dB)'),
+  same:t("At matching rates the converter only applies gain.","采样率相同时仅应用增益。","取樣率相同時僅套用增益。","Con la misma frecuencia solo se aplica la ganancia.",'Bei gleicher Abtastrate wird nur der Pegel angepasst.'),
+  effects:t("03 · Effect","03 · 效果","03 · 效果","03 · Efecto",'03 · Effekt'),
+  modeLabel:t("Style","风格","風格","Estilo",'Stil'),mixLabel:t("Amount (%)","强度 (%)","強度 (%)","Intensidad (%)",'Anteil (%)'),
+  beatLabel:t("Beats","拍数","拍數","Pulsos",'Beats'),run:t("Render preview","生成试听","產生試聽","Procesar",'Vorschau berechnen'),
+  output:t("04 · Result","04 · 结果","04 · 結果","04 · Resultado",'04 · Ergebnis'),
+  save:t("Save WAV · 24 bit","保存 WAV · 24 位","儲存 WAV · 24 位","Guardar WAV · 24 bits",'WAV speichern · 24 Bit')
 };
 for (const [id,value] of Object.entries(labels)) el(id).textContent = value;
 const msg = {
-  format:t("Choose a mono or stereo PCM WAV up to 60 seconds at one of the listed rates.","请选择符合上述采样率、最长 60 秒的单声道或立体声 PCM WAV。","請選取符合上述取樣率、最長 60 秒的單聲道或立體聲 PCM WAV。","Elige un WAV PCM mono o estéreo de hasta 60 segundos a una de las frecuencias indicadas."),
-  render:t("Could not render. Try a shorter clip.","处理失败，请尝试更短的片段。","處理失敗，請試用更短的片段。","Error al procesar. Prueba un clip más corto."),
-  clipping:t("Clipping detected. Lower the gain and render again.","检测到削波，请降低增益后重试。","偵測到削波，請降低增益後重試。","Se detectó saturación. Baja la ganancia y vuelve a procesar."),
-  cancel:t("Cancel","取消","取消","Cancelar")
+  format:t("Choose a mono or stereo PCM WAV up to 60 seconds at one of the listed rates.","请选择符合上述采样率、最长 60 秒的单声道或立体声 PCM WAV。","請選取符合上述取樣率、最長 60 秒的單聲道或立體聲 PCM WAV。","Elige un WAV PCM mono o estéreo de hasta 60 segundos a una de las frecuencias indicadas.",'Mono- oder Stereo-PCM-WAV bis 60 Sekunden mit einer der angegebenen Abtastraten wählen.'),
+  render:t("Could not render. Try a shorter clip.","处理失败，请尝试更短的片段。","處理失敗，請試用更短的片段。","Error al procesar. Prueba un clip más corto.",'Berechnung fehlgeschlagen. Kürzeren Ausschnitt versuchen.'),
+  clipping:t("Clipping detected. Lower the gain and render again.","检测到削波，请降低增益后重试。","偵測到削波，請降低增益後重試。","Se detectó saturación. Baja la ganancia y vuelve a procesar.",'Übersteuerung erkannt. Pegel senken und neu berechnen.'),
+  cancel:t("Cancel","取消","取消","Cancelar",'Abbrechen')
 };
 let source, worker, revision = 0;
 function release(player) {

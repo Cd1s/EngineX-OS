@@ -107,7 +107,7 @@ func TestPadsPerDeck(t *testing.T) {
 	}
 }
 
-// The page's lists are the ones of the service, and each of its words has the four languages.
+// The page's lists are the ones of the service, and each of its words has the five languages.
 func TestUIIndexOffersCustomPads(t *testing.T) {
 	b, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -119,7 +119,7 @@ func TestUIIndexOffersCustomPads(t *testing.T) {
 			t.Errorf("index.html: want %s", want)
 		}
 	}
-	words := regexp.MustCompile(`(?m)^(cp[A-Z][A-Za-z0-9]*|[ts]Custom(?:Pads|Split)|padCustom):\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).FindAllStringSubmatch(html, -1)
+	words := regexp.MustCompile(`(?m)^(cp[A-Z][A-Za-z0-9]*|[ts]Custom(?:Pads|Split)|padCustom):\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).FindAllStringSubmatch(html, -1)
 	have := map[string]bool{}
 	for _, w := range words {
 		have[w[1]] = true

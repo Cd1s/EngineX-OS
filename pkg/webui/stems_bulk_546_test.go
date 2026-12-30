@@ -16,7 +16,7 @@ func TestConsoleStemsBulk_546(t *testing.T) {
 	}
 	for _, key := range []string{"stemsMgrBetter", "stemsMgrAll"} {
 		line := regexp.MustCompile(`(?m)^` + key + `:\[(.*)\],$`).FindSubmatch(page)
-		if line == nil || len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)) != 4 {
+		if line == nil || len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)) != len(uiLanguages) {
 			t.Errorf("%s: %s", key, line)
 		}
 	}

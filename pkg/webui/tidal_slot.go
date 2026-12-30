@@ -333,16 +333,18 @@ func (g *tidalGateway) libraryRows(ctx context.Context, id int64) []providers.Tr
 func (g *tidalGateway) tidalSignInNotice(w http.ResponseWriter) {
 	g.loadNotice(w, "TIDAL needs a new sign-in on this deck. Open TIDAL in Sources.",
 		"TIDAL 需要在本机重新登录。请在音源列表打开 TIDAL。", "TIDAL 需要在本機重新登入。請在音源列表開啟 TIDAL。",
-		"TIDAL necesita que inicies sesión de nuevo en este equipo. Abre TIDAL en Fuentes.")
+		"TIDAL necesita que inicies sesión de nuevo en este equipo. Abre TIDAL en Fuentes.", "Erneute TIDAL-Anmeldung nötig. Öffne TIDAL unter Quellen.")
 }
 
 // loadNotice answers a load with a sentence for the DJ, in the deck's language.
-func (g *tidalGateway) loadNotice(w http.ResponseWriter, msg, hans, hant, es string) {
+func (g *tidalGateway) loadNotice(w http.ResponseWriter, msg, hans, hant, es, de string) {
 	switch g.uiLang() {
 	case "zh-Hans":
 		msg = hans
 	case "zh-Hant":
 		msg = hant
+	case "de":
+		msg = de
 	case "es":
 		msg = es
 	}
@@ -359,7 +361,7 @@ func (g *tidalGateway) failTidalLoad(w http.ResponseWriter, err error) {
 	case errors.Is(err, errAnotherPlayer):
 		g.loadNotice(w, "This track was added on another player. Open it from its service on this deck.",
 			"此曲目是在另一台播放器上添加的。请在本机从它的音源打开。", "此曲目是在另一台播放器上加入的。請在本機從它的音源開啟。",
-			"Esta pista se añadió en otro reproductor. Ábrela desde su servicio en este equipo.")
+			"Esta pista se añadió en otro reproductor. Ábrela desde su servicio en este equipo.", "Track auf einem anderen Player hinzugefügt. Öffne ihn auf diesem Deck über seinen Dienst.")
 	case errors.Is(err, errOtherSong), errors.Is(err, errTidalNoTrack):
 		fail(w, http.StatusNotFound, errors.New("track not found; browse it on the deck first"))
 	default:

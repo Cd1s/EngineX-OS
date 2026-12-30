@@ -266,7 +266,7 @@ func (t *writeSeqTracker) record(clientID string, seq int64) {
 }
 
 var (
-	uiLanguages       = []string{"en", "zh-Hans", "zh-Hant", "es"}
+	uiLanguages       = []string{"en", "zh-Hans", "zh-Hant", "es", "de"}
 	uiKeyboardLayouts = []string{"en_US"}
 	uiWaveforms       = []string{"denon", "rgb", "3band", "blue"}
 	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.

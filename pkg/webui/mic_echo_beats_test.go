@@ -93,8 +93,8 @@ func TestConsoleMicEchoBeats_547(t *testing.T) {
 	if row == nil || !strings.Contains(string(row), `<select id="micEchoBeats" data-i18n-aria="micFxBeats"><option value="off" data-i18n="trackGainOff"></option><option value="0.25">1/4</option><option value="0.5">1/2</option><option value="0.75">3/4</option><option value="1">1</option></select>`) {
 		t.Fatalf("the row: %s", row)
 	}
-	if hint := regexp.MustCompile(`(?m)^micEchoBeatsHint:\['[^']+','[^']+','[^']+','[^']+'\],$`); !hint.Match(page) {
-		t.Error("its hint is not there in four languages")
+	if hint := regexp.MustCompile(`(?m)^micEchoBeatsHint:\['[^']+','[^']+','[^']+','[^']+','[^']+'\],$`); !hint.Match(page) {
+		t.Error("its hint is not there in five languages")
 	}
 	if !strings.Contains(string(page), "$('micEchoBeats').onchange=()=>action(async()=>showUI(await api('ui?micEchoBeats='+encodeURIComponent($('micEchoBeats').value),{method:'POST'})));") {
 		t.Error("the choice is not sent")

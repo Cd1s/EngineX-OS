@@ -28,7 +28,7 @@
 #                              (screensaver-probe.qml); with DOC_SHOT_STOCK_QRC=1 the same on stock
 #   DOC_SHOT_LANG_SWITCH=zh-Hans:en  Switch the deck language on Settings > Device > Language (real touch), no restart, then start fresh
 #                              in the new language; fails when any text of Settings > Device, the library views or Sources differs (lang_switch_compare.py)
-#   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 4 languages; fails when
+#   DOC_SHOT_OVERLAP=1         Check only: every Layout / Profile / Settings list row in 5 languages; fails when
 #                              options cover the label, each other or the screen edge (settings-overlap-probe.qml)
 #   DOC_SHOT_GEN2              (set by itself for an official AZ0x image such as fw-5.4.0/SCLIVE4-5.4.0-Update.img) hook, identity fixture
 #                              and suite come from this checkout; DOC_SHOT_SUITE is copied into the sandbox
@@ -58,7 +58,7 @@
 #                              '{"scColorFxAvailable":true,"scPioneerFx":"low_cut_echo"}' or '{"scAnalyzer":"beatgridx"}' (the sandbox UI is not signed in to stream-sync)
 #   DOC_SHOT_MODS=dir          Mods as on the internal storage: its folders go to /data/enginex/mods, its mods-state.json says which are on
 #   DOC_SHOT_UI_SCALE=110      Start with Layout -> UI Scale set to this percent (75-110)
-#   DOC_SHOT_KEYBOARD=1        Render stock English, Russian Mod and Hebrew Mod keyboards
+#   DOC_SHOT_KEYBOARD=1        Render stock English, Russian, Hebrew and German Mod keyboards
 #   DOC_SHOT_PACKS="en es"     Languages the overlap check walks (default: en zh-Hans zh-Hant es)
 #   DOC_SHOT_PAGE_SHOTS=1      With DOC_SHOT_OVERLAP=1 and DOC_SHOT_RAW_DIR: also save one screenshot of every page the check walks,
 #                              in <language>-pages/ (for a person to look at; the pass or fail still comes from the probe)
@@ -460,7 +460,8 @@ if [ "${DOC_SHOT_GEN2:-0}" = 1 ]; then
     else
         command -v arm-linux-gnueabihf-gcc >/dev/null || { echo "Error: arm-linux-gnueabihf-gcc is required for a second-generation model" >&2; exit 1; }
         arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$W/gen2/gen2-identity.so" "$REPO/tools/az01-packer/cc-fit-identity.c"
-        cp "$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so" "$W/gen2/libengine-ui-hook.so"
+        # Exercise the same armhf loader as the full build, including new language IDs.
+        OUT="$W/gen2/libengine-ui-hook.so" sh "$REPO/tools/ui-mod/build.sh"
     fi
     # Engine only loads and plays tracks with an audio card: the sandbox-only ALSA null card (DOC_SHOT_TRACK_DIR)
     if [ -n "${DOC_SHOT_TRACK_DIR:-}" ]; then
@@ -487,6 +488,7 @@ if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
     mkdir -p "$W/keyboard_layouts"
     cp -a "$REPO/tools/ui-mod/keyboard_layouts/en_US" "$W/keyboard_layouts/"
     cp -a "$REPO/docs/mods/src/keyboard-russian/keyboard_layouts/ru_RU" "$W/keyboard_layouts/"
+    cp -a "$REPO/docs/mods/src/keyboard-german/keyboard_layouts/de_DE" "$W/keyboard_layouts/"
     cp -a "$REPO/docs/mods/src/keyboard-hebrew/keyboard_layouts/he_IL" "$W/keyboard_layouts/"
 fi
 
@@ -550,7 +552,7 @@ if [ "${DOC_SHOT_OVERLAP:-0}" = 1 ]; then
     cp "$REPO/tools/az01-packer/settings-overlap-probe.qml" "$W/probe.qml"
     [ "${DOC_SHOT_PAGE_SHOTS:-0}" != 1 ] || sed -i 's/property bool pageShots: false/property bool pageShots: true/' "$W/probe.qml"
     status=0
-    for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es}; do
+    for pack in ${DOC_SHOT_PACKS:-en zh-Hans zh-Hant es de}; do
         DOC_SHOT_ENGINE_TIMEOUT=${DOC_SHOT_ENGINE_TIMEOUT:-240} unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" "$pack" "$pack" "v$CURR_VERSION" "$W/raw/$pack-overlap.png" || status=1
         grep -a 'OVERLAP-PROBE' "$W/engine-$pack.log" | sed "s/^/$pack: /" || true
         # A pass needs the summary with no failure and every page covered: a drawer lost mid-page, or a page not looked at down to its
@@ -600,7 +602,7 @@ if [ -n "${DOC_SHOT_LANG_SWITCH:-}" ]; then
     [ "$pair" != 1 ] || pair=zh-Hans:en
     from=${pair%%:*}; to=${pair#*:}
     for l in "$from" "$to"; do
-        case "$l" in en|zh-Hans|zh-Hant|es) ;; *) echo "Error: DOC_SHOT_LANG_SWITCH languages are en, zh-Hans, zh-Hant or es" >&2; exit 1 ;; esac
+        case "$l" in en|zh-Hans|zh-Hant|es|de) ;; *) echo "Error: DOC_SHOT_LANG_SWITCH languages are en, zh-Hans, zh-Hant, es or de" >&2; exit 1 ;; esac
     done
     status=0
     lang_run() { # <pack and lang at start> <probe from> : one Engine run of the probe
@@ -801,7 +803,7 @@ fi
 if [ "${DOC_SHOT_KEYBOARD:-0}" = 1 ]; then
     echo "==> Rendering keyboard layouts..."
     status=0
-    for state in en_US ru_RU he_IL; do
+    for state in en_US ru_RU he_IL de_DE; do
         sed "s/@KEYBOARD_STATE@/$state/g" "$REPO/tools/az01-packer/keyboard-shot-probe.qml" > "$W/probe.qml"
         DOC_SHOT_KEYBOARD_STATE=$state DOC_SHOT_SETTINGS_CONF="keyboard_layout=$state" \
             unshare -m -n -p -f --kill-child bash "$0" --render-one "$W" "$IMG_EXT2" en en "v$CURR_VERSION" "$W/raw/keyboard-$state.png" || status=1

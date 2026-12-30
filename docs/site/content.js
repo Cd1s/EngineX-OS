@@ -1697,9 +1697,14 @@
       nav: L("操控与语言", "操控與語言", "Controls"),
       blocks: [
         { k: "p", x: L(
-          "保持原厂操作手感，把常用切换放进下拉控制中心，并支持简体中文、繁體中文、English 与 Español 实时切换。",
-          "維持原廠操作手感，把常用切換放進下拉控制中心，並支援繁體中文、简体中文、English 與 Español 即時切換。",
-          "Everything feels like stock Engine OS, with quick toggles in Control Center and live switching between English, Simplified Chinese, Traditional Chinese, and Spanish."
+          "保持原厂操作手感，把常用切换放进下拉控制中心，并支持简体中文、繁體中文、English、Español 与 Deutsch 实时切换。",
+          "維持原廠操作手感，把常用切換放進下拉控制中心，並支援繁體中文、简体中文、English、Español 與 Deutsch 即時切換。",
+          "Everything feels like stock Engine OS, with quick toggles in Control Center and live switching between English, Simplified Chinese, Traditional Chinese, Spanish and German."
+        ) },
+        { k: "note", tone: "new", x: L(
+          "下一版本：在 **设置 → 设备 → 语言** 中选择 Deutsch。德语 QWERTZ 键盘是可选的社区 Mod，可独立启用。",
+          "下一版本：在 **設定 → 裝置 → 語言** 中選擇 Deutsch。德語 QWERTZ 鍵盤是選用的社群 Mod，可獨立啟用。",
+          "Next release — choose Deutsch in **Settings → Device → Language**. The optional German QWERTZ keyboard is a separate community Mod."
         ) },
         { k: "shots", items: [
           { name: "08-control-center.png", cap: L("下拉控制中心：连续播放旁的自动混音、波形样式与智能同步", "下拉控制中心：連續播放旁的自動混音、波形樣式與智慧同步", "Control Center: Auto Mix beside Continue, Waveform Style, Smart Sync") },

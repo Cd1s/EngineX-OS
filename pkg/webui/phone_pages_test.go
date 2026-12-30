@@ -141,6 +141,9 @@ func TestPhonePagesDefaultToEnglishAndSwitchLanguage(t *testing.T) {
 		if tw := getPage(t, base+"&lang=zh-Hant"); !strings.Contains(tw, "連接 ") {
 			t.Fatalf("%s traditional page: %s", provider, tw)
 		}
+		if de := getPage(t, base+"&lang=de"); !strings.Contains(de, " verbinden") || !strings.Contains(de, `<html lang="de">`) {
+			t.Fatalf("%s German page: %s", provider, de)
+		}
 		if es := getPage(t, base+"&lang=es"); !strings.Contains(es, "Conectar ") || !strings.Contains(es, `<html lang="es">`) {
 			t.Fatalf("%s spanish page: %s", provider, es)
 		}

@@ -349,8 +349,8 @@ assert.match(notices()[0], /not available/);
                 rows[parts[0]] = parts[1:]
         for k in keys | {"Analyze Again?", "Analyze Again"}:
             self.assertIn(k, rows, f"i18n.tsv misses {k!r}")
-            self.assertEqual(len(rows[k]), 3, k)
-            for lang, v in zip(("zh-Hans", "zh-Hant", "es"), rows[k]):
+            self.assertEqual(len(rows[k]), 4, k)
+            for lang, v in zip(("zh-Hans", "zh-Hant", "es", "de"), rows[k]):
                 self.assertTrue(v.strip() and (v != k or k == "Stems"), f"{k!r} untranslated in {lang}")
 
     def test_swipe_edit_wraps_only_the_stems_answer(self):

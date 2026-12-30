@@ -89,7 +89,7 @@ func imagePrefixBoards541() map[string]bool {
 		"SCLIVE4": true, "SCLIVE2": true, "PRIME4PLUS": true, "PRIMEGOPLUS": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true, "PRIME4G2": true, "SYSTEMONE": true}
 }
 
-// The Web Console: one row under Deck, Stems, in four languages, only on units whose channels can have their EQ knobs on the Stems.
+// The Web Console: one row under Deck, Stems, in five languages, only on units whose channels can have their EQ knobs on the Stems.
 func TestConsoleStemsEqPast_541(t *testing.T) {
 	page, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -104,7 +104,7 @@ func TestConsoleStemsEqPast_541(t *testing.T) {
 		if line == nil {
 			t.Fatalf("no words for %s", key)
 		}
-		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != 4 {
+		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != len(uiLanguages) {
 			t.Errorf("%s has %d languages", key, n)
 		}
 	}

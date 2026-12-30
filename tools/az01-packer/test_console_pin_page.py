@@ -78,7 +78,7 @@ class ConsolePin(unittest.TestCase):
 
     def test_every_language_says_that_the_pin_rests(self):
         english = None
-        for lang, word in (("en", "rests after ten wrong tries"), ("zh-Hans", "已暂停"), ("zh-Hant", "已暫停"), ("es", "en pausa")):
+        for lang, word in (("en", "rests after ten wrong tries"), ("zh-Hans", "已暂停"), ("zh-Hant", "已暫停"), ("es", "en pausa"), ("de", "zehn Fehlversuchen gesperrt")):
             with self.subTest(lang=lang):
                 s = scene("rests-" + lang, lang=lang, pin=True, rests=True, browsers=2)["steps"][0]
                 self.assertIn(word, s["state"])

@@ -75,15 +75,15 @@ func TestOwnListNamesFollowTheLanguage(t *testing.T) {
 	}{
 		{"soundcloud", []providers.Playlist{{ID: "likes", Title: "Liked Tracks & Sets"}, {ID: "5", Title: "Mine 专辑"}, {ID: "6", Title: "【收藏】Saved"}}, map[string]string{
 			"en": "Liked Tracks & Sets|Mine 专辑|Liked: Saved", "zh-Hans": "我点赞的音乐|Mine 专辑|【收藏】Saved",
-			"zh-Hant": "我按讚的音樂|Mine 专辑|【收藏】Saved", "es": "Pistas que me gustan|Mine 专辑|Me gusta: Saved"}},
+			"zh-Hant": "我按讚的音樂|Mine 专辑|【收藏】Saved", "es": "Pistas que me gustan|Mine 专辑|Me gusta: Saved", "de": "Lieblingstracks und Sets|Mine 专辑|Favorit: Saved"}},
 		{"soundcloud", []providers.Playlist{{ID: "likes", Title: "Liked Tracks & Sets（我点赞的音乐）"}}, map[string]string{
-			"en": "Liked Tracks & Sets", "zh-Hans": "我点赞的音乐", "zh-Hant": "我按讚的音樂", "es": "Pistas que me gustan"}},
+			"en": "Liked Tracks & Sets", "zh-Hans": "我点赞的音乐", "zh-Hant": "我按讚的音樂", "es": "Pistas que me gustan", "de": "Lieblingstracks und Sets"}},
 		{"spotify", []providers.Playlist{{ID: "liked", Title: "已點讚的歌曲 (Liked Songs)"}, {ID: "x", Title: "Liked Songs"}}, map[string]string{
-			"en": "Liked Songs|Liked Songs", "zh-Hans": "已点赞的歌曲|Liked Songs", "zh-Hant": "已點讚的歌曲|Liked Songs", "es": "Canciones que te gustan|Liked Songs"}},
+			"en": "Liked Songs|Liked Songs", "zh-Hans": "已点赞的歌曲|Liked Songs", "zh-Hant": "已點讚的歌曲|Liked Songs", "es": "Canciones que te gustan|Liked Songs", "de": "Lieblingssongs|Liked Songs"}},
 		{"applemusic", []providers.Playlist{{ID: "liked", Title: "资料库歌曲 (Library Songs)"}, {ID: "l.1", Title: "【专辑】LP"}}, map[string]string{
-			"en": "Library Songs|Album: LP", "zh-Hans": "资料库歌曲|【专辑】LP", "zh-Hant": "資料庫歌曲|【專輯】LP", "es": "Canciones de la biblioteca|Álbum: LP"}},
+			"en": "Library Songs|Album: LP", "zh-Hans": "资料库歌曲|【专辑】LP", "zh-Hant": "資料庫歌曲|【專輯】LP", "es": "Canciones de la biblioteca|Álbum: LP", "de": "Bibliothekstitel|Album: LP"}},
 		{"netease", []providers.Playlist{{ID: "1", Title: "我喜欢的音乐"}, {ID: "dj:6", Title: "【电台】Talk"}}, map[string]string{
-			"en": "我喜欢的音乐|Radio: Talk", "zh-Hans": "我喜欢的音乐|【电台】Talk", "zh-Hant": "我喜欢的音乐|【電台】Talk", "es": "我喜欢的音乐|Radio: Talk"}},
+			"en": "我喜欢的音乐|Radio: Talk", "zh-Hans": "我喜欢的音乐|【电台】Talk", "zh-Hant": "我喜欢的音乐|【電台】Talk", "es": "我喜欢的音乐|Radio: Talk", "de": "我喜欢的音乐|Radio: Talk"}},
 	} {
 		s := listServer(t, c.provider, "", ownLists{lists: c.lists})
 		var first []shownList
@@ -166,7 +166,7 @@ func TestFailedRowsFollowTheLanguage(t *testing.T) {
 	s := listServer(t, "beatport", "", ownLists{})
 	for lang, want := range map[string][2]string{
 		"en": {"List incomplete — go back", "Search failed — search again"}, "zh-Hans": {"列表未完成 — ", "搜索失败 — "},
-		"zh-Hant": {"清單未完成 — ", "搜尋失敗 — "}, "es": {"Lista incompleta — vuelve atrás", "La búsqueda falló — busca de nuevo"},
+		"zh-Hant": {"清單未完成 — ", "搜尋失敗 — "}, "de": {"Liste unvollständig — zurück", "Suche fehlgeschlagen — erneut"}, "es": {"Lista incompleta — vuelve atrás", "La búsqueda falló — busca de nuevo"},
 	} {
 		deckLanguage(t, s, "beatport", lang, "")
 		for i, search := range []bool{false, true} {
@@ -180,7 +180,7 @@ func TestFailedRowsFollowTheLanguage(t *testing.T) {
 // A service without a login says where to sign in, in the deck's language.
 func TestSignInRowFollowsTheLanguage(t *testing.T) {
 	s := searchServer(t, "beatport")
-	for lang, want := range map[string]string{"en": "Sign in at ", "zh-Hans": "请登录：", "zh-Hant": "請登入：", "es": "Inicia sesión en "} {
+	for lang, want := range map[string]string{"en": "Sign in at ", "de": "Anmelden unter ", "zh-Hans": "请登录：", "zh-Hant": "請登入：", "es": "Inicia sesión en "} {
 		deckLanguage(t, s, "beatport", lang, "")
 		if got := joinTitles(shownLists(t, s, "/v1/users/1/playlists?limit=50")); got != want+lanHost()+":8080" {
 			t.Errorf("%s deck: %q", lang, got)

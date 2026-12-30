@@ -17,7 +17,7 @@ import pack_delta as pd
 import packs_once
 
 QRC = Path(os.environ.get("ENGINEX_QRC") or Path(legacy.LAB) / "5.4.0/qrc")
-LANGUAGES = ("en", "zh-Hans", "zh-Hant", "es")
+LANGUAGES = ("en", "zh-Hans", "zh-Hant", "es", "de")
 
 ENGLISH = {"A/Main.qml": b'x: 1\ntext: "Hello"\ny: "Off", "On"\n', "A/Same.qml": b"same\n", "B.qml": "é 1\nold\n".encode()}
 SPANISH = {"A/Main.qml": 'x: 1\ntext: "¡Hola!"\ny: "No", "Sí"\n'.encode(), "A/Same.qml": b"same\n", "B.qml": "è 1\nmás\nlíneas\n".encode(),

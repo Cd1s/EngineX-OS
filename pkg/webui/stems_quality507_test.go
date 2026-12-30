@@ -71,7 +71,7 @@ func TestStemsQualitySettingPersistsAndDefaultsToStandard(t *testing.T) {
 	}
 }
 
-// The page offers the setting in all four languages, next to Stems processing, and hides it for On Deck.
+// The page offers the setting in all five languages, next to Stems processing, and hides it for On Deck.
 func TestStemsQualityConsoleRow(t *testing.T) {
 	b, err := os.ReadFile("index.html")
 	if err != nil {
@@ -93,8 +93,8 @@ func TestStemsQualityConsoleRow(t *testing.T) {
 			t.Fatalf("no strings for %s", key)
 		}
 		line := page[i+1 : i+1+strings.Index(page[i+1:], "\n")]
-		if strings.Count(line, "','") != 3 {
-			t.Fatalf("%s needs four languages: %s", key, line)
+		if strings.Count(line, "','") != len(uiLanguages)-1 {
+			t.Fatalf("%s needs five languages: %s", key, line)
 		}
 	}
 }

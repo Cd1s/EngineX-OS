@@ -27,7 +27,7 @@ Item {
     property int stuck: 0
     property int dead: 0
     property int errors: 0
-    property var languages: ["en", "zh-Hans", "zh-Hant", "es"]
+    property var languages: ["en", "zh-Hans", "zh-Hant", "es", "de"]
 
     TestEvent { id: ev }
 
@@ -626,7 +626,7 @@ Item {
             for (let s = 0; s < p.scroll; s++) qScroll(p)
             if (p.scroll && shots) add("shot", 350, function () { shot(p.name + "-end") })
             if (hasPack && /^(settings\.0|browse\.demo|deck\.trackinfo|cc$|layout|main)/.test(p.name)) {
-                const l = languages[1 + i % 3]
+                const l = languages[1 + i % (languages.length - 1)]
                 add("lang", 1500, function () { setLang(l) })
                 add("lang back", 1500, function () { setLang("en") })
             }
@@ -729,11 +729,11 @@ Item {
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })
     }
 
-    // ---- lang: the four languages forty times over, for memory a language change does not give back -------------------------
+    // ---- lang: forty switches across all languages, for memory a language change does not give back -------------------------
     function langSteps() {
         for (let i = 1; i <= 40; i++) {
             const n = i
-            add("lang", 3000, function () { say("PAGE|lang|" + n); setLang(languages[n % 4]) })
+            add("lang", 3000, function () { say("PAGE|lang|" + n); setLang(languages[n % languages.length]) })
         }
         qHome("lang end")
         add("tour done", 200, function () { say("TOUR-DONE|stuck=" + stuck + "|dead=" + dead + "|errors=" + errors) })

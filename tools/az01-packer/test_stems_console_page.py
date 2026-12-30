@@ -17,7 +17,7 @@ INDEX = REPO / "pkg/webui/index.html"
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 STEMS_GO = REPO / "pkg/webui/stems_manager.go"
 CATALOG_GO = REPO / "internal/stems/catalog.go"
-LANGS = ["en", "zh-Hans", "zh-Hant", "es"]
+LANGS = ["en", "zh-Hans", "zh-Hant", "es", "de"]
 NODE = shutil.which("node")
 
 
@@ -64,7 +64,7 @@ OPTIONAL_FUNCS = ["stemLeftover", "stemRowPick", "stemsDeleteLeftovers", "stemsW
                   "renderStemsHelpers", "stemsAll"]
 
 PRELUDE = r"""
-const LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';
+const LANGS=['en','zh-Hans','zh-Hant','es','de'];let lang='en';
 const T={%(T)s};
 function t(k,...a){const v=T[k];if(!v)return k;return v[Math.max(0,LANGS.indexOf(lang))].replace(/\{(\d)\}/g,(_,i)=>a[i]??'')}
 class El{constructor(tag){this.tag=tag;this.children=[];this.style={};this.value='';this.textContent='';this.disabled=false;this.checked=false;this.className=''}
@@ -194,7 +194,7 @@ out.shown=!$('stemsHelpers').hidden;delete v.computers;await showStemsRequests()
 console.log(JSON.stringify(out));process.exit(0)""")
         self.assertEqual(r["en"], [["Mac", "One: 43 % \u00b7 next: Two \u00b7 12 made"], ["PC", "gets <b>Three</b>"], ["Old", "is not there right now \u00b7 3 made"]])
         self.assertTrue(r["shown"] and r["gone"], r)
-        for lang in ("zh-Hans", "zh-Hant", "es"):
+        for lang in ("zh-Hans", "zh-Hant", "es", "de"):
             self.assertEqual([c[0] for c in r[lang]], ["Mac", "PC", "Old"])
             self.assertTrue(all("stems" not in c[1] and "{" not in c[1] and c[1] != e[1] for c, e in zip(r[lang], r["en"])), r[lang])
 
@@ -424,7 +424,7 @@ for(const l of LANGS){lang=l;
   q.slice(1).forEach(o=>o.status='done');out[l].finished=snap();
   q.slice(1).forEach(o=>o.status='pending');}
 console.log(JSON.stringify(out));process.exit(0)""")
-        self.assertEqual(sorted(r), ["en", "es", "zh-Hans", "zh-Hant"], r)
+        self.assertEqual(sorted(r), ["de", "en", "es", "zh-Hans", "zh-Hant"], r)
         for lang, phases in r.items():
             for phase, o in phases.items():
                 self.assertTrue(o["first"], (lang, phase, o))      # the track
@@ -660,10 +660,10 @@ class PageKeys(unittest.TestCase):
     def check_key(self, t, key):
         self.assertTrue(key in t, f"index.html has no {key}")
         v = t[key]
-        self.assertEqual(len(v), 4, key)
+        self.assertEqual(len(v), len(LANGS), key)
         for i, x in enumerate(v):
             self.assertTrue(x.strip(), f"{key} {LANGS[i]} empty")
-        for i in (1, 2, 3):
+        for i in range(1, len(LANGS)):
             self.assertNotEqual(v[i], v[0], f"{key} {LANGS[i]} repeats English")
 
     @staticmethod
@@ -784,7 +784,7 @@ lastStemsData={drives:['D'],engines:['hpss','htdemucs','stock'],files:[
  {...base,trackId:2,engine:'htdemucs',model:'htdemucs_ft',target:'lan',host:'studio',engineLabel:'htdemucs / htdemucs_ft (LAN: studio)'},
  {...base,trackId:3,engine:'hpss',fallback:true,engineLabel:'On Deck (hpss) +deck fallback'}]};
 const out={};
-for(const l of ['en','zh-Hans','zh-Hant','es']){lang=l;renderStemsFiles();
+for(const l of ['en','zh-Hans','zh-Hant','es','de']){lang=l;renderStemsFiles();
  out[l]={tags:all($('stemsRows')).filter(e=>e.className==='tag'&&e.textContent!=='D').map(e=>e.textContent),
   filter:$('stemsEngineFilter').children.slice(1).map(o=>[o.value,o.textContent])};}
 lang='zh-Hans';$('stemsSearch').value='本机';out.search=filteredStems().map(f=>f.trackId);$('stemsSearch').value='';
@@ -805,11 +805,11 @@ console.log(JSON.stringify(out));process.exit(0)""")
 const base={libraryUuid:'u',artist:'B',drive:'D',sizeBytes:10,renderable:true,engine:'htdemucs',model:'htdemucs'};
 lastStemsData={drives:['D'],engines:['htdemucs'],files:[{...base,trackId:1,title:'whole'},{...base,trackId:2,title:'short',cut:true}]};
 const out={};
-for(const l of ['en','zh-Hans','zh-Hant','es']){lang=l;renderStemsFiles();out[l]=all($('stemsRows')).filter(e=>e.className==='tag cut').map(e=>e.textContent)}
+for(const l of ['en','zh-Hans','zh-Hant','es','de']){lang=l;renderStemsFiles();out[l]=all($('stemsRows')).filter(e=>e.className==='tag cut').map(e=>e.textContent)}
 console.log(JSON.stringify(out));process.exit(0)""")
         t = i18n_table(page_source())
         self.assertEqual(r, {l: [t["stemsMgrCut"][i]] for i, l in enumerate(LANGS)})
-        self.assertEqual(len(set(t["stemsMgrCut"]) - {""}), 3)
+        self.assertEqual(len(set(t["stemsMgrCut"]) - {""}), 4)
 
     def test_an_unknown_engine_keeps_the_server_label(self):
         r = run_node("""
@@ -824,7 +824,7 @@ console.log(JSON.stringify(all($('stemsRows')).filter(e=>e.className==='tag').ma
                   "stemsMgrEngLan", "stemsMgrEngServer", "stemsMgrEngFallback", "stemsMgrBlock_read_only"):
             with self.subTest(key=k):
                 self.assertIn(k, t)
-                self.assertEqual(len(t[k]), 4)
+                self.assertEqual(len(t[k]), len(LANGS))
                 self.assertTrue(all(v.strip() for v in t[k]))
 
 
@@ -836,13 +836,13 @@ class LibraryAnalyzeL10n(unittest.TestCase):
         rows = run_node("""
 const messages = ['library analysis is not configured','library: multiple tracks name this file',
   'library: playlist track changed','library: track changed during analysis'];
-const rows = ['en','zh-Hans','zh-Hant','es'].map(l=>{
+const rows = ['en','zh-Hans','zh-Hant','es','de'].map(l=>{
   lang=l;
   return messages.map(m=>srvText(m));
 });
 console.log(JSON.stringify(rows));process.exit(0)""", extra_funcs=("srvText",), analyze_i18n=True)
         for values in zip(*rows):
-            self.assertEqual(len(set(values)), 4, values)
+            self.assertEqual(len(set(values)), len(LANGS), values)
             self.assertTrue(all(v.strip() and not v.startswith("library") for v in values))
 
     def test_library_analyze_errors_are_translated_per_file(self):
@@ -1000,13 +1000,14 @@ console.log(JSON.stringify(out));process.exit(0)""")
         old = ["The Console restarted, so {0} request(s) that had not finished were lost. Send them again if you still need them.",
                "控制台已重启，{0} 个未完成的请求已丢失。如仍需要，请重新发送。",
                "主控台已重新啟動，{0} 個未完成的請求已遺失。如仍需要，請重新傳送。",
-               "La consola se reinició y se perdieron {0} solicitud(es) sin terminar. Vuelve a enviarlas si aún las necesitas."]
+               "La consola se reinició y se perdieron {0} solicitud(es) sin terminar. Vuelve a enviarlas si aún las necesitas.",
+               "Konsole neu gestartet. {0} Anfragen gingen verloren."]
         for i, lang in enumerate(LANGS):
             with self.subTest(lang=lang):
                 v = t["stemsMgrRestarted"][i]
                 self.assertNotEqual(v, old[i])
                 self.assertIn("{0}", v)
-                self.assertIn(["unconfirmed", "无法确认", "無法確認", "no se puede confirmar"][i], v)
+                self.assertIn(["unconfirmed", "无法确认", "無法確認", "no se puede confirmar", "unklar"][i], v)
 
     def test_the_new_identity_texts_are_in_every_language(self):
         t = i18n_table(page_source())

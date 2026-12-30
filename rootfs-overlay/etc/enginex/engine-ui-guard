@@ -535,7 +535,7 @@ qml_want() {
     read_state_var .pack-id qml_want
     if [ -r "$UI/settings.conf" ]; then
         while IFS= read -r _qw_l || [ -n "$_qw_l" ]; do
-            case $_qw_l in lang=zh-Hans|lang=zh-Hant|lang=es) _qw_lang=+${_qw_l#lang=} ;; esac
+            case $_qw_l in lang=zh-Hans|lang=zh-Hant|lang=es|lang=de) _qw_lang=+${_qw_l#lang=} ;; esac
         done < "$UI/settings.conf"
     fi
     if [ ! -e "$UI/mods-quarantined" ] && [ ! -e "$primary_ui/mods-quarantined" ]; then

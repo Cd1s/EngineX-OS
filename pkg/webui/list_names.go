@@ -11,22 +11,26 @@ import (
 // A provider gives such a list one title for every language, and the title in the
 // caches, the journal and the offline library stays that one: a list is known by its
 // ID, and its name is chosen here each time it is shown.
-var ownListNames = map[string][4]string{
-	"soundcloud:likes":                          {"Liked Tracks & Sets", "我点赞的音乐", "我按讚的音樂", "Pistas que me gustan"},
-	"spotify:" + providers.SpotifyLikedID:       {"Liked Songs", "已点赞的歌曲", "已點讚的歌曲", "Canciones que te gustan"},
-	"applemusic:" + providers.AppleMusicLikedID: {"Library Songs", "资料库歌曲", "資料庫歌曲", "Canciones de la biblioteca"},
+var ownListNames = map[string][5]string{
+	"soundcloud:likes":                          {"Liked Tracks & Sets", "我点赞的音乐", "我按讚的音樂", "Pistas que me gustan", "Lieblingstracks und Sets"},
+	"spotify:" + providers.SpotifyLikedID:       {"Liked Songs", "已点赞的歌曲", "已點讚的歌曲", "Canciones que te gustan", "Lieblingssongs"},
+	"applemusic:" + providers.AppleMusicLikedID: {"Library Songs", "资料库歌曲", "資料庫歌曲", "Canciones de la biblioteca", "Bibliothekstitel"},
 }
 
 // ownListMarks stand before the DJ's own name of a list that is not one of his playlists.
-var ownListMarks = map[string][4]string{
-	providers.LikedListMark: {"Liked: ", "【收藏】", "【收藏】", "Me gusta: "},
-	providers.AlbumListMark: {"Album: ", "【专辑】", "【專輯】", "Álbum: "},
-	providers.RadioListMark: {"Radio: ", "【电台】", "【電台】", "Radio: "},
+var ownListMarks = map[string][5]string{
+	providers.LikedListMark: {"Liked: ", "【收藏】", "【收藏】", "Me gusta: ", "Favorit: "},
+	providers.AlbumListMark: {"Album: ", "【专辑】", "【專輯】", "Álbum: ", "Album: "},
+	providers.RadioListMark: {"Radio: ", "【电台】", "【電台】", "Radio: ", "Radio: "},
 }
 
 // inLanguage picks the text of lang from those in the order of uiLanguages.
 func inLanguage(lang string, texts ...string) string {
-	return texts[max(0, slices.Index(uiLanguages, lang))]
+	i := slices.Index(uiLanguages, lang)
+	if i < 0 || i >= len(texts) || texts[i] == "" {
+		return texts[0]
+	}
+	return texts[i]
 }
 
 // listName is the name of a service's list on a screen in the language lang returns.

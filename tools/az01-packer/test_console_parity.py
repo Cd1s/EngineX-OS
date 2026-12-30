@@ -798,7 +798,7 @@ class Fits(unittest.TestCase):
 
     def test_every_page_in_every_language(self):
         looks = [(w, lang, light, state) for w in (320, 390, 1280) for lang, light, state in (
-            ("en", "night", []), ("zh-Hans", "day", []), ("zh-Hant", "night", []), ("es", "day", []), ("es", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]), ("es", "night", ["player", "recording"]))]
+            ("en", "night", []), ("zh-Hans", "day", []), ("zh-Hant", "night", []), ("de", "day", []), ("de", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]), ("es", "day", []), ("es", "night", ["apple", "remote", "tslogin", "quarantine", "fallback", "onair", "requests"]), ("es", "night", ["player", "recording"]))]
         jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": state, "places": PLACES} for w, lang, light, state in looks]
         found = {}
         for (w, lang, light, _), a in zip(looks, browse(PAGE.read_text(encoding="utf-8"), jobs)):
@@ -813,7 +813,7 @@ class Fits(unittest.TestCase):
         ui = {"board": "PRIMEGO", "headphoneGain": -10, "trackArrows": True, "micFx": "echo", "micFx2": "reverb", "micFx2Amount": 100, "capabilities": {
             "outputEq": True, "mixer": True, "trackGain": True, "stemsEq": True, "jogWheel": True, "micFx": True, "micFx2": True, "headphoneGain": True, "trackSkipKeys": False}}
         jobs = [{"what": "fits", "w": w, "lang": lang, "light": "night", "state": [], "deck": [["ui", ui]], "places": ["s-deck.sound", "s-deck.screen", "s-deck.stems"]}
-                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es")]
+                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es", "de")]
         seen = [{"what": "steps", "w": 390, "state": [], "deck": [["ui", ui]], "tasks": [{"answer": "yes", "steps": [["go", place]], "look": look}]} for place, look in (
             ("s-deck.sound", "[!!$('s-deck').querySelector('[data-num=headphoneGain]').offsetHeight, document.querySelector('[data-val=headphoneGain]').textContent, document.querySelector('[data-sound=phones]').classList.contains('kid')]"),
             ("s-deck.screen", "[!!document.querySelector('[data-toggle=trackArrows]').closest('.setting').offsetHeight]"))]
@@ -830,7 +830,7 @@ class Fits(unittest.TestCase):
         # #547: PRIME 4 G2 and SYSTEM ONE. The row fits, says what is chosen, sends a choice, and is there on no other model.
         ui = {"board": "PRIME4G2", "outputEq": False, "micFx": "off", "micEchoBeats": "0.5", "capabilities": {"mixer": True, "trackGain": True, "stemsEq": True, "headphoneGain": True, "micEchoBeats": True}}
         jobs = [{"what": "fits", "w": w, "lang": lang, "light": light, "state": [], "deck": [["ui", ui]], "places": ["s-deck.sound"]}
-                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es") for light in ("night", "day")]
+                for w in (320, 390, 1280) for lang in ("en", "zh-Hans", "zh-Hant", "es", "de") for light in ("night", "day")]
         look = "[!!document.querySelector('[data-sound=echoBeat]').offsetHeight, $('micEchoBeats').value, !!document.querySelector('[data-sound=mic]').offsetHeight]"
         seen = [{"what": "steps", "w": 390, "state": [], "deck": deck, "tasks": [{"answer": "yes", "steps": [["go", "s-deck.sound"]] + steps, "look": look}]}
                 for deck, steps in (([["ui", ui]], []), ([["ui", ui]], [["choose", "#micEchoBeats", "0.25"]]), ([], []))]

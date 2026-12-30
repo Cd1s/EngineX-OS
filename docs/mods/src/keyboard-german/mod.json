@@ -1,0 +1,15 @@
+{
+  "id": "keyboard-german",
+  "name": "Deutsch (QWERTZ)",
+  "version": "1.0.0",
+  "author": "Bunkerschild",
+  "category": "keyboard",
+  "description": "German on-screen keyboard with dedicated umlauts and ß.",
+  "official": false,
+  "license": "GPL-3.0-only",
+  "qmlFiles": {
+    "keyboard_layouts/de_DE/main.qml": "keyboard_layouts/de_DE/main.qml",
+    "keyboard_layouts/de_DE/numbers.qml": "keyboard_layouts/de_DE/numbers.qml",
+    "keyboard_layouts/de_DE/symbols.qml": "keyboard_layouts/de_DE/symbols.qml"
+  }
+}

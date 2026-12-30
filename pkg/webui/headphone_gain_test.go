@@ -135,7 +135,7 @@ func TestHeadphoneGainModels540(t *testing.T) {
 	}
 }
 
-// The Web Console's row: named in four languages, its value in dB, and only where the model has it.
+// The Web Console's row: named in five languages, its value in dB, and only where the model has it.
 func TestHeadphoneGainConsoleRow540(t *testing.T) {
 	page, err := os.ReadFile("index.html")
 	if err != nil {
@@ -145,8 +145,8 @@ func TestHeadphoneGainConsoleRow540(t *testing.T) {
 		t.Fatal("no row for the Headphone Gain in the console")
 	}
 	for _, key := range []string{"tPhonesGain", "sPhonesGain"} {
-		if !regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).Match(page) {
-			t.Errorf("%s is not translated into four languages", key)
+		if !regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).Match(page) {
+			t.Errorf("%s is not translated into five languages", key)
 		}
 	}
 	node, err := exec.LookPath("node")

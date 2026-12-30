@@ -95,7 +95,7 @@ class SettingsFilePage(unittest.TestCase):
 
     def test_every_language(self):
         english = None
-        for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+        for lang in ("en", "zh-Hans", "zh-Hant", "es", "de"):
             with self.subTest(lang=lang):
                 s = scene("look-" + lang, ["file " + json.dumps(FILE)], lang=lang, sameModel=False, changed=["language"], skipped=["micFx"], views=1)["steps"][0]
                 lines = set(s["words"].split("\n")) - {""}

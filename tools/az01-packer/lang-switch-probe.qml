@@ -3,7 +3,7 @@
 // the language the way a DJ does: Settings > Device > Language, a real touch tap (QtTest TestEvent) on the <to> button. With no
 // Engine restart it then walks the library views (Playlists, Prepare, Files, History, Search), the Settings page and the source
 // screen, and names every text on screen that is still in another language than <to>: a text the pack's dictionaries know whose
-// <to> spelling differs, or, for en and es, any CJK text. With <from> equal to <to> there is no switch (the run after a restart).
+// <to> spelling differs, or, for en, es and de, any CJK text. With <from> equal to <to> there is no switch (the run after a restart).
 // Every text a scan sees is also listed (TXT): doc-shots.sh runs a fresh start in <to> too and lang_switch_compare.py fails the check
 // when any view's texts differ between the two runs. STALE lines only help to read a failure.
 // Lines are short "LANGSW-PROBE ..." records (Engine's logger cuts a message at about 120 characters). Shots: /tmp/probe-shots.
@@ -18,7 +18,7 @@ Item {
     readonly property string board: "@BOARD@"
     readonly property string from: "@FROM@"
     readonly property string to: "@TO@"
-    readonly property var names: ({ "en": "English", "zh-Hans": "简体中文", "zh-Hant": "繁體中文", "es": "Español" })
+    readonly property var names: ({ "en": "English", "zh-Hans": "简体中文", "zh-Hant": "繁體中文", "es": "Español", "de": "Deutsch" })
     property int phase: 0
     property int wait: 0
     property int tick: 0
@@ -88,11 +88,11 @@ Item {
     }
     // A text on screen in another language than <to>.
     function wrong(t) {
-        if (t === names["zh-Hans"] || t === names["zh-Hant"] || t === names.es || t === names.en) return false // the Language row's own choices
+        if (t === names["zh-Hans"] || t === names["zh-Hant"] || t === names.de || t === names.es || t === names.en) return false // the Language row's own choices
         const lang = switched || from === to ? to : from
         const d = lang === to ? dict : fromDict
         if (d && d[t] !== undefined && d[t] !== t) return true
-        return (lang === "en" || lang === "es") && /[㐀-鿿＀-￯]/.test(t)
+        return (lang === "en" || lang === "es" || lang === "de") && /[㐀-鿿＀-￯]/.test(t)
     }
     function scan(where) {
         const w = probe.Window.window
@@ -166,9 +166,9 @@ Item {
 
     // The Language row of Settings > Device and its button for <to>.
     function languageEntry() {
-        return find(function (o) { return o.ids !== undefined && o.ids && o.ids.length === 4 && o.ids[1] === "zh-Hans" && typeof o.selected === "function" })
+        return find(function (o) { return o.ids !== undefined && o.ids && o.ids.length === Object.keys(names).length && o.ids[1] === "zh-Hans" && typeof o.selected === "function" })
     }
-    // The compact row's button for <to>, else (four choices do not fit) the spin box's - or + button one step towards <to>.
+    // The compact row's button for <to>, else (the choices do not fit) the spin box's - or + button one step towards <to>.
     function buttonFor(entry) {
         let hit = null
         walk(entry, new Set(), function (o) { if (!hit && o.objectName === "ListEntryButton" && o.modelData === names[to]) hit = o })
@@ -294,7 +294,7 @@ Item {
             const entry = languageEntry()
             const b = entry ? buttonFor(entry) : null
             if (!b) {
-                // A row too narrow for four buttons shows a spin box: no touch target for the language itself.
+                // A row too narrow for all buttons shows a spin box: no touch target for the language itself.
                 say("FAIL no " + names[to] + " button on the Language row")
                 fails++
                 finish()
@@ -311,7 +311,7 @@ Item {
         if (phase === 5) {
             if (mainItem.scLang !== to) {
                 // A spin box steps one language per tap: tap again once the last one took effect.
-                if (mainItem.scLang !== tapFrom && ++taps < 4) { wait = 0; phase = 4; return }
+                if (mainItem.scLang !== tapFrom && ++taps < Object.keys(names).length) { wait = 0; phase = 4; return }
                 if (++wait > 30) { say("FAIL scLang stayed " + mainItem.scLang); fails++; finish() }
                 return
             }

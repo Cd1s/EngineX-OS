@@ -108,7 +108,7 @@ func TestDrivesSayWhichSeratoEditsWait(t *testing.T) {
 	}
 }
 
-// The page with Serato chosen: every word it says has four languages, the run names the program, the
+// The page with Serato chosen: every word it says has all supported languages, the run names the program, the
 // report says what was left out of a tag, and no Traktor wording is left.
 func TestConsoleRunsTheSeratoImport(t *testing.T) {
 	page, err := assets.ReadFile("index.html")
@@ -124,7 +124,7 @@ func TestConsoleRunsTheSeratoImport(t *testing.T) {
 			t.Errorf("the page has no words for %s", k)
 			continue
 		}
-		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)*'`).FindAll(m[1], -1)); n != 4 {
+		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)*'`).FindAll(m[1], -1)); n != len(uiLanguages) {
 			t.Errorf("%s has %d languages", k, n)
 		}
 		if k != "tkProgram" && strings.Contains(string(m[1]), "Traktor") {

@@ -321,12 +321,12 @@ func TestMods_WebUI_ShowsAModQuarantinedByItself(t *testing.T) {
 	if ok := got["mod-ok"]; ok == nil || ok["quarantined"] == true {
 		t.Fatalf("a Mod that runs is reported as paused: %+v", ok)
 	}
-	// The console says so, in all four languages, for the Mod's own quarantine only.
+	// The console says so, in all five languages, for the Mod's own quarantine only.
 	page, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`modPaused:\['[^']+','[^']+','[^']+','[^']+'\]`).Match(page) ||
+	if !regexp.MustCompile(`modPaused:\['[^']+','[^']+','[^']+','[^']+','[^']+'\]`).Match(page) ||
 		!bytes.Contains(page, []byte("if(m.quarantined&&!(v&&v.safeModeQuarantined))")) {
 		t.Fatal("index.html does not show a Mod's own quarantine")
 	}

@@ -50,7 +50,7 @@ class StagelinqTimeoutDeckRowTest(unittest.TestCase):
         rows = {}
         for line in (ROOT / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines():
             cols = line.split("\t")
-            if len(cols) == 4:
+            if len(cols) == 5:
                 rows[cols[0]] = cols
         self.assertIn("StageLinQ Timeout", rows)
         self.assertTrue(all(c.strip() for c in rows["StageLinQ Timeout"]))

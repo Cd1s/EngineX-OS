@@ -691,7 +691,7 @@ class TrackGainOnLoadQmlTest(unittest.TestCase):
         tsv = (REPO / "tools" / "ui-mod" / "i18n.tsv").read_text(encoding="utf-8")
         row = [l.split("\t") for l in tsv.split("\n") if l.startswith("Track Gain on Load\t")]
         self.assertEqual(len(row), 1)
-        self.assertEqual(len(row[0]), 4)
+        self.assertEqual(len(row[0]), len(bp.LANGUAGES))
         self.assertTrue(all(row[0]))
 
     def test_option_only_on_models_with_track_gain_and_restart_when_not_live(self):
@@ -744,7 +744,7 @@ class TrackGainOnLoadQmlTest(unittest.TestCase):
         for en in ("Analyze loudness", "Scanning", "Start", "Paused", "Done", "Errors"):
             r = [l.split("\t") for l in tsv.split("\n") if l.startswith(en + "\t")]
             self.assertEqual(len(r), 1, en)
-            self.assertEqual(len(r[0]), 4, en)
+            self.assertEqual(len(r[0]), len(bp.LANGUAGES), en)
             self.assertTrue(all(r[0]), en)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the backfill row")
@@ -2110,7 +2110,7 @@ class UiModSourceTest(unittest.TestCase):
             self.assertIn(f'root.scLoginBegin("{kind}")',entries)
             for label in [title,title+' account','Sign in']:
                 self.assertIn(label, translations)
-                self.assertEqual(len([x for x in translations[label] if x]),4)
+                self.assertEqual(len([x for x in translations[label] if x]), len(bp.LANGUAGES))
             js += f";set('{kind}',true);set('{kind}',false);"
         js += """if(JSON.stringify(sent)!==JSON.stringify(['source_googledrive=1','source_googledrive=0','source_onedrive=1','source_onedrive=0'])||scSources.join(',')!=='nas:keep')throw Error('bad persistence')"""
         if not shutil.which('node'):
@@ -3321,7 +3321,7 @@ assert.strictEqual(vfx.enabled, false);
         self.assertNotIn("LANGUAGE_ENTRY + UI_SCALE_ENTRY", SRC)
         self.assertNotIn('("CuesLoops", "PausedSavedLoopBehavior"', SRC)
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Cue Countdown", "热标拍数倒数", "熱標拍數倒數", "Cuenta atrás de Cue"], rows)
+        self.assertIn(["Cue Countdown", "热标拍数倒数", "熱標拍數倒數", "Cuenta atrás de Cue", "Cue-Countdown"], rows)
 
     def test_deck_list_follows_four_deck_role(self):
         self.assertIn('root.scFourDeckRole.split("").map(c => parseInt(c))', bp.SERVICES_MAIN)
@@ -3337,7 +3337,7 @@ assert.strictEqual(vfx.enabled, false);
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for m in msgs + ["Update Failed"]:
             self.assertIn(m, rows, f"missing translation in tools/ui-mod/i18n.tsv: {m!r}")
-            for lang, val in zip(("zh-Hans", "zh-Hant", "es"), rows[m]):
+            for lang, val in zip(("zh-Hans", "zh-Hant", "es", "de"), rows[m]):
                 self.assertTrue(val.strip() and val != m, f"{m} ({lang}) is not translated")
         self.assertIn("function scUpdateFailed(err)", bp.SERVICES_MAIN)
         self.assertIn("type: Prompt.Warning", bp.SERVICES_MAIN)
@@ -3359,8 +3359,8 @@ assert.strictEqual(vfx.enabled, false);
 
     def test_i18n_has_stem(self):
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Stem", "分轨 Stems", "分軌 Stems", "Separar"], rows)
-        self.assertIn(["Tracklist Waveform", "曲目列表波形", "曲目列表波形", "Forma de onda en lista de pistas"], rows)
+        self.assertIn(["Stem", "分轨 Stems", "分軌 Stems", "Separar", "Stem"], rows)
+        self.assertIn(["Tracklist Waveform", "曲目列表波形", "曲目列表波形", "Forma de onda en lista de pistas", "Wellenform in Trackliste"], rows)
 
     def test_tracklist_waveform_and_ui_scale(self):
         self.assertIn('text: "Tracklist Waveform"', bp.LIBRARY_ENTRIES)
@@ -3433,7 +3433,7 @@ assert.equal(wraps(undefined), true, 'every other stepper still wraps round');
         self.assertIn('tap_waveform_preview', bp.SERVICES_MAIN)
         self.assertIn('text: "Tap waveform to preview"', bp.LIBRARY_ENTRIES)
         rows = {line.split("\t", 1)[0]: line.split("\t")[1:] for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if "\t" in line}
-        self.assertEqual(rows["Tap waveform to preview"], ["点击波形预览", "點擊波形預覽", "Toca la forma de onda para preescuchar"])
+        self.assertEqual(rows["Tap waveform to preview"], ["点击波形预览", "點擊波形預覽", "Toca la forma de onda para preescuchar", "Zum Vorhören Wellenform antippen"])
         for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"
             self.assertTrue(qrc.is_dir(), str(qrc))
@@ -3493,7 +3493,7 @@ assert.equal(wraps(undefined), true, 'every other stepper still wraps round');
         self.assertIn('readonly property var ids: [20, 40, 60, 80, 100]', bp.LED_ENTRY)
         self.assertIn('root.scCall("ledBrightness=" + ids[index])', bp.LED_ENTRY)
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Pad LED Brightness", "打击垫亮度", "打擊墊亮度", "Brillo LED de pads"], rows)
+        self.assertIn(["Pad LED Brightness", "打击垫亮度", "打擊墊亮度", "Brillo LED de pads", "Pad-LED-Helligkeit"], rows)
         self.assertIn(r'property real scBrightness: typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1', SRC)
         hook = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text()
         self.assertNotIn("note_slots", hook)
@@ -4063,10 +4063,10 @@ assert.deepStrictEqual(sent, [127, 1, 127]);
         self.assertIn('loadPreferences()', copy_src)
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         for row in (
-            ["Load Profile Prompt", "加载配置提示", "載入設定檔提示", "Aviso de carga de perfil"],
-            ["Ask Every Time", "每次询问", "每次詢問", "Preguntar siempre"],
-            ["Always Yes", "始终确认", "始終確認", "Siempre sí"],
-            ["Always No", "始终拒绝", "始終拒絕", "Siempre no"],
+            ["Load Profile Prompt", "加载配置提示", "載入設定檔提示", "Aviso de carga de perfil", "Profil laden"],
+            ["Ask Every Time", "每次询问", "每次詢問", "Preguntar siempre", "Jedes Mal fragen"],
+            ["Always Yes", "始终确认", "始終確認", "Siempre sí", "Immer ja"],
+            ["Always No", "始终拒绝", "始終拒絕", "Siempre no", "Immer nein"],
         ):
             self.assertIn(row, rows)
 
@@ -4599,7 +4599,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
                 self.assertLessEqual(len(rows[en][2]), 31, rows[en][2])
 
     @needs_stock_qml
-    def test_sd_high_speed_switch_rk3288_only_and_four_languages(self):
+    def test_sd_high_speed_switch_rk3288_only_and_five_languages(self):
         self.assertIn("property bool scSdHighSpeed: false", bp.SERVICES_MAIN)
         self.assertIn("property bool scSdHighSpeedPending: false", bp.SERVICES_MAIN)
         self.assertIn("sd_high_speed", bp.SERVICES_MAIN)
@@ -4616,8 +4616,8 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
         )
         for en in strings:
             self.assertIn(en, rows, f"missing i18n row: {en!r}")
-            self.assertEqual(len(rows[en]), 3, en)
-            for idx, lang in enumerate(("zh-Hans", "zh-Hant", "es")):
+            self.assertEqual(len(rows[en]), len(bp.LANGUAGES) - 1, en)
+            for idx, lang in enumerate(("zh-Hans", "zh-Hant", "es", "de")):
                 val = rows[en][idx].strip()
                 self.assertTrue(val and val != en, f"{en!r} ({lang}) missing translation")
         for version, rel in (
@@ -4631,7 +4631,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
                     capture_output=True, text=True,
                 )
                 self.assertEqual(built.returncode, 0, built.stderr)
-                for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+                for lang in ("en", "zh-Hans", "zh-Hant", "es", "de"):
                     with self.subTest(version=version, lang=lang):
                         dev_qml = (out / lang / rel).read_text(encoding="utf-8")
                         self.assertIn('objectName: "EngineX_SdHighSpeed"', dev_qml)
@@ -4642,7 +4642,7 @@ assert.strictEqual(evalIsLead({{ master: false }}), false);
                         self.assertIn('objectName: "EngineX_SdHighSpeedPending"', dev_qml)
                         self.assertIn("visible: !root.scIsAZ04 && root.scSdHighSpeedPending", dev_qml)
                         if lang != "en":
-                            idx = ("zh-Hans", "zh-Hant", "es").index(lang)
+                            idx = ("zh-Hans", "zh-Hant", "es", "de").index(lang)
                             for en in strings:
                                 self.assertIn(rows[en][idx], dev_qml)
 
@@ -4691,7 +4691,7 @@ for (lang of Object.keys(labels)) {
         self.assertEqual(result.returncode, 0, result.stderr)
 
     @needs_stock_qml
-    def test_remote_access_toggle_and_about_console_qr_four_languages(self):
+    def test_remote_access_toggle_and_about_console_qr_five_languages(self):
         self.assertIn("property bool scRemoteAccess: false", bp.SERVICES_MAIN)
         self.assertIn("function scTunnelToggle(next)", bp.SERVICES_MAIN)
         self.assertIn('/v1/enginex/tunnel"', bp.SERVICES_MAIN)
@@ -4703,17 +4703,18 @@ for (lang of Object.keys(labels)) {
             if l and not l.startswith("#")
         }
         expected_i18n = {
-            "Remote access": ("远程访问", "遠端存取", "Acceso remoto"),
-            "Scan to open the console": ("扫码打开控制台", "掃碼開啟控制台", "Escanea para abrir la consola"),
+            "Remote access": ("远程访问", "遠端存取", "Acceso remoto", "Fernzugriff"),
+            "Scan to open the console": ("扫码打开控制台", "掃碼開啟控制台", "Escanea para abrir la consola", "Zum Öffnen der Konsole scannen"),
             "Scan the QR code at the bottom of About / Update to open the console": (
                 "可在「关于 / 更新」最下方扫码进入控制台",
                 "可在「關於 / 更新」最下方掃碼進入控制台",
                 "Escanea el código QR al final de Acerca de / Actualizar para abrir la consola",
+                "QR-Code unten unter Info / Update scannen, um die Konsole zu öffnen",
             ),
-            "Starting…": ("正在启动…", "正在啟動…", "Iniciando…"),
-            "Error": ("错误", "錯誤", "Error"),
-            "On": ("开", "開", "Activado"),
-            "Off": ("关", "關", "Desactivado"),
+            "Starting…": ("正在启动…", "正在啟動…", "Iniciando…", "Startet …"),
+            "Error": ("错误", "錯誤", "Error", "Fehler"),
+            "On": ("开", "開", "Activado", "Ein"),
+            "Off": ("关", "關", "Desactivado", "Aus"),
         }
         for en, want_vals in expected_i18n.items():
             self.assertIn(en, rows, f"missing i18n row: {en!r}")
@@ -4733,7 +4734,7 @@ for (lang of Object.keys(labels)) {
                     capture_output=True, text=True,
                 )
                 self.assertEqual(built.returncode, 0, built.stderr)
-                for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+                for lang in ("en", "zh-Hans", "zh-Hant", "es", "de"):
                     with self.subTest(version=version, lang=lang):
                         dev_qml = (out / lang / dev_rel).read_text(encoding="utf-8")
                         self.assertIn('objectName: "EngineX_RemoteAccess"', dev_qml)
@@ -4780,7 +4781,7 @@ assert.equal(SOURCE, 'http://127.0.0.1:8080/v1/enginex/console-qr?url=' + encode
                         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         if lang != "en":
-                            idx = ("zh-Hans", "zh-Hant", "es").index(lang)
+                            idx = ("zh-Hans", "zh-Hant", "es", "de").index(lang)
                             self.assertIn(expected_i18n["Remote access"][idx], dev_qml)
                             self.assertIn(expected_i18n["Scan to open the console"][idx], about_qml)
                             self.assertIn(expected_i18n["Scan the QR code at the bottom of About / Update to open the console"][idx], dev_qml)
@@ -6759,8 +6760,8 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
         for en in ("Show Linked Player", "Deck Role", "4 waveforms: all four decks", "2 decks: your deck and the other player's deck",
                    "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4",
                    "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"):
-            self.assertEqual(len(rows.get(en, [])), 3, en)
-        self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado"])
+            self.assertEqual(len(rows.get(en, [])), len(bp.LANGUAGES) - 1, en)
+        self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado", "Verknüpften Player zeigen"])
         # The hint names the stock menu with the stock labels of each language.
         for i, (layout, perf, deck, single) in enumerate(zip(rows["Layout"], rows["PERFORMANCE LAYOUT"], rows["Deck Layout"], rows["Single"])):
             line = rows["Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"][i]
@@ -6789,7 +6790,7 @@ assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert
                    "2 decks: your deck and the other player's deck",
                    "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4"):
             self.assertIn(en, rows)
-            self.assertEqual(len(rows[en]), 3)
+            self.assertEqual(len(rows[en]), len(bp.LANGUAGES) - 1)
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -7242,12 +7243,12 @@ assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"p
         self.assertIn('readonly property int retried: scDisplay.busyState > 3 && scDisplay.busyState < 7 || ["network", "timeout"].indexOf(scBusy.why) >= 0 ? 1 : 0', bp.SHADOW_BUSY)
         self.assertIn('readonly property string why: scDisplay.busyState === 0 && scDisplay.live && scDisplay.sample && !scDisplay.sample.stale && scDisplay.sample.fallback || ""', bp.SHADOW_BUSY)
 
-    def test_the_prolink_off_reason_has_its_four_columns_and_a_run_time_lookup(self):
+    def test_the_prolink_off_reason_has_its_five_columns_and_a_run_time_lookup(self):
         rows = bp.load_dict()
         self.assertEqual(rows[self.PROLINK_OFF], {"zh-Hans": "Pro DJ Link 未开启：不显示 CDJ 波形", "zh-Hant": "Pro DJ Link 未開啟：不顯示 CDJ 波形",
-                                                 "es": "Pro DJ Link desactivado: sin forma de onda de CDJ"})
+                                                 "es": "Pro DJ Link desactivado: sin forma de onda de CDJ", "de": "Pro DJ Link aus: keine CDJ-Wellenform"})
         line = self._busy_text_line()
-        for lang in ("zh-Hans", "zh-Hant", "es"):
+        for lang in ("zh-Hans", "zh-Hant", "es", "de"):
             text = bp.translate(line, {en: t[lang] for en, t in rows.items()}, set(), live=True)
             own = rows[self.PROLINK_OFF][lang]
             self.assertIn('"prolink-off": (Math.scI18n ? Math.scI18n.t(%s) : %s)' % (json.dumps(own, ensure_ascii=False), json.dumps(own, ensure_ascii=False)), text, lang)
@@ -11779,11 +11780,11 @@ class I18nTranslateRegressionTest(unittest.TestCase):
                 if "player" in en.lower():
                     self.assertNotIn("播放器", t[lang], f"{en} ({lang}) must use 碟机, not 播放器")
                     self.assertNotIn("播放機", t[lang], f"{en} ({lang}) must use 碟機, not 播放機")
-        self.assertEqual(rows["Player"], {"zh-Hans": "碟机", "zh-Hant": "碟機", "es": "Reproductor"})
+        self.assertEqual(rows["Player"], {"zh-Hans": "碟机", "zh-Hant": "碟機", "es": "Reproductor", "de": "Player"})
         for band in ("3-Band", "Tri-Band"):  # waveform style stays English on the deck
             self.assertNotIn(band, rows)
-        self.assertEqual(rows["Player #"], {"zh-Hans": "碟机编号 #", "zh-Hant": "碟機編號 #", "es": "Reproductor #"})
-        self.assertEqual(rows["PLAYER "], {"zh-Hans": "碟机 ", "zh-Hant": "碟機 ", "es": "REPRODUCTOR "})
+        self.assertEqual(rows["Player #"], {"zh-Hans": "碟机编号 #", "zh-Hant": "碟機編號 #", "es": "Reproductor #", "de": "Player-Nr."})
+        self.assertEqual(rows["PLAYER "], {"zh-Hans": "碟机 ", "zh-Hant": "碟機 ", "es": "REPRODUCTOR ", "de": "PLAYER "})
 
     def test_display_and_mixer_tabs_and_settings_options_complete(self):
         rows = bp.load_dict()
@@ -13044,7 +13045,7 @@ setTimeout(dump, 25000);
         self.assertIn(f'text: "{error}"', drawer)
         rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()]
         row = next(r for r in rows if r[0] == error)
-        self.assertEqual(len([cell for cell in row if cell.strip()]), 4)
+        self.assertEqual(len([cell for cell in row if cell.strip()]), len(bp.LANGUAGES))
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the Maestro tab logic")
     def test_the_maestro_page_belongs_to_the_control_center(self):
@@ -13741,16 +13742,16 @@ class OverviewFullButterflyScaleTest(unittest.TestCase):
 class UsbPreparingFeedbackTest(unittest.TestCase):
     def test_translations(self):
         rows = [line.split("\t") for line in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Preparing USB…", "正在准备 USB…", "正在準備 USB…", "Preparando el USB…"], rows)
+        self.assertIn(["Preparing USB…", "正在准备 USB…", "正在準備 USB…", "Preparando el USB…", "USB wird vorbereitet …"], rows)
         # One word for a stick and a card: the newer models' card slot is a USB reader, so a card there was called "USB" (discussion 554).
-        self.assertIn(["Loading…", "正在加载…", "正在載入…", "Cargando…"], rows)
-        self.assertIn(["Loading timed out", "载入超时", "載入逾時", "La carga ha tardado demasiado"], rows)
-        self.assertIn(["Loading failed", "载入失败", "載入失敗", "Error al cargar"], rows)
+        self.assertIn(["Loading…", "正在加载…", "正在載入…", "Cargando…", "Lädt …"], rows)
+        self.assertIn(["Loading timed out", "载入超时", "載入逾時", "La carga ha tardado demasiado", "Zeitüberschreitung beim Laden"], rows)
+        self.assertIn(["Loading failed", "载入失败", "載入失敗", "Error al cargar", "Laden fehlgeschlagen"], rows)
         # #301: a first import waits for safe automatic publication after the mount.
-        self.assertIn(["Importing rekordbox library…", "正在导入 rekordbox 曲库…", "正在匯入 rekordbox 曲庫…", "Importando la biblioteca de rekordbox…"], rows)
-        self.assertIn(["Opening rekordbox library…", "正在打开 rekordbox 曲库…", "正在開啟 rekordbox 曲庫…", "Abriendo la biblioteca de rekordbox…"], rows)
+        self.assertIn(["Importing rekordbox library…", "正在导入 rekordbox 曲库…", "正在匯入 rekordbox 曲庫…", "Importando la biblioteca de rekordbox…", "Importiere rekordbox-Bibliothek …"], rows)
+        self.assertIn(["Opening rekordbox library…", "正在打开 rekordbox 曲库…", "正在開啟 rekordbox 曲庫…", "Abriendo la biblioteca de rekordbox…", "Öffne rekordbox-Bibliothek …"], rows)
         self.assertIn(["Waiting for other decks to finish…", "正在等待其他碟机完成…",
-                       "正在等待其他播放機完成…", "Esperando a que terminen los otros decks…"], rows)
+                       "正在等待其他播放機完成…", "Esperando a que terminen los otros decks…", "Warte auf andere Decks …"], rows)
         self.assertNotIn("rekordbox library ready: eject and insert again to load it", (REPO / 'tools/ui-mod/build_packs.py').read_text())
 
     def check_feedback(self, main, sources):
@@ -13796,9 +13797,9 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
 
     def test_built_packs_both_versions(self):
         built = 0
-        expected_loading = {'en': 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', 'es': 'Cargando…'}
-        expected_to = {'en': 'Loading timed out', 'zh-Hans': '载入超时', 'zh-Hant': '載入逾時', 'es': 'La carga ha tardado demasiado'}
-        expected_fail = {'en': 'Loading failed', 'zh-Hans': '载入失败', 'zh-Hant': '載入失敗', 'es': 'Error al cargar'}
+        expected_loading = {'en': 'Loading…', 'zh-Hans': '正在加载…', 'zh-Hant': '正在載入…', 'es': 'Cargando…', "de": "Lädt …"}
+        expected_to = {'en': 'Loading timed out', 'zh-Hans': '载入超时', 'zh-Hant': '載入逾時', 'es': 'La carga ha tardado demasiado', "de": "Zeitüberschreitung beim Laden"}
+        expected_fail = {'en': 'Loading failed', 'zh-Hans': '载入失败', 'zh-Hant': '載入失敗', 'es': 'Error al cargar', "de": "Laden fehlgeschlagen"}
         for version, root in (("5.4.0", "Skins/Embedded/"),):
             qrc = LAB / version / "qrc"
             if not qrc.is_dir():
@@ -13820,7 +13821,7 @@ class UsbPreparingFeedbackTest(unittest.TestCase):
                     self.assertEqual(lang_dict["Loading failed"], expected_fail[lang])
                     self.assertEqual(lang_dict["Waiting for other decks to finish…"], {
                         'en': 'Waiting for other decks to finish…', 'zh-Hans': '正在等待其他碟机完成…',
-                        'zh-Hant': '正在等待其他播放機完成…', 'es': 'Esperando a que terminen los otros decks…'}[lang])
+                        'zh-Hant': '正在等待其他播放機完成…', 'es': 'Esperando a que terminen los otros decks…', "de": "Warte auf andere Decks …"}[lang])
                     self.assertNotIn("rekordbox library ready: eject and insert again to load it", lang_dict)
         if not built:
             self.skipTest(f"{LAB} QRC fixtures not found")
@@ -14408,7 +14409,7 @@ assert.equal(prompts.length, 0);
         self.assertIn('values: ["Ask when inserted", "Always read-only", "Always normal"]', bp.LIBRARY_ENTRIES)
         tsv = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
         for key in ("Read-only media", "Ask when inserted", "Always read-only", "Always normal", "Use %1 read-only?"):
-            self.assertRegex(tsv, r"(?m)^" + re.escape(key) + r"\t[^\t]+\t[^\t]+\t[^\t]+$")
+            self.assertRegex(tsv, r"(?m)^" + re.escape(key) + r"(?:\t[^\t\n]+){4}$")
         norm_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scNormalizeReadOnlyMedia(")
         parse_fn = extract_qml_js_block(bp.SERVICES_MAIN, "function scParseSettingsConf(")
         script = """
@@ -14440,7 +14441,7 @@ scParseSettingsConf("lang=en\\n"); assert.equal(root.scApfsShadow, false);
         self.assertIn('objectName: "EngineX_ApfsShadow"', bp.LIBRARY_ENTRIES)
         self.assertIn('visible: root.scIsAZ04', bp.APFS_SHADOW_ENTRY)
         self.assertIn('"APFS drives (read-only, experimental)"', bp.APFS_SHADOW_ENTRY)
-        self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)\t[^\t]+\t[^\t]+\t[^\t]+$")
+        self.assertRegex(tsv, r"(?m)^APFS drives \(read-only, experimental\)(?:\t[^\t\n]+){4}$")
 
     def test_everything_of_ours_lies_in_the_picture_on_a_turned_panel_466(self):
         """Every model but SYSTEM ONE has its panel standing on its side: Engine's window `root` is 800x1280 there, and the picture, uiContainer, is
@@ -18361,7 +18362,7 @@ class RemoteLoadUiTest(unittest.TestCase):
                   'root.scTr("/Engine/Deck" + deck + "/PlayState")', "deck playing", "other track loaded"):
             self.assertIn(s, SRC)
         lines = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()
-        self.assertIn("Remote Load (LAN API)\t远程加载（局域网 API）\t遠端載入（區域網路 API）\tCarga remota (API LAN)", lines)
+        self.assertIn("Remote Load (LAN API)\t远程加载（局域网 API）\t遠端載入（區域網路 API）\tCarga remota (API LAN)\tFernladen (LAN-API)", lines)
 
     def test_remote_load_reads_lock_playing_deck(self):
         # The path and value stock Engine QML reads (docs/re-report/rea-evidence/observations.jsonl).
@@ -18856,7 +18857,7 @@ int main(void) {{
             src.write_text(test_c, encoding="utf-8")
             subprocess.check_call(["gcc", str(src), "-o", str(bin_path)])
 
-            for lang, want in [("es", "es"), ("zh-Hans", "zh-Hans"), ("zh-Hant", "zh-Hant"),
+            for lang, want in [("de", "de"), ("es", "es"), ("zh-Hans", "zh-Hans"), ("zh-Hant", "zh-Hant"),
                                ("en", "en"), ("fr", "en"), ("unknown", "en")]:
                 with self.subTest(lang=lang):
                     conf = Path(tmp) / "settings.conf"
@@ -18938,7 +18939,7 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
                 self.assertEqual(got["uikit"][1], self.spelling("Playlists", lang), "UIKit library sidebar Playlists")
                 if lang != "zh-Hans":
                     for text in got["rows"] + got["uikit"]:
-                        self.assertNotRegex(text, "[一-鿿]" if lang in ("en", "es") else "^$", f"{lang}: {text}")
+                        self.assertNotRegex(text, "[一-鿿]" if lang in ("en", "es", "de") else "^$", f"{lang}: {text}")
 
     def test_a_shared_spelling_reads_back_as_its_own_row(self):
         # Settings > Device's tab (a ListElement shown through scT), the UIKit overlay's Done and the Search sidebar row.
@@ -18967,7 +18968,7 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
                 self.assertEqual(got[0], self.spelling("Version: ${version}", lang).replace("${version}", "1.2"))
                 self.assertEqual(got[1], self.spelling("No tracks on this folder level.\\nTracks may be contained in subfolders.", lang).replace("\\n", "\n"))
                 self.assertNotIn("\\n", got[1])
-                self.assertNotRegex(got[2], "[一-鿿]" if lang in ("en", "es") else "^$")
+                self.assertNotRegex(got[2], "[一-鿿]" if lang in ("en", "es", "de") else "^$")
 
     def test_no_translated_literal_stays_baked_in_the_pack_language(self):
         """Every pack: a row's spelling written as a plain literal (not inside Math.scI18n.t / pick or an scT call) would stay in
@@ -18977,9 +18978,9 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
         lit = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`\\]*)`')
         live_call = re.compile(r'(?:Math\.scI18n\.t|scI18n\.t|scT)\(\s*$')
         fallback = re.compile(r'Math\.scI18n\.(?:t\((?:"(?:[^"\\]|\\.)*"|`[^`]*`)(?:,\s*"(?:[^"\\]|\\.)*")?\)|pick\(\{[^}]*\}\))\s*:\s*$')
-        for pack in ("zh-Hans", "zh-Hant", "es"):
+        for pack in ("zh-Hans", "zh-Hant", "es", "de"):
             spellings = {self.spelling(en, pack) for en in self.rows if self.spelling(en, pack) != en}
-            spellings -= {"简体中文", "繁體中文", "English", "Español"}
+            spellings -= {"简体中文", "繁體中文", "English", "Español", "Deutsch"}
             spellings -= set(self.rows)  # also an English row: not pack-language text
             bad = []
             for f in sorted((self.packs / pack).rglob("*.qml")):
@@ -19015,13 +19016,13 @@ class LanguageRowSwitchesEveryTextTest(unittest.TestCase):
                     self.assertEqual(got, [self.spelling(t, lang) for t in ("Collection", "History", "My Playlists", "My Collection")] + ["Demo Tracks"])
 
     def test_keyed_rows_refuse_an_english_row_that_reads_as_another(self):
-        rows = {"Device": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivo"},
-                "Devices": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivos"}}
+        rows = {"Device": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivo", "de": "Gerät"},
+                "Devices": {"zh-Hans": "设备", "zh-Hant": "裝置", "es": "Dispositivos", "de": "Geräte"}}
         keyed = bp.keyed_rows(rows)
         self.assertEqual(keyed["zh-Hans"], {"Device"})
         self.assertEqual(keyed["en"], frozenset())
         self.assertEqual(keyed["es"], frozenset())
-        rows["Mic"] = {"zh-Hans": "麦克风", "zh-Hant": "麥克風", "es": "Device"}
+        rows["Mic"] = {"zh-Hans": "麦克风", "zh-Hant": "麥克風", "es": "Device", "de": "Mikrofon"}
         with self.assertRaises(SystemExit):
             bp.keyed_rows(rows)
         self.assertEqual(bp.live_literal("设备", "Device"), '(Math.scI18n ? Math.scI18n.t("设备", "Device") : "设备")')
@@ -19702,11 +19703,11 @@ class StreamingStemsProgressTest(unittest.TestCase):
             re.search(r"function " + name + r"\([^)]*\)\s*\{[\s\S]*?\n\t\}", bp.SERVICES_MAIN).group(0) for name in names)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
-    def test_row_state_time_left_and_wording_in_four_languages(self):
+    def test_row_state_time_left_and_wording_in_five_languages(self):
         rows = {l.split("\t")[0]: dict(zip(bp.LANGUAGES, l.split("\t"))) for l in
                 (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for key in ("~%1 min", "<1 min", "Download failed"):
-            self.assertEqual(len(rows[key]), 4, key)
+            self.assertEqual(len(rows[key]), len(bp.LANGUAGES), key)
             for lang in bp.LANGUAGES:
                 self.assertTrue(rows[key][lang].strip(), (key, lang))
             self.assertTrue(all("%1" in rows["~%1 min"][lang] for lang in bp.LANGUAGES))
@@ -20258,7 +20259,7 @@ assert.equal(shown(true, true, false), true);
         rows = {l.split("\t")[0]: l.split("\t") for l in
                 (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         self.assertIn(hint, rows)
-        self.assertEqual(len(rows[hint]), 4)
+        self.assertEqual(len(rows[hint]), len(bp.LANGUAGES))
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -21225,15 +21226,15 @@ scRestoreBpmOnUnsync = false; scSyncRestoreBpm();
 assert.equal(sent(0, 'BeatOrBarSync', centre), 0, 'flipped Off: stock again');
 """)
 
-    def test_web_console_copy_names_the_centre_condition_in_four_languages(self):
+    def test_web_console_copy_names_the_centre_condition_in_five_languages(self):
         # The deck row keeps its short name (maintainer: no longer names on the deck); the web console
         # description and the docs note carry the pitch-fader-centre condition.
         html = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
-        self.assertIn("tRestoreBpm:['Restore BPM on Sync Off','关闭 Sync 时恢复原 BPM','關閉 Sync 時還原原 BPM','Restaurar BPM al apagar Sync'],", html)
+        self.assertIn("tRestoreBpm:['Restore BPM on Sync Off','关闭 Sync 时恢复原 BPM','關閉 Sync 時還原原 BPM','Restaurar BPM al apagar Sync','BPM bei Sync-Aus zurücksetzen'],", html)
         line = next(l for l in html.splitlines() if l.startswith("sRestoreBpm:["))
         langs = re.findall(r"'((?:[^'\\]|\\.)*)'", line)
-        self.assertEqual(len(langs), 4, line)
-        for text, word in zip(langs, ("pitch fader at the centre", "推子居中", "推桿置中", "fader de pitch en el centro")):
+        self.assertEqual(len(langs), len(bp.LANGUAGES), line)
+        for text, word in zip(langs, ("pitch fader at the centre", "推子居中", "推桿置中", "fader de pitch en el centro", "mittigem Pitchfader")):
             self.assertIn(word, text)
         self.assertIn('text: "Restore BPM on Sync Off"', bp.PLAYBACK_ENTRIES)
         docs = (REPO / "docs/site/content.js").read_text(encoding="utf-8")
@@ -21716,7 +21717,7 @@ assert.equal(scGlideTick(1, 100), true);
         for text in ("Glide to Original Tempo", "Glide Rate (BPM per bar)"):
             with self.subTest(text=text):
                 self.assertIn(text, rows)
-                self.assertEqual(len(rows[text]), 4)
+                self.assertEqual(len(rows[text]), len(bp.LANGUAGES))
                 self.assertTrue(all(c.strip() for c in rows[text]))
 
     def test_timer_runs_only_while_a_glide_is_active(self):
@@ -23831,7 +23832,7 @@ Planck.stemsFxFeature = true; Config.device.hasStemsOverrideButtons = true; asse
         self.assertTrue((self.QRC / prefs / "Entries/PrefsHeadline.qml").is_file())
         rows = {r.split("\t")[0]: r.split("\t") for r in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if r and r[0] != "#"}
         for text in ["Stems FX Pads"] + re.findall(r'"(In Stems mode, [^"]+)"', entries):
-            self.assertEqual(len([c for c in rows[text] if c]), 4, text)
+            self.assertEqual(len([c for c in rows[text] if c]), len(bp.LANGUAGES), text)
 
 
 class EnginesOwnAppleMusicTest(unittest.TestCase):
@@ -25240,11 +25241,11 @@ assert.strictEqual(xhrs.length, 2);
 """, decks="[1]")
 
     def test_the_hint_for_too_many_imports_is_an_existing_string(self):
-        """No new string: 'Please wait...' (four languages) shows on the swipe whenever scStemBusy is true."""
+        """No new string: 'Please wait...' (five languages) shows on the swipe whenever scStemBusy is true."""
         hint = "Please wait..."
         rows = {l.split("\t")[0]: l.split("\t") for l in
                 (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        self.assertEqual(len(rows[hint]), 4)
+        self.assertEqual(len(rows[hint]), len(bp.LANGUAGES))
         old_root = bp.ROOT
         try:
             bp.ROOT = "Skins/Embedded/"
@@ -25579,9 +25580,9 @@ class ServersUITest(unittest.TestCase):
         self.assertNotIn("echoMode", bp.LOGIN_DIALOG)  # no field of our own: Engine's input takes the password
         self.assertIn("ScInput.EmbeddedTextInputLayout", bp.SERVER_INPUT)
         self.assertIn('import "Items/EmbeddedTextInput" as ScInput', src)
-        # Every string the rows and the panel show is translated in four languages.
+        # Every string the rows and the panel show is translated in five languages.
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        self.assertEqual(rows["Enter manually"], ["手动输入", "手動輸入", "Introducir manualmente"])
+        self.assertEqual(rows["Enter manually"], ["手动输入", "手動輸入", "Introducir manualmente", "Manuell eingeben"])
         for text in ("WebDAV Servers", "NAS Servers", "Edit", "Enter manually", "Tap again to remove", "Add WebDAV server",
                      "Edit WebDAV server", "Add NAS server", "Edit NAS server", "Server address", "Name (optional)",
                      "Leave empty to keep the saved password", "Next", "This server is already added",
@@ -25590,7 +25591,7 @@ class ServersUITest(unittest.TestCase):
                      "This address is not a WebDAV server",
                      "Username", "Password", "Remove", "Done", "Cancel", "Scan with your phone camera."):
             self.assertIn(text, rows, text)
-            self.assertEqual(len([v for v in rows[text] if v.strip()]), 3, text)
+            self.assertEqual(len([v for v in rows[text] if v.strip()]), len(bp.LANGUAGES) - 1, text)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the panel's functions")
     def test_source_entries_deck_entry_and_switches(self):
@@ -26022,7 +26023,7 @@ for (const kind of ['webdav', 'nas']) {
         for text in ("Copy logins from another deck", "Undo copied logins", "Device code", "Copy",
                      "Logins copied", "Copy logins failed", "Previous logins restored", "Copied", "Skipped", "Nothing copied"):
             self.assertIn(text, rows, text)
-            self.assertEqual(len([c for c in rows[text] if c.strip()]), 3, text)
+            self.assertEqual(len([c for c in rows[text] if c.strip()]), len(bp.LANGUAGES) - 1, text)
 
         fns = "\n".join(self.extract_fn(main, n) for n in ("scIcon", "scServersOf", "scFindObject", "scServerField", "scServerNext"))
         entries = main.split("readonly property var scSourceEntries: {", 1)[1].split("\n\t}\n", 1)[0]
@@ -26114,15 +26115,16 @@ class SpotifyAudioSourceQmlTest(unittest.TestCase):
         keys = [r[0] for r in raw_rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
-        self.assertEqual(table.get("Spotify Audio Source"), ["Spotify 音源", "Spotify 音源", "Fuente de audio de Spotify"])
-        self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
-        self.assertEqual(table.get("NetEase"), ["网易云", "網易雲", "NetEase"])
+        self.assertEqual(table.get("Spotify Audio Source"), ["Spotify 音源", "Spotify 音源", "Fuente de audio de Spotify", "Spotify-Audioquelle"])
+        self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático", "Auto"])
+        self.assertEqual(table.get("NetEase"), ["网易云", "網易雲", "NetEase", "NetEase"])
         dicts = bp.encoded_dicts(bp.load_dict())
         for lang, want_title, want_auto, want_ne in (
             ("en", "Spotify Audio Source", "Auto", "NetEase"),
             ("zh-Hans", "Spotify 音源", "自动", "网易云"),
             ("zh-Hant", "Spotify 音源", "自動", "網易雲"),
             ("es", "Fuente de audio de Spotify", "Automático", "NetEase"),
+            ("de", "Spotify-Audioquelle", "Auto", "NetEase"),
         ):
             d = json.loads(dicts[lang])
             self.assertEqual(d["Spotify Audio Source"], want_title, lang)
@@ -26266,18 +26268,19 @@ class StemsProcessingQmlTest(unittest.TestCase):
         keys = [r[0] for r in raw_rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
-        self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
-        self.assertEqual(table.get("Official (Engine)"), ["官方引擎", "官方引擎", "Oficial (Engine)"])
-        self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
-        self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
-        self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
-        self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor"])
+        self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems", "Stems-Berechnung"])
+        self.assertEqual(table.get("Official (Engine)"), ["官方引擎", "官方引擎", "Oficial (Engine)", "Offiziell (Engine)"])
+        self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático", "Auto"])
+        self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN", "LAN-Rechner"])
+        self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor", "Server"])
+        self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor", "Auf dem Deck"])
         dicts = bp.encoded_dicts(bp.load_dict())
         for lang, want_title, want_official, want_auto, want_lan, want_srv, want_local in (
             ("en", "Stems Processing", "Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"),
             ("zh-Hans", "Stems 分轨方式", "官方引擎", "自动", "局域网电脑", "服务器", "本机分轨"),
             ("zh-Hant", "Stems 分軌方式", "官方引擎", "自動", "區域網路電腦", "伺服器", "本機分軌"),
             ("es", "Procesamiento de Stems", "Oficial (Engine)", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
+            ("de", "Stems-Berechnung", "Offiziell (Engine)", "Auto", "LAN-Rechner", "Server", "Auf dem Deck"),
         ):
             d = json.loads(dicts[lang])
             self.assertEqual(d["Stems Processing"], want_title, lang)
@@ -26438,13 +26441,13 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 # Zero background polling timers (only one-shot toast/confirm timers with repeat: false).
                 self.assertNotIn("repeat: true", bp.OFFLINE_LIBRARY_OVERLAY)
 
-    def test_offline_library_i18n_keys_exist_across_all_four_locales(self):
+    def test_offline_library_i18n_keys_exist_across_all_five_locales(self):
         rows = {}
         for line in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines():
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")
-            self.assertEqual(len(parts), 4, f"expected 4 locale columns in i18n.tsv: {line!r}")
+            self.assertEqual(len(parts), len(bp.LANGUAGES), f"expected {len(bp.LANGUAGES)} locale columns in i18n.tsv: {line!r}")
             rows[parts[0]] = parts
         keys = set(re.findall(r'root\.scT\("([^"]+)"\)', bp.OFFLINE_LIBRARY_OVERLAY))
         self.assertTrue(keys, "expected root.scT(...) keys in OFFLINE_LIBRARY_OVERLAY")
@@ -27347,7 +27350,7 @@ console.log('OK');
         self.assertIn('key === "hotCueParameterStems"', main)
         self.assertIn('root.scCall("hotCueParameterStems=" + (root.scHotCueParameterStems ? 0 : 1))', bp.PLAYBACK_ENTRIES)
         i18n = {row[0]: row for row in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if row and not row.startswith("#") for row in [row.split("\t")]}
-        self.assertEqual(len(i18n["Hot Cue Parameter Arrows"]), 4)
+        self.assertEqual(len(i18n["Hot Cue Parameter Arrows"]), len(bp.LANGUAGES))
         self.assertIn("globalConfig.scParameterPress(deckConfig.name, model.direction)", parameter)
         self.assertIn("globalConfig.scParameterRelease(deckConfig.name, model.direction)", parameter)
         self.assertIn("globalConfig.scParameterPadPress(deckConfig.name)", action_pads)
@@ -27477,12 +27480,12 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertNotIn('visible: scColorFxTile.activeOn', popup)
         self.assertIn('root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])', popup)
         self.assertIn('colorFxSlot=" + ids[index]', bp.PLAYBACK_ENTRIES)
-        # Every string the popup shows is translated in all four languages.
+        # Every string the popup shows is translated in all five languages.
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for key in ("Sweep FX", "Global Color FX Style", "Color FX Button", "All", "Off",
                     "Color FX plays on the chosen Sweep FX button only; All = any button"):
             self.assertIn(key, rows, key)
-            self.assertEqual(len(rows[key]), 3, key)
+            self.assertEqual(len(rows[key]), len(bp.LANGUAGES) - 1, key)
             self.assertTrue(all(v.strip() for v in rows[key]), key)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the row's measuring code")
@@ -31070,12 +31073,12 @@ assert.equal(read("ai_beatgrid=1\\nanalysis_engine=engine\\n"), "engine", "expli
                 self.assertEqual(subprocess.run([str(exe), str(conf)]).returncode, want, text)
             self.assertEqual(subprocess.run([str(exe), str(Path(tmp, "missing"))]).returncode, 20, "no file")
 
-    def test_four_language_strings(self):
+    def test_five_language_strings(self):
         rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         labels = set(re.findall(r'scAnalyzeT\("([^"]+)"\)', bp.CRAYLIST_ANALYZE_UI + bp.FILES_ANALYZE_UI))
         for text in labels | {"Analysis Engine", "BeatGridX", "Applies to tracks without an analysis. Nothing is re-analyzed", "Analyze Playlist", "skipped"}:
             self.assertIn(text, rows)
-            self.assertEqual(len(rows[text]), 3, text)
+            self.assertEqual(len(rows[text]), len(bp.LANGUAGES) - 1, text)
             self.assertTrue(all(c.strip() for c in rows[text]), text)
         self.assertEqual(rows["Analysis Engine"][0], "分析引擎")
         self.assertEqual(rows["Analysis Engine"][2], "Motor de análisis")
@@ -31174,7 +31177,7 @@ visible = false; scAnalyzeCanStart = true; fire(); assert.equal(sent.length, 3);
         self.assertIn('root.scCall("analyzePlaylist=" + (root.scAnalyzeButtons ? 0 : 1))', entry)
         words = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
         for text in re.findall(r'(?m)^\s+text: "([^"]+)"', entry):
-            self.assertEqual(len([w for w in words[text] if w.strip()]), 3, text)
+            self.assertEqual(len([w for w in words[text] if w.strip()]), len(bp.LANGUAGES) - 1, text)
         for ui, button in ((bp.CRAYLIST_ANALYZE_UI, "scCraylistAnalyzeBtn"), (bp.FILES_ANALYZE_UI, "scFilesAnalyzeBtn")):
             with self.subTest(button=button):
                 loader = ui.split("    Loader {\n        id: " + button + "\n", 1)
@@ -31801,7 +31804,8 @@ assert.equal(shown(), '100%%');
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the row rule")
     def test_language_is_a_row_of_buttons_and_copy_logins_keeps_its_label(self):
-        # Widths from the real Engine (px at 100 %). The maintainer named Language: its four names need 91, 106, 106 and 98, the longest label is
+        # Allow 120 px for Deutsch as a test budget until measured on a deck.
+        # Widths from the real Engine (px at 100 %). The maintainer named Language: the original four names need 91, 106, 106 and 98, the longest label is
         # "Language", 87. The narrowest row is the 800 px SYSTEM ONE's at UI Scale 110 %, 679 px. On that page, in Spanish, "Copiar inicios de
         # sesión de otro deck" (326) lost its end beside a forced 305 px stepper with nothing to step through: its one value needs 197.
         shared = "\n".join(new for _, new in bp.edits(False)[self.LIST_ENTRY])
@@ -31818,13 +31822,13 @@ const rule = (row, width, label, scNeed, narrow) => new Function('scEngineXStepp
     forced[row], {width, rightMargin: 24, spacing: 0, entryWidth: narrow ? 128 : 136, scLabelWidth: label}, narrow, scNeed, scNeed.length, Math.max(...scNeed));
 for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, false], [1104, false], [1472, false]]) {
     for (const label of [40, 61, 87])
-        assert.deepEqual(rule('Language', width, label, [91, 106, 106, 98], narrow), {spin: false, stacked: false, cut: false}, `Language, ${width} px, label ${label}`);
+        assert.deepEqual(rule('Language', width, label, [91, 106, 106, 98, 120], narrow), {spin: false, stacked: false, cut: false}, `Language, ${width} px, label ${label}`);
     assert.deepEqual(rule('Copy logins from another deck', width, 326, [197], narrow), {spin: false, stacked: false, cut: false}, `Copy logins, ${width} px`);
 }
 """ % (json.dumps(forced), json.dumps(code))
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(bp.LANGUAGE_ENTRY, r'values: \["English", "简体中文", "繁體中文", "Español"\]')
+        self.assertRegex(bp.LANGUAGE_ENTRY, r'values: \["English", "简体中文", "繁體中文", "Español", "Deutsch"\]')
 
     @classmethod
     def list_rows(cls):
@@ -31987,13 +31991,13 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         said = re.search(r'objectName: "EngineX_DvsMics"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
         self.assertEqual(said[1], "root.scDvsDecks >= 2 && root.scDvsMics")
         line = next(l for l in tsv.splitlines() if l.startswith(said[2] + "\t")).split("\t")
-        self.assertEqual(len({*line}), 4)
+        self.assertEqual(len({*line}), len(bp.LANGUAGES))
         self.assertIn("Both microphones are silent", said[2])
         # And, before a cartridge goes there: nobody has measured these sockets, and the manual only says nothing about a voltage on them.
         volts = re.search(r'objectName: "EngineX_DvsVolts"\n\s*visible: (.*?)\n(?:.*\n)*?\s*text: "(.*?)"\n', src)
         self.assertEqual(volts[1], said[1])
         line = next(l for l in tsv.splitlines() if l.startswith(volts[2] + "\t")).split("\t")
-        self.assertEqual((len({*line}), ["0 V" in l for l in line]), (4, [True] * 4))
+        self.assertEqual((len({*line}), ["0 V" in l for l in line]), (len(bp.LANGUAGES), [True] * len(bp.LANGUAGES)))
         # A dvs_deck2 in the file of such a unit is left from an older version, which offered it everywhere: it silences nobody.
         self.assertIn('else if (key === (root.scDvsMics ? "dvs_mics" : "dvs_deck2")) root.scDvsDeck2 = root.scDvsNormalize(val)', src)
         for deck in range(1, 5):
@@ -32003,7 +32007,7 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
 
     def test_a_deck_beside_a_turning_record_says_why(self):
         """#506: a PRIME 4 owner's Deck 4 stood for nine minutes beside a turning control record, and nothing on the unit said why. The record service has a word for it
-        (one side of the record does not arrive, a record it does not know, sound that is none), and the screen has a sentence for each, in four languages, with the deck."""
+        (one side of the record does not arrive, a record it does not know, sound that is none), and the screen has a sentence for each, in all supported languages, with the deck."""
         repo = Path(__file__).resolve().parents[2]
         src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
         rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
@@ -32015,7 +32019,7 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         said = dict(re.findall(r'case "([a-z]+)": return scT\("(.*?)"\)\.replace\("%1", deck\)', functions["scDvsWhyText"]))
         self.assertEqual(sorted(said), sorted(words))
         for word, text in said.items():
-            self.assertEqual(len(set(rows[text])), 4, word)
+            self.assertEqual(len(set(rows[text])), len(bp.LANGUAGES), word)
             self.assertTrue(all(row.count("%1") == 1 for row in rows[text]), word)
             self.assertRegex(page, r"(?m)^dvsWhy_%s:\[" % word)
         self.assertEqual(src.count("/^(left|right|record|sound)"), 2)
@@ -32056,7 +32060,7 @@ root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes 
 
     def test_a_silent_input_is_said_in_plain_words(self):
         """#333, SC LIVE 4: a deck whose turntable cannot arrive (the switch on the back, one of two cables) says so on the screen: the decoder's words and
-        the page's are the same, each has its sentence in four languages, and it is the one the Web Console shows."""
+        the page's are the same, each has its sentence in five languages, and it is the one the Web Console shows."""
         repo = Path(__file__).resolve().parents[2]
         src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
         rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
@@ -32069,7 +32073,7 @@ root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes 
         said = dict(re.findall(r'case "([a-z0-9]+)": return scT\("(.*?)"\)', function))
         self.assertEqual(sorted(said), sorted(words))
         for word, text in said.items():
-            self.assertEqual(len(set(rows[text])), 4, word)
+            self.assertEqual(len(set(rows[text])), len(bp.LANGUAGES), word)
             console = re.search(r"^dvsMissing_%s:\[(.*?)\],$" % word, page, re.M)[1]
             self.assertEqual([t.strip("'") for t in console.split("','")], rows[text], word)
         # In the settings for as long as it is so, and once over whatever is on the screen; it takes no touch away from what lies below.
@@ -32796,8 +32800,8 @@ assert.deepEqual(scDvsStartValues(29).slice(-2), ['29 s', '30 s']);
         hint = next(l for l in tsv if l[0].startswith("Track start: "))
         self.assertIn('text: "' + hint[0] + '"', src)
         for line in (hint, next(l for l in tsv if l[0] == "Track start")):
-            self.assertEqual(len(line), 4)
-            self.assertEqual(len({*line}), 4, "a text of its own in each language")
+            self.assertEqual(len(line), len(bp.LANGUAGES))
+            self.assertEqual(len({*line}), len(bp.LANGUAGES), "a text of its own in each language")
 
     def test_a_needle_that_skips_takes_the_track_along_by_as_much(self):
         """Review of #506 (real PRIME 4 Engine): put down at 1.5 s the track starts at 0, so it runs 1.5 s behind the record and not 10. One groove skipped
@@ -34662,7 +34666,7 @@ console.log(JSON.stringify(out));
         for key in ("tPauseHiddenWaveforms", "sPauseHiddenWaveforms"):
             row = re.search(r"(?m)^" + key + r":\[(.*)\],$", html)
             self.assertIsNotNone(row, key)
-            self.assertEqual(len(re.findall(r"'(?:[^'\\]|\\.)*'", row.group(1))), 4, key)  # en, zh-Hans, zh-Hant, es
+            self.assertEqual(len(re.findall(r"'(?:[^'\\]|\\.)*'", row.group(1))), len(bp.LANGUAGES), key)  # en, zh-Hans, zh-Hant, es, de
         # No deck-screen control (maintainer's 11-26 rule): the pack only reads the value.
         self.assertNotIn('scCall("pauseHiddenWaveforms=', bp.SERVICES_MAIN)
 
@@ -35205,7 +35209,7 @@ class MicEchoBeatsTests(unittest.TestCase):
             self.assertLess(rows.index("MixerMenuMicFxSpeed {"), rows.index(bp.MIC_ECHO_BEATS.replace('label: "Echo Beats"', title)))
         for word in ("Echo Speed", "Echo Beats", "Slow", "Med", "Fast"):
             row = bp.load_dict()[word]
-            self.assertTrue(len(row) == 3 and all(row.values()), word)
+            self.assertTrue(len(row) == len(bp.LANGUAGES) - 1 and all(row.values()), word)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required to run the rules")
     def test_one_choice_among_the_speeds_and_the_beats(self):

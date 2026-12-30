@@ -129,7 +129,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 波形可选 Denon、RGB 或 3-Band 配色，界面可缩放 75–110%，五组视图随时切换，重启后仍是上次用的那一组。
 
 - 常用开关都在下拉的控制中心里。
-- 简体中文、繁體中文、English 与 Español，切换立即生效。
+- 简体中文、繁體中文、English、Español 与 Deutsch，切换立即生效。
 
 **适用机型**：全部 16 款 · [在指南中查看](https://enginexdj.com/?lang=s#controls)
 
@@ -203,7 +203,7 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 - 在曲目信息里编辑八个 Hot Cue 的备注
 - 适配 SYSTEM ONE 的竖屏布局
 - 时钟旁的 SoundSwitch 灯光按钮
-- 四种语言实时切换
+- 五种语言实时切换
 
 </td>
 </tr>

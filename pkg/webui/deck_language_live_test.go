@@ -24,8 +24,8 @@ func TestConsoleDeckLanguageSwitchesLive(t *testing.T) {
 	row := html[m+len("\ndeckLangSub:['"):]
 	row = row[:strings.Index(row, "'],\n")]
 	texts := strings.Split(row, "','")
-	if len(texts) != 4 {
-		t.Fatalf("deckLangSub: %d languages, want 4 (en, zh-Hans, zh-Hant, es): %q", len(texts), row)
+	if len(texts) != len(uiLanguages) {
+		t.Fatalf("deckLangSub: %d languages, want 5 (en, zh-Hans, zh-Hant, es, de): %q", len(texts), row)
 	}
 	// Each language says it switches without a restart, and names the restart only for Ultra mode.
 	live := []struct{ lang, noRestart, ultra string }{
@@ -33,6 +33,7 @@ func TestConsoleDeckLanguageSwitchesLive(t *testing.T) {
 		{"zh-Hans", "不重启 Engine", "极速模式下"},
 		{"zh-Hant", "不重新啟動 Engine", "極速模式下"},
 		{"es", "sin reiniciar Engine", "En modo Ultra"},
+		{"de", "ohne Engine-Neustart", "Im Ultra-Modus"},
 	}
 	for i, want := range live {
 		got := texts[i]

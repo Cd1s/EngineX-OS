@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// #67: every string on /ui comes from the four-language table T, and the page
+// #67: every string on /ui comes from the five-language table T, and the page
 // has no hard-coded Chinese outside it (the language switch names excepted).
 func TestConsoleIsFullyTranslated(t *testing.T) {
 	b, err := assets.ReadFile("index.html")
@@ -23,7 +23,7 @@ func TestConsoleIsFullyTranslated(t *testing.T) {
 	}
 	table := page[start:end]
 	entries := map[string]int{}
-	for _, m := range regexp.MustCompile(`(\w+):\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindAllStringSubmatch(table, -1) {
+	for _, m := range regexp.MustCompile(`(\w+):\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindAllStringSubmatch(table, -1) {
 		n := 0
 		for _, s := range m[2:] {
 			if len(s) > 2 {
@@ -45,8 +45,8 @@ func TestConsoleIsFullyTranslated(t *testing.T) {
 		t.Fatalf("found only %d keys; did the markup change?", len(used))
 	}
 	for key := range used {
-		if entries[key] != 4 {
-			t.Errorf("%s: %d of 4 languages", key, entries[key])
+		if entries[key] != len(uiLanguages) {
+			t.Errorf("%s: %d of 5 languages", key, entries[key])
 		}
 	}
 	rest := page[:start] + page[end:]
@@ -148,9 +148,9 @@ func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.
 		}
 	}
 	for _, key := range keys {
-		m := regexp.MustCompile(`(?m)` + regexp.QuoteMeta(key) + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindStringSubmatch(table)
-		if len(m) != 5 {
-			t.Fatalf("%s is missing a four-language description", key)
+		m := regexp.MustCompile(`(?m)` + regexp.QuoteMeta(key) + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindStringSubmatch(table)
+		if len(m) != 1+len(uiLanguages) {
+			t.Fatalf("%s is missing a five-language description", key)
 		}
 		for i, raw := range m[1:] {
 			value := strings.TrimSuffix(strings.TrimPrefix(raw, "'"), "'")

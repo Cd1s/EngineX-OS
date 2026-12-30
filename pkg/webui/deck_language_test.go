@@ -15,6 +15,7 @@ import (
 // notices. They were "English / 简体中文" on every deck, or English on a Spanish one.
 func TestDeckNoticesFollowTheDecksLanguage(t *testing.T) {
 	want := map[string][3]string{
+		"de":      {"erneut anmelden (401)", "Abo", "Noch keine Beatport-Playlisten"},
 		"en":      {"log in again (401)", "subscription required", "No Beatport playlists yet"},
 		"es":      {"inicia sesión de nuevo (401)", "suscripción", "Todavía no tienes listas"},
 		"zh-Hans": {"请重新登录 (401)", "订阅", "暂无个人歌单"},

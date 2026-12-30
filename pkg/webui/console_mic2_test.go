@@ -24,11 +24,11 @@ func TestConsoleMic2Rows_493(t *testing.T) {
 	if !regexp.MustCompile(`<select id="micFx2" data-i18n-aria="micFx2"><option value="same" data-i18n="micFx2Same"></option><option value="off" data-i18n="trackGainOff"></option><option value="reverb">Reverb</option><option value="echo">Echo</option></select>`).Match(page) {
 		t.Fatal("Mic 2 FX does not offer Same as Mic 1, Off, Reverb and Echo")
 	}
-	// the same words as on the deck, in the four languages
+	// the same words as on the deck, in the five languages
 	for key, want := range map[string]string{
-		"micFx2":       "['Mic 2 FX','麦克风 2 效果','麥克風 2 效果','FX del mic 2']",
-		"micFx2Same":   "['Same as Mic 1','与麦克风 1 相同','與麥克風 1 相同','Igual que el mic 1']",
-		"micFx2Amount": "['Mic 2 FX Amount','麦克风 2 效果量','麥克風 2 效果量','Cantidad de FX del mic 2']",
+		"micFx2":       "['Mic 2 FX','麦克风 2 效果','麥克風 2 效果','FX del mic 2','Mic 2 FX']",
+		"micFx2Same":   "['Same as Mic 1','与麦克风 1 相同','與麥克風 1 相同','Igual que el mic 1','Wie Mic 1']",
+		"micFx2Amount": "['Mic 2 FX Amount','麦克风 2 效果量','麥克風 2 效果量','Cantidad de FX del mic 2','Mic 2 FX-Anteil']",
 	} {
 		if !strings.Contains(string(page), "\n"+key+":"+want+",\n") {
 			t.Errorf("%s is not %s", key, want)
@@ -38,8 +38,8 @@ func TestConsoleMic2Rows_493(t *testing.T) {
 	if !strings.Contains(string(page), `<span class="sub" data-sound="mic2" data-i18n="micFxBoth"></span>`) {
 		t.Error("the Mic FX row does not say that it is for both microphones")
 	}
-	if !strings.Contains(string(page), "\nmicFxBoth:['For both microphones, unless Mic 2 has its own','两支麦克风共用，麦克风 2 单独设置时除外','兩支麥克風共用，麥克風 2 單獨設定時除外','Para los dos micrófonos, salvo que el mic 2 tenga el suyo'],\n") {
-		t.Error("micFxBoth is not the deck's hint in four languages")
+	if !strings.Contains(string(page), "\nmicFxBoth:['For both microphones, unless Mic 2 has its own','两支麦克风共用，麦克风 2 单独设置时除外','兩支麥克風共用，麥克風 2 單獨設定時除外','Para los dos micrófonos, salvo que el mic 2 tenga el suyo','Für beide Mikrofone, sofern Mic 2 keine eigene Einstellung hat'],\n") {
+		t.Error("micFxBoth is not the deck's hint in five languages")
 	}
 	if !strings.Contains(string(page), "for(const id of ['micFx','micFxBeats','micFx2'])") {
 		t.Error("choosing Mic 2's effect is not sent")

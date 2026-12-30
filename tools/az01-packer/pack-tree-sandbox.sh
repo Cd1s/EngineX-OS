@@ -16,7 +16,7 @@ if [ "${2:-}" != --inner ]; then
     mkdir -p "$W/a" "$W/b" "$W/root" "$W/lists"
     img=$2 hook_a=$3 packs_a=$4 hook_b=$5 packs_b=$6
     shift 6
-    printf '%s\n' "${@:-en zh-Hans zh-Hant es}" | tr ' ' '\n' > "$W/languages"
+    printf '%s\n' "${@:-en zh-Hans zh-Hant es de}" | tr ' ' '\n' > "$W/languages"
     python3 -I - "$HERE" "$img" "$W/raw" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])

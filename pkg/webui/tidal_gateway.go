@@ -76,6 +76,12 @@ func (g *tidalGateway) failedMessage(provider string, err error, search bool) (s
 		if search {
 			title, hint, action = "搜尋失敗", "服務沒有回應。請稍等幾秒，然後重新搜尋。", "請重新搜尋"
 		}
+	case "de":
+		title, hint = "Liste unvollständig", "Warte kurz, gehe zurück und öffne die Liste erneut."
+		action, login = "zurück und erneut öffnen", "erneut anmelden"
+		if search {
+			title, hint, action = "Suche fehlgeschlagen", "Dienst antwortet nicht. Warte kurz und suche erneut.", "erneut suchen"
+		}
 	case "es":
 		title, hint = "Lista incompleta", "Espera unos segundos, vuelve atrás y abre la lista de nuevo."
 		action, login = "vuelve atrás y ábrela de nuevo", "inicia sesión de nuevo"
@@ -112,12 +118,12 @@ func (g *tidalGateway) failedSearch(provider string, err error) any {
 // a switch because track IDs are global.
 // The deck shows these hints; they name its LAN address, which phones can reach (#218).
 func hintTitle(lang string) string {
-	return inLanguage(lang, "Sign in at ", "请登录：", "請登入：", "Inicia sesión en ") + lanHost() + ":8080"
+	return inLanguage(lang, "Sign in at ", "请登录：", "請登入：", "Inicia sesión en ", "Anmelden unter ") + lanHost() + ":8080"
 }
 
 func hintText(lang string) string {
 	return fmt.Sprintf(inLanguage(lang, "Open http://%s:8080 on your phone and sign in: the playlists appear here", "手机打开 http://%s:8080 登录后，歌单会出现在这里",
-		"用手機開啟 http://%s:8080 登入後，歌單會出現在這裡", "Abre http://%s:8080 en el teléfono e inicia sesión: las listas aparecerán aquí"), lanHost())
+		"用手機開啟 http://%s:8080 登入後，歌單會出現在這裡", "Abre http://%s:8080 en el teléfono e inicia sesión: las listas aparecerán aquí", "Öffne http://%s:8080 am Handy und melde dich an. Deine Playlisten erscheinen hier"), lanHost())
 }
 
 // sourceFailedTitle stands in for a logged-in source whose playlists failed,
@@ -131,29 +137,31 @@ func sourceFailedTitle(lang, provider string, err error) string {
 	if provider == "netease" && lang == "zh-Hant" {
 		label = "網易雲音樂"
 	}
-	say := func(en, hans, hant, es string) string { return label + ": " + inLanguage(lang, en, hans, hant, es) }
+	say := func(en, hans, hant, es, de string) string {
+		return label + ": " + inLanguage(lang, en, hans, hant, es, de)
+	}
 	if errors.Is(err, providers.ErrNotWebDAV) {
-		return say("not a WebDAV address (try /dav/)", "不是 WebDAV 地址（试试 /dav/）", "不是 WebDAV 位址（試試 /dav/）", "no es una dirección WebDAV (prueba /dav/)")
+		return say("not a WebDAV address (try /dav/)", "不是 WebDAV 地址（试试 /dav/）", "不是 WebDAV 位址（試試 /dav/）", "no es una dirección WebDAV (prueba /dav/)", "keine WebDAV-Adresse (versuche /dav/)")
 	}
 	var st providers.StatusError
 	if !errors.As(err, &st) {
-		return say("failed to load", "加载失败", "載入失敗", "no se pudo cargar")
+		return say("failed to load", "加载失败", "載入失敗", "no se pudo cargar", "Laden fehlgeschlagen")
 	}
 	switch st {
 	case 401:
-		return say("log in again (401)", "请重新登录 (401)", "請重新登入 (401)", "inicia sesión de nuevo (401)")
+		return say("log in again (401)", "请重新登录 (401)", "請重新登入 (401)", "inicia sesión de nuevo (401)", "erneut anmelden (401)")
 	case 403:
-		return say("account not allowed (403)", "账号未获授权 (403)", "帳號未獲授權 (403)", "cuenta no autorizada (403)")
+		return say("account not allowed (403)", "账号未获授权 (403)", "帳號未獲授權 (403)", "cuenta no autorizada (403)", "Konto nicht zugelassen (403)")
 	case 429:
 		// A limit the provider already waited on and that still holds (#227).
 		var limited *providers.RateLimited
 		if errors.As(err, &limited) && limited.RetryAfter > time.Minute {
 			m := int(math.Ceil(limited.RetryAfter.Minutes()))
-			return fmt.Sprintf(say("busy, try again in %d min", "繁忙，请 %d 分钟后再试", "繁忙，請 %d 分鐘後再試", "ocupado, inténtalo en %d min"), m)
+			return fmt.Sprintf(say("busy, try again in %d min", "繁忙，请 %d 分钟后再试", "繁忙，請 %d 分鐘後再試", "ocupado, inténtalo en %d min", "ausgelastet, in %d Min. erneut versuchen"), m)
 		}
-		return say("busy, try again in a minute", "繁忙，请一分钟后再试", "繁忙，請一分鐘後再試", "ocupado, inténtalo en un minuto")
+		return say("busy, try again in a minute", "繁忙，请一分钟后再试", "繁忙，請一分鐘後再試", "ocupado, inténtalo en un minuto", "ausgelastet, in einer Minute erneut versuchen")
 	}
-	return fmt.Sprintf(say("failed to load (HTTP %d)", "加载失败 (HTTP %d)", "載入失敗 (HTTP %d)", "no se pudo cargar (HTTP %d)"), int(st))
+	return fmt.Sprintf(say("failed to load (HTTP %d)", "加载失败 (HTTP %d)", "載入失敗 (HTTP %d)", "no se pudo cargar (HTTP %d)", "Laden fehlgeschlagen (HTTP %d)"), int(st))
 }
 
 var (
@@ -2925,7 +2933,7 @@ func (g *tidalGateway) beatportSubscriptionMessage() string {
 		"Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional).",
 		"播放 Beatport 曲目需要 Beatport Streaming 订阅（Essential、Advanced 或 Professional）。",
 		"播放 Beatport 曲目需要 Beatport Streaming 訂閱（Essential、Advanced 或 Professional）。",
-		"Para reproducir pistas de Beatport hace falta una suscripción a Beatport Streaming (Essential, Advanced o Professional).")
+		"Para reproducir pistas de Beatport hace falta una suscripción a Beatport Streaming (Essential, Advanced o Professional).", "Zum Abspielen ist ein Beatport-Streaming-Abo erforderlich (Essential, Advanced oder Professional).")
 }
 
 func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
@@ -2937,6 +2945,8 @@ func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
 			return "SoundCloud 登录令牌已过期。播放 Go+ 曲目请使用系统自带的 SoundCloud，或扫码重新粘贴新的 oauth_token。"
 		case "zh-Hant":
 			return "SoundCloud 登入權杖已過期。播放 Go+ 曲目請使用系統內建的 SoundCloud，或掃碼重新貼上新的 oauth_token。"
+		case "de":
+			return "SoundCloud-Token abgelaufen. Für Go+ die integrierte SoundCloud-Quelle nutzen oder per QR-Anmeldung erneut anmelden."
 		case "es":
 			return "El token de SoundCloud ha caducado. Para pistas Go+, usa el SoundCloud integrado o pega un oauth_token nuevo por QR."
 		default:
@@ -2948,6 +2958,8 @@ func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
 			return "此 SoundCloud Go+ 曲目在网页接口仅提供加密流（DRM）。请在音源列表使用系统自带的 SoundCloud 播放 Go+ 曲目。"
 		case "zh-Hant":
 			return "此 SoundCloud Go+ 曲目在網頁介面僅提供加密串流（DRM）。請在音源列表使用系統內建的 SoundCloud 播放 Go+ 曲目。"
+		case "de":
+			return "Dieser Go+-Track ist über die Web-API DRM-geschützt. Nutze Quellen → SoundCloud."
 		case "es":
 			return "Esta pista de SoundCloud Go+ está cifrada (DRM) en la API web. Usa el SoundCloud integrado (Fuentes -> SoundCloud) para reproducir pistas Go+."
 		default:
@@ -2959,6 +2971,8 @@ func (g *tidalGateway) soundCloudPlaybackMessage(err error) string {
 			return "此 SoundCloud Go+ 曲目仅提供 30 秒试听。请在音源列表使用系统自带的 SoundCloud 播放 Go+，或登录 Deezer、Beatport、Apple Music。"
 		case "zh-Hant":
 			return "此 SoundCloud Go+ 曲目僅提供 30 秒試聽。請在音源列表使用系統內建的 SoundCloud 播放 Go+，或登入 Deezer、Beatport、Apple Music。"
+		case "de":
+			return "Go+-Track nur als Vorschau verfügbar. Nutze die integrierte SoundCloud-Quelle oder verbinde Deezer, Beatport oder Apple Music."
 		case "es":
 			return "Esta pista de SoundCloud Go+ solo ofrece vista previa en la API web. Usa el SoundCloud integrado para Go+ o conecta Deezer, Beatport o Apple Music."
 		default:
@@ -2997,14 +3011,14 @@ func (g *tidalGateway) beatportEmptyNotice(ctx context.Context, sessions []*Sess
 	lang := g.uiLang()
 	if known && !canStream {
 		return inLanguage(lang, "Beatport Streaming subscription required to play tracks", "需要 Beatport Streaming 订阅才能播放曲目",
-				"需要 Beatport Streaming 訂閱才能播放曲目", "Hace falta una suscripción a Beatport Streaming para reproducir pistas"),
+				"需要 Beatport Streaming 訂閱才能播放曲目", "Hace falta una suscripción a Beatport Streaming para reproducir pistas", "Zum Abspielen ist ein Beatport-Streaming-Abo erforderlich"),
 			inLanguage(lang, "Essential, Advanced, or Professional plan required", "请开通 Essential、Advanced 或 Professional 订阅",
-				"請開通 Essential、Advanced 或 Professional 訂閱", "Se necesita el plan Essential, Advanced o Professional")
+				"請開通 Essential、Advanced 或 Professional 訂閱", "Se necesita el plan Essential, Advanced o Professional", "Tarif Essential, Advanced oder Professional erforderlich")
 	}
 	return inLanguage(lang, "No Beatport playlists yet — browse Featured or Genres", "暂无个人歌单 — 请浏览 Featured 或 Genres",
-			"暫無個人清單 — 請瀏覽 Featured 或 Genres", "Todavía no tienes listas de Beatport — explora Featured o Genres"),
+			"暫無個人清單 — 請瀏覽 Featured 或 Genres", "Todavía no tienes listas de Beatport — explora Featured o Genres", "Noch keine Beatport-Playlisten – öffne Featured oder Genres"),
 		inLanguage(lang, "Browse Charts, Curated Playlists, and Top 100 under Featured or Genres", "可在 Featured（榜单/精选/Top 100）或 Genres 中浏览曲库",
-			"可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫", "Listas, selecciones y Top 100 en Featured o Genres")
+			"可在 Featured（榜單/精選/Top 100）或 Genres 中瀏覽曲庫", "Listas, selecciones y Top 100 en Featured o Genres", "Charts, kuratierte Playlisten und Top 100 unter Featured oder Genres entdecken")
 }
 
 func tidalCategoryEntry(name, path string, hasPlaylists, hasTracks bool) map[string]any {

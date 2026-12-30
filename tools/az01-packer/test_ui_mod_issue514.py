@@ -59,9 +59,9 @@ console.log(JSON.stringify(out));
         self.assertEqual(got, {"with Mods": [], "without Mods": notice("zh-Hans"), "first reply already says it": notice("es"),
                                "Mods back on, then another change": notice("en")})
 
-    def test_the_notice_is_in_all_four_languages_and_makes_no_request(self):
+    def test_the_notice_is_in_all_five_languages_and_makes_no_request(self):
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l.startswith(TEXT + "\t")]
-        self.assertEqual([len([c for c in r if c.strip()]) for r in rows], [4])
+        self.assertEqual([len([c for c in r if c.strip()]) for r in rows], [5])
         code = function("scModsOffCheck")
         self.assertIn(f'scT("{TEXT}")', code)
         self.assertNotRegex(code, r"XMLHttpRequest|scUiPost|scRequest|Timer")

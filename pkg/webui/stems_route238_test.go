@@ -109,7 +109,7 @@ func extractConsoleTable(page string) (string, error) {
 }
 
 // #238 / #336 E3: the web console's Stems status line must agree with
-// stems-processor and the on-deck status line across all four languages:
+// stems-processor and the on-deck status line across all five languages:
 // only htdemucs is reported as high-quality remote separation; hpss or an
 // unnamed backend is reported as unused with on-deck basic quality; an
 // unavailable (busy or unreachable) named renderer uses neutral unavailable
@@ -178,7 +178,7 @@ func TestConsoleStemsStatusMatchesIssue238(t *testing.T) {
 		script := `
 const assert = require('assert');
 ` + tTable + `
-const LANGS = ['en', 'zh-Hans', 'zh-Hant', 'es'];
+const LANGS = ['en', 'zh-Hans', 'zh-Hant', 'es', 'de'];
 let lang = 'en';
 ` + tFn + `
 ` + stemsFn + `
@@ -187,6 +187,7 @@ for (const [l, unavailWord] of [
   ['zh-Hans', '暂不可用'],
   ['zh-Hant', '暫不可用'],
   ['es', 'no disponible'],
+  ['de', 'nicht verfügbar'],
 ]) {
   lang = l;
   assert.ok(stemsLine({online: true, hostname: 'studio-pc', backend: 'htdemucs'}, true).includes('studio-pc'));
@@ -213,7 +214,7 @@ for (const [l, unavailWord] of [
 
 // #336 E3 QA Finding 2: probeRelayStems maps a healthy HTTP 200 busy=true reply
 // to Online=false; the Web Console must label that reachable renderer with
-// neutral "unavailable" wording (never "offline") in all four languages while
+// neutral "unavailable" wording (never "offline") in all five languages while
 // keeping the on-deck basic-quality fallback and LAN htdemucs guidance.
 func TestReviewBusyRendererIsReachable(t *testing.T) {
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +249,7 @@ func TestReviewBusyRendererIsReachable(t *testing.T) {
 	if err != nil {
 		t.Skipf("node unavailable: %v", err)
 	}
-	js := tTable + "\nconst LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';\n" +
+	js := tTable + "\nconst LANGS=['en','zh-Hans','zh-Hant','es','de'];let lang='en';\n" +
 		tFn + "\n" + stemsFn + `
 const st = JSON.parse(process.env.STEMS_STATE);
 const out = {};
@@ -278,6 +279,7 @@ console.log(JSON.stringify(out));
 		"zh-Hans": {"暂不可用", "离线"},
 		"zh-Hant": {"暫不可用", "離線"},
 		"es":      {"no disponible", "desconectado"},
+		"de":      {"nicht verfügbar", "offline"},
 	}
 	for l, check := range wantWords {
 		line := got[l]

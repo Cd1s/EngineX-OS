@@ -89,8 +89,8 @@ func TestModSoundCard_534(t *testing.T) {
 	}
 	for _, key := range []string{"modSound", "modSoundSub", "modSoundNone", "modSoundOff", "modSoundWaits", "modSoundLevel", "modSoundLevelName"} {
 		m := regexp.MustCompile(`(?m)^` + key + `:\[(.*)\],$`).FindSubmatch(page)
-		if m == nil || strings.Count(string(m[1]), "','") != 3 {
-			t.Errorf("%s is not there in four languages", key)
+		if m == nil || strings.Count(string(m[1]), "','") != len(uiLanguages)-1 {
+			t.Errorf("%s is not there in five languages", key)
 		}
 	}
 	node, err := exec.LookPath("node")

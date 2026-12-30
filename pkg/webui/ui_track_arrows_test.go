@@ -67,7 +67,7 @@ func TestTrackArrowsSwitch542(t *testing.T) {
 	}
 }
 
-// The switch is in the Web Console, named in all four languages, and only on units without previous / next buttons of their own.
+// The switch is in the Web Console, named in all five languages, and only on units without previous / next buttons of their own.
 func TestTrackArrowsConsoleRow542(t *testing.T) {
 	b, err := os.ReadFile("index.html")
 	if err != nil {
@@ -84,8 +84,8 @@ func TestTrackArrowsConsoleRow542(t *testing.T) {
 		t.Fatal("the switch shows on units that have the buttons")
 	}
 	for _, key := range []string{"tTrackArrows", "sTrackArrows"} {
-		if !regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).MatchString(page) {
-			t.Fatalf("%s is not translated into four languages", key)
+		if !regexp.MustCompile(`(?m)^` + key + `:\['((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)','((?:[^'\\]|\\.)+)'\],$`).MatchString(page) {
+			t.Fatalf("%s is not translated into five languages", key)
 		}
 	}
 	for board, keys := range map[string]bool{"PRIMEGO": false, "PRIMEGOPLUS": false, "MIXSTREAMPRO": false, "MIXSTREAMPROPLUS": false, "MIXSTREAMPROGO": false, "PRIME4": true, "SC5000": true, "SYSTEMONE": true} {

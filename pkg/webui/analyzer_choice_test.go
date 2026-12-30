@@ -269,14 +269,14 @@ func TestAnalysisEngineConsoleStringsInFourLanguages(t *testing.T) {
 	if !strings.Contains(html, `id="analyzer"`) || !strings.Contains(html, "analyzer:$('analyzer').value") {
 		t.Fatal("console has no analyzer select wired to the shared setting")
 	}
-	entry := regexp.MustCompile(`(?m)^(\w+):\[((?:'(?:\\'|[^'])*'(?:,)?){4})\],?$`)
+	entry := regexp.MustCompile(`(?m)^(\w+):\[((?:'(?:\\'|[^'])*'(?:,)?){5})\],?$`)
 	found := map[string][]string{}
 	for _, m := range entry.FindAllStringSubmatch(html, -1) {
 		found[m[1]] = regexp.MustCompile(`'((?:\\'|[^'])*)'`).FindAllString(m[2], -1)
 	}
 	for _, k := range []string{"tAnalysisEngine", "sAnalysisEngine", "analyzerBGX", "analyzerEngine", "analyzePlaylistHint", "analyzePlaylistPh", "analyzePlaylistStart", "analyzePlaylistRequired", "analyzeSkippedNote", "analyzeLeftNote"} {
 		v := found[k]
-		if len(v) != 4 {
+		if len(v) != len(uiLanguages) {
 			t.Fatalf("%s has %d languages", k, len(v))
 		}
 		for i, s := range v {

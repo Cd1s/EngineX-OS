@@ -39,9 +39,9 @@ func TestConsoleLoginPageShowsReadableErrorsAndTheAPIKeepsJSON(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"wrong", "locked", "busy", "failed"} {
-		m := regexp.MustCompile(kind + `:\[((?:'(?:[^'\\]|\\.)*',?){4})\]`).FindStringSubmatch(page)
+		m := regexp.MustCompile(kind + `:\[((?:'(?:[^'\\]|\\.)*',?){5})\]`).FindStringSubmatch(page)
 		if m == nil {
-			t.Errorf("no four-language message for %q", kind)
+			t.Errorf("no five-language message for %q", kind)
 			continue
 		}
 		for i, text := range regexp.MustCompile(`'((?:[^'\\]|\\.)*)'`).FindAllStringSubmatch(m[1], -1) {
@@ -91,7 +91,7 @@ const cases = [['wrong', {status: 401}], ['locked', {status: 429}], ['busy', {st
   ['busy', null], ['failed', {status: 400}], ['ok', {status: 0, type: 'opaqueredirect'}]];
 (async () => {
   const out = [];
-  for (const lang of ['en-US', 'zh-CN', 'zh-TW', 'es-ES']) {
+  for (const lang of ['en-US', 'zh-CN', 'zh-TW', 'es-ES', 'de-DE']) {
     const els = {};
     const el = id => els[id] || (els[id] = {id, textContent: '', hidden: true, disabled: false, value: '', listeners: {},
       addEventListener(type, f) { this.listeners[type] = f; }});
@@ -142,16 +142,16 @@ const cases = [['wrong', {status: 401}], ['locked', {status: 429}], ['busy', {st
 		Prevented, Disabled         bool
 		Calls                       []struct{ URL, Method, Body, Redirect string }
 	}
-	if err := json.Unmarshal(raw, &runs); err != nil || len(runs) != 28 {
+	if err := json.Unmarshal(raw, &runs); err != nil || len(runs) != 35 {
 		t.Fatalf("driver output (%v): %s", err, raw)
 	}
-	want := map[string][4]string{ // a phrase of each message, per language
-		"wrong":  {"access code is not right", "访问码不正确", "存取碼不正確", "no es correcto"},
-		"locked": {"Too many wrong codes", "错误次数过多", "錯誤次數過多", "Demasiados códigos incorrectos"},
-		"busy":   {"busy or cannot be reached", "正忙或无法连接", "忙碌中或無法連線", "ocupado o no responde"},
-		"failed": {"Sign-in failed", "登录失败", "登入失敗", "No se pudo iniciar sesión"},
+	want := map[string][5]string{ // a phrase of each message, per language
+		"wrong":  {"access code is not right", "访问码不正确", "存取碼不正確", "no es correcto", "Zugangscode falsch"},
+		"locked": {"Too many wrong codes", "错误次数过多", "錯誤次數過多", "Demasiados códigos incorrectos", "Zu viele Fehlversuche"},
+		"busy":   {"busy or cannot be reached", "正忙或无法连接", "忙碌中或無法連線", "ocupado o no responde", "Deck beschäftigt"},
+		"failed": {"Sign-in failed", "登录失败", "登入失敗", "No se pudo iniciar sesión", "Anmeldung fehlgeschlagen"},
 	}
-	lang := map[string]int{"en-US": 0, "zh-CN": 1, "zh-TW": 2, "es-ES": 3}
+	lang := map[string]int{"en-US": 0, "zh-CN": 1, "zh-TW": 2, "es-ES": 3, "de-DE": 4}
 	for _, r := range runs {
 		name := r.Lang + "/" + r.Kind
 		if !r.Prevented || len(r.Calls) != 1 || r.Calls[0].URL != "/login" || r.Calls[0].Method != "POST" ||

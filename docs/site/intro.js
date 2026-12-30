@@ -330,9 +330,9 @@ window.ENGINEX_INTRO = {
           "e": "What you need during a set is in the Control Center that you pull down."
         },
         {
-          "s": "简体中文、繁體中文、English 与 Español，切换立即生效。",
-          "t": "繁體中文、简体中文、English 與 Español，切換立即生效。",
-          "e": "English, Simplified Chinese, Traditional Chinese and Spanish, switched at once."
+          "s": "简体中文、繁體中文、English、Español 与 Deutsch，切换立即生效。",
+          "t": "繁體中文、简体中文、English、Español 與 Deutsch，切換立即生效。",
+          "e": "English, Simplified Chinese, Traditional Chinese, Spanish and German, switched at once."
         }
       ],
       "on": { "s": "全部 16 款", "t": "全部 16 款", "e": "All 16 models" }
@@ -436,7 +436,7 @@ window.ENGINEX_INTRO = {
           { "s": "在曲目信息里编辑八个 Hot Cue 的备注", "t": "在曲目資訊裡編輯八個 Hot Cue 的備註", "e": "Comments for all eight hot cues, edited on screen" },
           { "s": "适配 SYSTEM ONE 的竖屏布局", "t": "適配 SYSTEM ONE 的直向版面", "e": "Upright layout for SYSTEM ONE" },
           { "s": "时钟旁的 SoundSwitch 灯光按钮", "t": "時鐘旁的 SoundSwitch 燈光按鈕", "e": "SoundSwitch lighting button next to the clock" },
-          { "s": "四种语言实时切换", "t": "四種語言即時切換", "e": "Four languages, switched at once" }
+          { "s": "五种语言实时切换", "t": "五種語言即時切換", "e": "Five languages, switched at once" }
         ]
       },
       {

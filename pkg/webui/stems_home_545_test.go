@@ -85,7 +85,7 @@ func TestConsoleStemsHome_545(t *testing.T) {
 		if line == nil {
 			t.Fatalf("no words for %s", key)
 		}
-		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != 4 {
+		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != len(uiLanguages) {
 			t.Errorf("%s has %d languages", key, n)
 		}
 	}

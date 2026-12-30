@@ -107,7 +107,7 @@ func TestShowStemsSourceConsoleRow594(t *testing.T) {
 	page := string(b)
 	for _, want := range []string{
 		`<input type="checkbox" data-toggle="showStemsSource">`,
-		"tShowStemsSource:['Show Stems Source','显示分轨来源','顯示分軌來源','Mostrar el origen de los Stems']",
+		"tShowStemsSource:['Show Stems Source','显示分轨来源','顯示分軌來源','Mostrar el origen de los Stems','Stems-Quelle anzeigen']",
 		"sShowStemsSource:[",
 		"tg('showStemsSource').closest('.setting').hidden=off.includes('stems');",
 	} {

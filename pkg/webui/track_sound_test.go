@@ -97,7 +97,7 @@ func TestTrackSoundCopy_464(t *testing.T) {
 	}
 }
 
-// The Web Console: one row beside the Output Resampler, in four languages, on every model, and heard without a restart.
+// The Web Console: one row beside the Output Resampler, in five languages, on every model, and heard without a restart.
 func TestConsoleTrackSound_464(t *testing.T) {
 	page, err := assets.ReadFile("index.html")
 	if err != nil {
@@ -111,7 +111,7 @@ func TestConsoleTrackSound_464(t *testing.T) {
 		if line == nil {
 			t.Fatalf("no words for %s", key)
 		}
-		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != 4 {
+		if n := len(regexp.MustCompile(`'(?:[^'\\]|\\.)+'`).FindAll(line[1], -1)); n != len(uiLanguages) {
 			t.Errorf("%s has %d languages", key, n)
 		}
 	}
