@@ -1,4 +1,8 @@
-# Tasks for the Dot developers, third list (30 December)
+# Closed on 30 December: 5.4.0.6 is released
+
+There is nothing left to take from this list. Every find that was shown by a run is in the release, and each answer stands in issue #610. Thank you. What follows is the list as it was.
+
+## Tasks for the Dot developers, third list (30 December)
 
 Base of everything: branch `test/next11-1` at `5db46efa9`. All of your finds and patches so far are in it. The list of finds is issue #610, their places in the code are in `WIP-CODE-CHECK.md` on this branch.
 
