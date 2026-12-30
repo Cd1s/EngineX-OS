@@ -183,7 +183,7 @@
 		scAm.glide = null; scAm.ways = {}
 		if (scAm.hush) { scAmPlay(scAm.hush.deck, false); scAmFull([scAm.hush.deck]); scAm.hush = null }
 		for (const d in scAmWide) scAmWide[d].due = true
-		scAmQuick = Object.keys(scAmOwed).length > 0 || Object.keys(scAmWide).length > 0 || scAmLent()
+		scAmQuick = scAmAny(scAmOwed) || scAmAny(scAmWide) || scAmLent()
 	}
 	// The names of a deck's controls, each put together once. A look reads some thirty of them on each of four decks, up to twenty times a second. Put together
 	// anew every time, they were what the screen's software had to clear away: every few seconds in a mix, and on a PRIME 4+ the picture stands still for
@@ -438,7 +438,8 @@
 			else if (!b.loading && b.sync === "Off") scAmPitchBack(Number(d))
 		}
 	}
-	function scAmLent() { return Object.keys(scAmPitch).some(d => scAmPitch[d].due) }
+	function scAmLent() { for (const d in scAmPitch) if (scAmPitch[d].due) return true; return false }
+	function scAmAny(kept) { for (const d in kept) return true; return false }
 	function scAmSyncBack() {
 		if (scAmSyncWas < 0) return
 		for (let i = 1; i <= 4; i++) scAmOwnTempo(i)
@@ -470,6 +471,7 @@
 		scAmFullAsk()
 	}
 	function scAmFullAsk() {
+		if (!scAmAny(scAmOwed)) return
 		const decks = Object.keys(scAmOwed).filter(d => !root.scAmOwed[d].n || root.scAmNow - root.scAmOwed[d].at >= 500), asked = decks.map(d => root.scAmOwed[d])
 		if (!decks.length) return
 		for (const d of decks) { scAmOwed[d].at = scAmNow; if (++scAmOwed[d].n > 120) delete scAmOwed[d] }
@@ -508,7 +510,7 @@
 		if (pass) return
 		if (scAmWhyShown && (now - scAmWhyAt >= 12000 || (scAmWhyDeck && !scAmWhyClosed(scAmWhyDeck)))) scAmWhyShown = false
 		scAmFullAsk()
-		if (!scAutoMixOn) { scAmPitchDue(); scAmRangesBack(); scAmQuick = Object.keys(scAmOwed).length > 0 || Object.keys(scAmWide).length > 0 || scAmLent(); return } // switched off: only that
+		if (!scAutoMixOn) { scAmPitchDue(); scAmRangesBack(); scAmQuick = scAmAny(scAmOwed) || scAmAny(scAmWide) || scAmLent(); return } // switched off: only that
 		if (scAm.out && !scAmUsable(scAm.out) || scAm.into && !scAmUsable(scAm.into)) scAmSteered()
 		if (scAm.coming && !scAmUsable(scAm.coming.deck)) scAm.coming = null
 		const looks = [null, null, null, null, null]
@@ -529,7 +531,8 @@
 			else if (scAm.phase === "mix") scAmMix(a, b, now)
 			else if (scAm.phase === "close") scAmClose(a, b, now)
 		}
-		scAmQuick = !!scAm.glide || Object.keys(scAmWide).length > 0 || scAmLent() || ["load", "armed", "mix", "close"].indexOf(scAm.phase) >= 0 || (scAm.phase === "ready" && scAm.soon)
+		const phase = scAm.phase
+		scAmQuick = !!scAm.glide || scAmAny(scAmWide) || scAmLent() || phase === "load" || phase === "armed" || phase === "mix" || phase === "close" || (phase === "ready" && scAm.soon)
 	}
 
 	// One song plays by itself. Load the next one when its end comes near.

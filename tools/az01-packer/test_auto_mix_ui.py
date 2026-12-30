@@ -51,6 +51,39 @@ assert.equal(u.said("end").length, 1, "the second song plays to its end by itsel
 assert.deepEqual(u.said("stop"), ["stop 1"])
 """)
 
+    def test_a_look_leaves_little_memory_behind(self):
+        # #615: on a real PRIME 4+ the picture stood still for a quarter of a second every seven seconds of a mix. Each look put the names of some 120 controls
+        # together anew and filled new lists, 55 KB of them, twenty times a second, and the screen's software cleared that away on its main thread. Counted
+        # here in node, without its optimiser: the bytes that one look leaves, with controls that are there once, as Engine's are.
+        script = """
+const {load} = require(process.argv[2]), source = require("node:fs").readFileSync(process.argv[3], "utf8")
+const there = {}, say = {"Track/SampleRate": {value: 44100}, "Track/TrackLength": {unnormalized: 44100 * 200}, "Track/SongLoaded": {state: true}, "Track/SongAnalyzed": {state: true},
+    "Track/SongLoading": {state: false}, "Track/TrackUri": {string: "streaming://x?databaseUuid=u-1&trackId=1"}, "PlayState": {state: false}, "OriginalBPM": {unnormalized: 120},
+    "CurrentBPM": {unnormalized: 120}, "BeatNumber": {unnormalized: 4}, "SyncMode": {string: "Off"}, "SpeedRange": {string: "8", index: 1, entries: ["4", "8"]}, "Speed": {value: 0.5, softValue: 0.5}}
+let now = 1e6, pos = {unnormalized: 0}
+const root = load(source, {
+    scTr(p) {
+        if (p in there) return there[p]
+        const m = /^\\/Engine\\/Deck(\\d)\\/(.*)$/.exec(p)
+        return there[p] = !m ? (p.endsWith("/Line") ? {state: false} : p.endsWith("CrossfaderPosition") ? {value: 0.5} : /Channel/.test(p) ? {value: 1, state: false} : null)
+            : m[1] === "1" && m[2] === "PlayState" ? {state: true} : m[1] === "1" && m[2] === "Track/TrackPosition" ? pos
+            : m[2] === "Track/TrackPosition" ? {unnormalized: 0} : m[2] === "Track/TrackUri" ? {string: "streaming://x?databaseUuid=u-1&trackId=" + m[1]} : say[m[2]] || {state: false, string: "Off", index: 0}
+    },
+    scPress() {}, scCall() {}, XMLHttpRequest: function () { return {open() {}, send() {}, setRequestHeader() {}} }, URLSearchParams, scShadowEmptyObject: {}, scIsPlayerBoard: false, scFourDeckRole: "",
+    scBoard: "JC11S", scDvsOn: [false, false, false, false, false], scSyncGuardPct: 0, scShadowLinePaths: [1, 2, 3, 4].map(n => "/Engine/Mixer/Channel" + n + "/Line"), scOff: () => false,
+    scDeckLocked: () => false, scShadowVisible: () => false, scAutoMixOn: true, Date: {now: () => now}, scAmSyncPref: null, Planck: {}, isQuitting: false, scAmPlaceTimer: {restart() {}},
+})
+const looks = n => { for (let i = 0; i < n; i++) { now += 50; pos.unnormalized += 2205; root.scAmTick(now) } }
+looks(50)
+gc(); const before = process.memoryUsage().heapUsed; looks(200); const left = (process.memoryUsage().heapUsed - before) / 200
+if (root.scAm.phase !== "wait" || root.scAm.out !== 1) throw new Error("the look did not see the deck that plays: " + root.scAm.phase + " " + root.scAm.out)
+console.log(Math.round(left))
+"""
+        run = subprocess.run(["node", "--expose-gc", "--no-opt", "--max-semi-space-size=64", "--min-semi-space-size=64", "-e", script, "x", str(HERE / "auto_mix_sim.js"), str(PAGE)],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertLess(int(run.stdout), 8000, "bytes that one look at four decks leaves behind")  # 32,900 before, 2,800 after
+
     def test_off_asks_nothing(self):
         self.sim(self.LIST + """
 const u = make({list}); u.root.scAutoMixOn = false; u.frozen = true; u.begin(1, 0)
