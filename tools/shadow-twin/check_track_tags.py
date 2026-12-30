@@ -794,7 +794,7 @@ class TrackTags(check_mod_screens.Screens):
 
     def part_beside(self, broken: list[Path] | None = None) -> None:
         packages = twin.REPO / "docs/mods/packages"
-        others = [packages / (n + ".tar.gz") for n in ["cpu-ram-monitor-1.0.0", "open-decks-1.1.0"] + (["automix-go-3.3.2"] if twin.BOARD == "JP11" else [])] + (broken or [])
+        others = [packages / (n + ".tar.gz") for n in ["cpu-ram-monitor-1.0.0", "open-decks-1.1.0"] + (["automix-go-3.3.4"] if twin.BOARD == "JP11" else [])] + (broken or [])
         ids = []
         for path in others:
             with tarfile.open(path) as t:
