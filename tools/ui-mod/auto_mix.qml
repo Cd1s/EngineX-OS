@@ -224,8 +224,8 @@
 	function scAmHand(d, into) {
 		const v = into || [], names = scAmHandNames, count = names.length
 		for (let i = 0; i < count; i++) {
-			const t = root.scTr(scAmPath(d, names[i]))
-			v[i] = !t ? "" : t.string || !!t.state
+			const t = root.scTr(scAmPath(d, names[i])), at = t ? t.index : ""
+			v[i] = at !== undefined ? at : t.string || !!t.state // its number says as much as its text, and a text read is a new one every time
 		}
 		const speed = root.scTr(scAmPath(d, "Speed"))
 		v[count] = speed && speed.softValue !== undefined ? speed.softValue : 0 // the fader itself, not the speed that SYNC gives
