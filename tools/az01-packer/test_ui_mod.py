@@ -35550,6 +35550,23 @@ assert.equal(scFilterSettings(items, 'missing').length, 0);
         result = subprocess.run(["node", "-e", "const assert=require('node:assert/strict');\n" + script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    @needs_stock_qml
+    def test_settings_search_builds_into_all_packs(self):
+        with tempfile.TemporaryDirectory(prefix="settings-search-617-") as tmp:
+            out = Path(tmp)
+            result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0/qrc"), "--out", str(out)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for lang in bp.LANGUAGES:
+                tab = next(out.glob(lang + "/**/ControlCenterTabView.qml"), None)
+                self.assertIsNotNone(tab, lang)
+                text = tab.read_text(encoding="utf-8")
+                self.assertIn("EngineX_SettingsSearchButton", text)
+                self.assertIn("EngineX_SettingsSearchOverlay", text)
+                control = next(out.glob(lang + "/**/ControlCenter.qml"), None)
+                self.assertIn("scSearchOpen", control.read_text(encoding="utf-8"))
+                update = next(out.glob(lang + "/**/Update.qml"), None)
+                self.assertIn("scSettingsSearchIndexing", update.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

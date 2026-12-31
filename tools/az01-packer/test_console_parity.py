@@ -473,8 +473,9 @@ class Says(unittest.TestCase):
         return [(a["done"][0]["seen"], a["done"][0]["log"]) for a in answers]
 
     def test_desktop_settings_search_button_is_visible_and_focuses_find(self):
-        jobs = [{"what": "steps", "state": [], "tasks": [{"steps": [["go", "s-music"], ["click", "#findBtn"]], "answer": "yes", "look": "[area, document.activeElement.id, getComputedStyle($('findBtn')).display]"}]}]
-        answer = browse(self.page, jobs, window_width=1280)[0]
+        jobs = [{"what": "steps", "w": 1280, "state": [], "tasks": [{"steps": [["go", "s-music"], ["click", "#findBtn"]], "answer": "yes", "look": "[area, document.activeElement.id, getComputedStyle($('findBtn')).display]"}]}]
+        answer = browse(self.page, jobs, window_width=1320)[0]
+        self.assertNotIn("error", answer)
         self.assertEqual(answer["done"][0]["seen"], ["s-deck", "find", "inline-flex"])
 
     def test_on_air_only_while_the_stream_has_arrived(self):

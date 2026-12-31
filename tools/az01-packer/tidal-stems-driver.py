@@ -1875,20 +1875,20 @@ def case_settingssearch():
     js("PlanckGUI.views.controlCenter.open()")
     button = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchButton' && shown(o)).length"), lambda n: n > 0, 15)
     check(button > 0, "Settings search button is visible")
-    overlap = js("(() => { const b = find(o => o.objectName === 'EngineX_SettingsSearchButton')[0]; return find(o => o.objectName === 'ControlCenter_SubTab').some(o => { const x=box(b), y=box(o); return x.x < y.x+y.w && x.x+x.w > y.x && x.y < y.y+y.h && x.y+x.h > y.y }) })()")
+    overlap = js("(() => { const b = find(o => o.objectName === 'EngineX_SettingsSearchButton')[0], bar = find(o => o.objectName === 'ControlCenter_TabBar')[0]; return find(o => o.text && bar && o.parent === bar.contentItem && shown(o)).some(o => { const x=box(b), y=box(o); return x.x < y.x+y.w && x.x+x.w > y.x && x.y < y.y+y.h && x.y+x.h > y.y }) })()")
     check(not overlap, "Settings search button does not overlap a tab")
     shot("%s-settings-search-btn" % a.board)
     js("tap(find(o => o.objectName === 'EngineX_SettingsSearchButton')[0])")
     opened = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length"), lambda n: n > 0, 10)
-    total = js("root.scSearchAll.length")
-    has_stock = js("root.scSearchAll.some(x => x.title === 'Default Speed Range')")
-    has_enginex = js("root.scSearchAll.some(x => /Stems|Track Gain/i.test(x.title))")
+    total = js("find(o => o.objectName === 'ControlCenterTabView')[0].scSearchAll.length")
+    has_stock = js("find(o => o.objectName === 'ControlCenterTabView')[0].scSearchAll.some(x => x.title === 'Default Speed Range')")
+    has_enginex = js("find(o => o.objectName === 'ControlCenterTabView')[0].scSearchAll.some(x => /Stems|Track Gain/i.test(x.title))")
     check(opened > 0 and total >= 30 and has_stock and has_enginex, "Settings search indexes stock and EngineX rows", [total, has_stock, has_enginex])
     js("find(o => o.objectName === 'EngineX_SettingsSearchInput')[0].text = 'Default Speed Range'")
-    result = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchResult' && String(o.text).indexOf('Default Speed Range') >= 0).length"), lambda n: n > 0, 10)
+    result = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchResult' && o.result && o.result.title === 'Default Speed Range').length"), lambda n: n > 0, 10)
     check(result > 0, "Settings search finds the stock Default Speed Range row")
     shot("%s-settings-search-results" % a.board)
-    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchResult' && String(o.text).indexOf('Default Speed Range') >= 0)[0])")
+    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchResult' && o.result && o.result.title === 'Default Speed Range')[0])")
     jumped = until(lambda: js("find(o => o.objectName === 'Preferences_Entry' && String(o.text) === 'Default Speed Range' && shown(o)).length"), lambda n: n > 0, 10)
     highlighted = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchHighlight' && shown(o)).length"), lambda n: n > 0, 5)
     check(not js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length") and jumped > 0 and highlighted > 0, "Settings search jumps and highlights the stock row")
@@ -1921,7 +1921,7 @@ try:
     if check(open_list("Mock Set", "Plain Track"), "TIDAL's playlist opens"):
         for r in js("rows()")["rows"]:
             say("INFO", "row", [r["song"], r["artist"], r["length"], r["uri"]])
-        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain", "view", "viewprofile", "viewone") and not n.startswith(("cues", "delete"))]:
+        for name in a.cases or [n for n in CASES if n not in ("twins", "soak", "gain", "view", "viewprofile", "viewone", "fallback", "settingssearch") and not n.startswith(("cues", "delete"))]:
             CASES[name]()
     stray = [r for r in asked() if r["auth"] == "other"]
     check(not stray, "every request to TIDAL carried the DJ's own login or none", stray[:3])
