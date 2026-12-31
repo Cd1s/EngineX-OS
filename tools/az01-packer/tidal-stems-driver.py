@@ -257,18 +257,20 @@ def case_fallback():
     """A remote Stems choice that cannot reach its computer warns before on-deck HPSS; local choice stays quiet."""
     seen = stems("Plain Track")
     rendered("Plain Track", seen)
-    warning = until(on_screen, lambda texts: FALLBACK_WARNING in texts, 25)
+    # The probe reports at most 60 characters per visible text item; the prompt itself keeps the full translated message.
+    warning_prefix = FALLBACK_WARNING[:60]
+    warning = until(on_screen, lambda texts: any(t.startswith(warning_prefix) for t in texts), 25)
     shot("%s-fallback-warn" % a.board)
-    check(FALLBACK_WARNING in warning, "fallback: the screen warns when the Stems computer cannot be reached", warning)
+    check(any(t.startswith(warning_prefix) for t in warning), "fallback: the screen warns when the Stems computer cannot be reached", warning)
     clear()
     back_to_list()
     if not open_list("Mock Set", "Second Plain Track"):
         say("FAIL", "fallback: the second track list did not reopen")
         return
-    request = urllib.request.Request(BASE + "/v1/enginex/ui?stemsTarget=local", method="POST")
+    request = urllib.request.Request("http://127.0.0.1:8080/v1/enginex/ui?stemsTarget=local", method="POST")
     with urllib.request.urlopen(request, timeout=10) as r:
         r.read()
-    time.sleep(2)
+    until(lambda: js("root.scStemsTarget"), lambda target: target == "local", 10)
     before = set(on_screen())
     seen = stems("Second Plain Track")
     rendered("Second Plain Track", seen)
