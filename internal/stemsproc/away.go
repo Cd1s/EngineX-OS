@@ -28,17 +28,26 @@ const (
 
 // away waits for a renderer on behalf of one song.
 type away struct {
-	getenv func(string) string
-	list   string // stems.ListMark: there while songs of a list are made
-	told   string // stems.AwayNote: what the Web Console shows
-	who    string // the renderer's name, as far as it is known
-	every  time.Duration
-	noted  bool // the note is there
-	said   bool // the journal has the reason
+	getenv   func(string) string
+	list     string // stems.ListMark: there while songs of a list are made
+	told     string // stems.AwayNote: what the Web Console shows
+	fallback string // stems.FallbackNote: a fresh on-deck fallback notice
+	who      string // the renderer's name, as far as it is known
+	every    time.Duration
+	noted    bool // the note is there
+	said     bool // the journal has the reason
 }
 
 func newAway(getenv func(string) string) *away {
-	return &away{getenv: getenv, list: stems.ListMark, told: stems.AwayNote, every: awayTry}
+	return &away{getenv: getenv, list: stems.ListMark, told: stems.AwayNote, fallback: stems.FallbackNote, every: awayTry}
+}
+
+// fellBack records an unreachable-computer fallback when the DJ asked for a remote computer or High quality.
+func (a *away) fellBack(target string) {
+	if a.fallback == "" || !a.needed() {
+		return
+	}
+	_ = stems.NoteFallback(a.fallback, target)
 }
 
 // needed reports whether the DJ chose something that the deck itself is no replacement for.

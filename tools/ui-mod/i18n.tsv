@@ -1134,3 +1134,4 @@ The drive is full, so no Stems can be made for this song.	驱动器已满，无�
 This file could not be added to the library, so no Stems can be made for it.	无法把这个文件加入曲库，因此不能为它生成 Stems。	無法將這個檔案加入曲庫，因此不能為它產生 Stems。	No se pudo añadir este archivo a la biblioteca, así que no se pueden crear Stems para él.
 This song is in the Stems queue already.	这首歌已经在 Stems 队列中。	這首歌已經在 Stems 佇列中。	Esta canción ya está en la cola de Stems.
 Engine could not read this file, so no Stems can be made for it.	Engine 无法读取这个文件，因此不能为它生成 Stems。	Engine 無法讀取這個檔案，因此不能為它產生 Stems。	Engine no pudo leer este archivo, así que no se pueden crear Stems para él.
+Could not reach the Stems computer. Using on-deck basic quality for this track.	连不上分轨电脑，这首歌将使用本机基础音质。	連不上分軌電腦，這首歌將使用本機基礎音質。	No se pudo conectar con el ordenador de Stems. Se usará calidad básica en el deck para esta pista.

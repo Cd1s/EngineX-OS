@@ -35490,5 +35490,16 @@ assert.match(sent[2].u, /column=genre&ids=$/);
 """)
 
 
+class TestStemsFallbackWarning554(unittest.TestCase):
+    def test_fallback_status_and_translations_are_wired(self):
+        self.assertIn('stemsFallbackAt', SRC)
+        self.assertIn('if (typeof scStemSay === "function") scStemSay("Could not reach the Stems computer. Using on-deck basic quality for this track.")', SRC)
+        tsv = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
+        self.assertIn("Could not reach the Stems computer. Using on-deck basic quality for this track.\t", tsv)
+        self.assertIn("连不上分轨电脑，这首歌将使用本机基础音质。", tsv)
+        self.assertIn("連不上分軌電腦，這首歌將使用本機基礎音質。", tsv)
+        self.assertIn("No se pudo conectar con el ordenador de Stems.", tsv)
+
+
 if __name__ == "__main__":
     unittest.main()

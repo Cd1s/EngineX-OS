@@ -398,6 +398,9 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 	}
 	if waits != nil {
 		waits.back()
+		if target != stemsTargetLocal {
+			waits.fellBack(target)
+		}
 	}
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)

@@ -7022,6 +7022,7 @@ SERVICES_MAIN = """
 	// #148: home enginex-stemsd / remote Stems status from stems-lan.json.
 	property var scLanStemsInfo: null
 	property string scLanStems: ""
+	property double scStemsFallbackSeen: 0
 	function scLanStemsLine(st, lang) {
 		void lang
 		const host = st && st.online ? String(st.hostname || st.endpoint || "") : ""
@@ -9994,6 +9995,11 @@ SERVICES_MAIN = """
 		if (v.tunnel) scTunnelApply(v.tunnel)
 		if (v.accessCode || v.lanStems !== undefined) root.scLanStemsInfo = v.lanStems || null
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
+		const fbAt = Number(v.stemsFallbackAt || 0)
+		if (fbAt > scStemsFallbackSeen) {
+			scStemsFallbackSeen = fbAt
+			if (typeof scStemSay === "function") scStemSay("Could not reach the Stems computer. Using on-deck basic quality for this track.")
+		}
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
 		scOutputEq = !!v.outputEq

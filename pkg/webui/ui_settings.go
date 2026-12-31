@@ -2382,7 +2382,8 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			ConsoleURL string       `json:"consoleUrl"`
 			Tunnel     TunnelStatus `json:"tunnel"`
 			// LANStems: the home legacy-stemsd last seen, for Settings -> About (#148).
-			LANStems *stems.LANState `json:"lanStems,omitempty"`
+			LANStems        *stems.LANState `json:"lanStems,omitempty"`
+			StemsFallbackAt int64           `json:"stemsFallbackAt,omitempty"`
 			// FeaturesOff: hook features the running Engine has off; always sent
 			// (empty [] when none or unknown) so a running UI clears stale entries.
 			FeaturesOff []string `json:"featuresOff"`
@@ -2394,7 +2395,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			// Coming: there while a deck has a song that still comes in; it names those that have not come far enough or never will
 			// (alongSongs.troubles).
 			Coming *map[string]string `json:"coming,omitempty"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff(), coming})
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, stems.FallbackSince(s.startedAtMs), featuresOff, pausedFollow, s.modsSwitchedOff(), coming})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return

@@ -142,6 +142,7 @@ type Config struct {
 	OnModsChange         func()
 }
 type Server struct {
+	startedAtMs  int64
 	cfg          Config
 	beatFx       beatFxState // #509: the board's Beat FX list the deck's UI pack reports
 	jobs         *Jobs
@@ -384,6 +385,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 		cfg.AccessToken = GenerateAccessCode()
 	}
 	s := &Server{
+		startedAtMs:          time.Now().UnixMilli(),
 		cfg:                  cfg,
 		jobs:                 jobs,
 		sessions:             map[string]*Session{},

@@ -52,7 +52,7 @@ func newRig576(t *testing.T, settings string, list bool) *rig576 {
 		}
 		return ""
 	})
-	r.a.list, r.a.told, r.a.every = filepath.Join(dir, "list"), filepath.Join(dir, "run", "away.json"), 5*time.Millisecond
+	r.a.list, r.a.told, r.a.fallback, r.a.every = filepath.Join(dir, "list"), filepath.Join(dir, "run", "away.json"), filepath.Join(dir, "run", "fallback.json"), 5*time.Millisecond
 	if list {
 		r.mark(os.Getpid())
 	}
