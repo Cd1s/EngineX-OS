@@ -35499,6 +35499,26 @@ class TestStemsFallbackWarning554(unittest.TestCase):
         self.assertIn("连不上分轨电脑，这首歌将使用本机基础音质。", tsv)
         self.assertIn("連不上分軌電腦，這首歌將使用本機基礎音質。", tsv)
         self.assertIn("No se pudo conectar con el ordenador de Stems.", tsv)
+        guard = re.search(r"\t\tconst fbAt = Number\(v\.stemsFallbackAt \|\| 0\).*?\n\t\t}\n", SRC, re.S)
+        self.assertIsNotNone(guard)
+        script = """
+let scStemsFallbackSeen = 0, said = [];
+const root = {};
+function scStemSay(text) { said.push(text); }
+function scApply(v) {
+""" + guard.group(0) + """
+}
+scApply({});
+assert.equal(said.length, 0);
+scApply({stemsFallbackAt: 1000});
+assert.equal(said.length, 1);
+scApply({stemsFallbackAt: 1000});
+assert.equal(said.length, 1);
+scApply({stemsFallbackAt: 2000});
+assert.equal(said.length, 2);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

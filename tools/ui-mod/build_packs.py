@@ -9996,8 +9996,9 @@ SERVICES_MAIN = """
 		if (v.accessCode || v.lanStems !== undefined) root.scLanStemsInfo = v.lanStems || null
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
 		const fbAt = Number(v.stemsFallbackAt || 0)
-		if (fbAt > scStemsFallbackSeen) {
-			scStemsFallbackSeen = fbAt
+		if (fbAt > 0 && fbAt > (typeof scStemsFallbackSeen === "number" ? scStemsFallbackSeen : 0)) {
+			if (typeof scStemsFallbackSeen === "number") scStemsFallbackSeen = fbAt
+			else if (typeof root === "object" && root) root.scStemsFallbackSeen = fbAt
 			if (typeof scStemSay === "function") scStemSay("Could not reach the Stems computer. Using on-deck basic quality for this track.")
 		}
 		scMasterLimiter = !!v.masterLimiter
