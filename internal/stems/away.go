@@ -28,14 +28,14 @@ type Away struct {
 }
 
 // Fallback records that a song requested a remote/high-quality renderer that could not be reached and fell back to on-deck HPSS.
-type Fallback struct {
+type FallbackRecord struct {
 	At     int64  `json:"at"`
 	Target string `json:"target,omitempty"`
 }
 
 // NoteFallback atomically publishes a fresh fallback notice for the UI.
 func NoteFallback(path, target string) error {
-	b, err := json.Marshal(Fallback{At: time.Now().UnixMilli(), Target: target})
+	b, err := json.Marshal(FallbackRecord{At: time.Now().UnixMilli(), Target: target})
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func FallbackSince(sinceMs int64) int64 {
 	if err != nil {
 		return 0
 	}
-	var f Fallback
+	var f FallbackRecord
 	if json.Unmarshal(b, &f) != nil || f.At <= 0 || f.At < sinceMs {
 		return 0
 	}
