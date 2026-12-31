@@ -308,6 +308,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **After the release, on the test branch only and not in 5.4.0.6: with `Load Profile Prompt` on `Always No` the VIEW key did nothing from the second drive on (#618)** | `tools/ui-mod/build_packs.py` | 1685 | 5342760a5 | a real unit with two drives that carry a saved profile |
 | **After the release, on the test branch only and not in 5.4.0.6: the macOS installer saw a PRIME 4+ twice on Intel Ventura and refused to flash (#619)** | `internal/installer/usb/backend_darwin.go`, `internal/installer/usb/darwin_dedup.go` | 1686 | 0c6b06c74 | an Intel Mac on macOS Ventura with a PRIME 4+ in Firmware Update Mode |
 | **Discussion 554 remote Stems fallback warning** | `internal/stems/away.go`, `internal/stemsproc/away.go`, `internal/stemsproc/stemsproc.go`, `pkg/webui/ui_settings.go`, `tools/ui-mod/build_packs.py`, `tools/az01-packer/tidal-stems-driver.py` | 1687 | 2a60af1a0, 44c50f384 | a JP21 real-Engine sandbox with the remote Stems computer unavailable |
+| **#617 on-unit Settings search and desktop Web Console button** | `pkg/webui/index.html`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv`, `tools/az01-packer/tidal-stems-driver.py` | 1688 | 43433d1ba, b2d81230b, 4aa06974c, 4085a8388, 90ce1147f, 138468c87 | JP21 and RMZ2 real-Engine software bench, landscape and portrait; 0 failures after the reopen wait |
 
 ## 1b. Deferred to the next update
 
