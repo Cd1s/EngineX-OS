@@ -309,6 +309,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **After the release, on the test branch only and not in 5.4.0.6: the macOS installer saw a PRIME 4+ twice on Intel Ventura and refused to flash (#619)** | `internal/installer/usb/backend_darwin.go`, `internal/installer/usb/darwin_dedup.go` | 1686 | 0c6b06c74 | an Intel Mac on macOS Ventura with a PRIME 4+ in Firmware Update Mode |
 | **Discussion 554 remote Stems fallback warning** | `internal/stems/away.go`, `internal/stemsproc/away.go`, `internal/stemsproc/stemsproc.go`, `pkg/webui/ui_settings.go`, `tools/ui-mod/build_packs.py`, `tools/az01-packer/tidal-stems-driver.py` | 1687 | 2a60af1a0, 44c50f384 | a JP21 real-Engine sandbox with the remote Stems computer unavailable |
 | **#617 on-unit Settings search and desktop Web Console button** | `pkg/webui/index.html`, `tools/ui-mod/build_packs.py`, `tools/ui-mod/i18n.tsv`, `tools/az01-packer/tidal-stems-driver.py` | 1688 | 43433d1ba, b2d81230b, 4aa06974c, 4085a8388, 90ce1147f, 138468c87 | JP21 and RMZ2 real-Engine software bench, landscape and portrait; 0 failures after the reopen wait |
+| **Cross-platform interactive Desktop Installer GUI** | `cmd/enginex-installer/gui_server.go`, `gui_ui/`, `gui_open.go`, `gui_picker.go`, `tools/az01-packer/build-installer.sh` | 1689 | `18eef677a`, `f1c44a190`, `8ba01a26e`, `bcdd5eda6`, `1ca62e84f`, `851eeafed` | ARM GUI/race/cross-build validation and Chromium desktop+compact smoke screenshots; launcher archive test |
 
 ## 1b. Deferred to the next update
 
