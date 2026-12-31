@@ -1894,6 +1894,8 @@ def case_settingssearch():
     check(not js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length") and jumped > 0 and highlighted > 0, "Settings search jumps and highlights the stock row")
     shot("%s-settings-search-jump" % a.board)
     js("tap(find(o => o.objectName === 'EngineX_SettingsSearchButton')[0])")
+    reopened = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchInput' && shown(o)).length"), lambda n: n > 0, 10)
+    check(reopened > 0, "Settings search reopens for a second query")
     js("find(o => o.objectName === 'EngineX_SettingsSearchInput')[0].text = 'Stems'")
     result = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchResult').length"), lambda n: n > 0, 10)
     check(result > 0, "Settings search finds EngineX Stems rows")
