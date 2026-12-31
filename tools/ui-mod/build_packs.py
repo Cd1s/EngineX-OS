@@ -15706,7 +15706,13 @@ SETTINGS_SEARCH_OVERLAY = """    Rectangle {
         id: scSearchHighlight
         objectName: "EngineX_SettingsSearchHighlight"
         visible: false; z: 50; color: "transparent"; border.width: 3; border.color: Style.active01Color; radius: 8
-        SequentialAnimation on opacity { id: scHighlightFade; running: false; PauseAnimation { duration: 1800 }; NumberAnimation { to: 0; duration: 400 }; ScriptAction { script: scSearchHighlight.visible = false } }
+        SequentialAnimation on opacity {
+            id: scHighlightFade
+            running: false
+            PauseAnimation { duration: 1800 }
+            NumberAnimation { to: 0; duration: 400 }
+            ScriptAction { script: scSearchHighlight.visible = false }
+        }
     }
     Rectangle {
         id: scSettingsSearchOverlay
@@ -15726,7 +15732,13 @@ SETTINGS_SEARCH_OVERLAY = """    Rectangle {
         ListView {
             objectName: "EngineX_SettingsSearchList"; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 92; anchors.bottomMargin: Qt.inputMethod.visible ? Math.min(Math.max(0, Qt.inputMethod.keyboardRectangle.height), Math.max(0, scSettingsSearchOverlay.height - 260)) : 20; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; clip: true; spacing: 8; model: tabView.scSearchMatches
             delegate: Rectangle { objectName: "EngineX_SettingsSearchResult"; width: ListView.view.width; height: 82; radius: 8; color: Style.surface02Color; property var result: modelData
-                Column { anchors.fill: parent; anchors.margins: 14; spacing: 4; Text { width: parent.width; text: modelData.title; font: Style.fontH2; color: Style.font01Color; elide: Text.ElideRight }; Text { width: parent.width; text: modelData.path; font.family: Style.fontH2.family; font.pixelSize: 16; color: Style.font02Color; elide: Text.ElideRight } }
+                Column {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 4
+                    Text { width: parent.width; text: modelData.title; font: Style.fontH2; color: Style.font01Color; elide: Text.ElideRight }
+                    Text { width: parent.width; text: modelData.path; font.family: Style.fontH2.family; font.pixelSize: 16; color: Style.font02Color; elide: Text.ElideRight }
+                }
                 MouseArea { anchors.fill: parent; onClicked: tabView.scJumpToSetting(modelData) }
             }
         }
