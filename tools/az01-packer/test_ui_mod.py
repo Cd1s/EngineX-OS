@@ -35553,7 +35553,7 @@ assert.equal(scFilterSettings(items, 'missing').length, 0);
     @needs_stock_qml
     def test_settings_search_builds_into_all_packs(self):
         with tempfile.TemporaryDirectory(prefix="settings-search-617-") as tmp:
-            out = Path(tmp)
+            out = Path(tmp) / "packs"
             result = packs_once.run(["python3", str(BUILD_PACKS), "--qrc", str(LAB / "5.4.0/qrc"), "--out", str(out)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             for lang in bp.LANGUAGES:
