@@ -270,11 +270,14 @@ def case_fallback():
     request = urllib.request.Request("http://127.0.0.1:8080/v1/enginex/ui?stemsTarget=local", method="POST")
     with urllib.request.urlopen(request, timeout=10) as r:
         r.read()
-    until(lambda: js("root.scStemsTarget"), lambda target: target == "local", 10)
+    switched = until(lambda: js("root.scStemsTarget"), lambda target: target == "local", 10)
+    check(switched == "local", "fallback: UI switched Stems target to local", switched)
     before = set(on_screen())
     seen = stems("Second Plain Track")
     rendered("Second Plain Track", seen)
-    check(FALLBACK_WARNING not in before and FALLBACK_WARNING not in on_screen(), "fallback: local Stems does not show the remote warning")
+    check(not any(t.startswith(warning_prefix) for t in before) and
+          not any(t.startswith(warning_prefix) for t in on_screen()),
+          "fallback: local Stems does not show the remote warning")
     back_to_list()
 
 
