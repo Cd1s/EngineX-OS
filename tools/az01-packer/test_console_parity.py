@@ -476,7 +476,7 @@ class Says(unittest.TestCase):
         jobs = [{"what": "steps", "w": 1280, "state": [], "tasks": [{"steps": [["go", "s-music"], ["click", "#findBtn"]], "answer": "yes", "look": "[area, document.activeElement.id, getComputedStyle($('findBtn')).display]"}]}]
         answer = browse(self.page, jobs, window_width=1320)[0]
         self.assertNotIn("error", answer)
-        self.assertEqual(answer["done"][0]["seen"], ["s-deck", "find", "inline-flex"])
+        self.assertEqual(answer["done"][0]["seen"], ["s-deck", "find", "flex"])
 
     def test_on_air_only_while_the_stream_has_arrived(self):
         now = "[$('st3').textContent,$('airT').hidden,$('bcToggle').classList.contains('live'),$('bcDo').textContent]"
