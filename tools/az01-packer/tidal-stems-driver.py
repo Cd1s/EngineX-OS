@@ -250,6 +250,32 @@ def case_version():
     back_to_list()
 
 
+FALLBACK_WARNING = "Could not reach the Stems computer. Using on-deck basic quality for this track."
+
+
+def case_fallback():
+    """A remote Stems choice that cannot reach its computer warns before on-deck HPSS; local choice stays quiet."""
+    seen = stems("Plain Track")
+    rendered("Plain Track", seen)
+    warning = until(on_screen, lambda texts: FALLBACK_WARNING in texts, 25)
+    shot("%s-fallback-warn" % a.board)
+    check(FALLBACK_WARNING in warning, "fallback: the screen warns when the Stems computer cannot be reached", warning)
+    clear()
+    back_to_list()
+    if not open_list("Mock Set", "Second Plain Track"):
+        say("FAIL", "fallback: the second track list did not reopen")
+        return
+    request = urllib.request.Request(BASE + "/v1/enginex/ui?stemsTarget=local", method="POST")
+    with urllib.request.urlopen(request, timeout=10) as r:
+        r.read()
+    time.sleep(2)
+    before = set(on_screen())
+    seen = stems("Second Plain Track")
+    rendered("Second Plain Track", seen)
+    check(FALLBACK_WARNING not in before and FALLBACK_WARNING not in on_screen(), "fallback: local Stems does not show the remote warning")
+    back_to_list()
+
+
 def case_encrypted():
     n = len(asked())
     if not tap_action("Encrypted Track", "Stems"):
@@ -1839,7 +1865,7 @@ def case_view():
     view_both("after the search")
 
 
-CASES = {"view": case_view, "viewprofile": case_viewprofile, "viewone": case_viewone, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
+CASES = {"view": case_view, "viewprofile": case_viewprofile, "viewone": case_viewone, "fallback": case_fallback, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
          "cuesold": case_cuesold, "gain": case_gain, "rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted,
          "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins,
          "soak": case_soak, "delete": case_delete, "deletelists": case_deletelists, "deleteplanted": case_deleteplanted}
