@@ -15634,6 +15634,7 @@ SETTINGS_SEARCH_CC = """    property bool scSearchOpen: false
         const kids = []
         if (o.children) for (let i = 0; i < o.children.length; ++i) kids.push(o.children[i])
         if (o.contentItem && kids.indexOf(o.contentItem) < 0) kids.push(o.contentItem)
+        if (o.item && kids.indexOf(o.item) < 0) kids.push(o.item)
         for (const k of kids) scWalkSettings(k, sec, out, main, mainLabel, sub, subLabel, flick, pref, seen, depth + 1)
     }
     function scCollectSettings() {
@@ -15720,7 +15721,7 @@ SETTINGS_SEARCH_OVERLAY = """    Rectangle {
         anchors.fill: parent; z: tabBar.z + 10; visible: tabView.scSearchOpen; color: Style.surface01Color
         MouseArea { anchors.fill: parent }
         Row {
-            z: 2; height: 80; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; spacing: 12
+            z: 2; height: 80; anchors.top: parent.top; anchors.topMargin: 12; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; spacing: 12
             Rectangle {
                 height: 64; width: parent.width - 132; radius: 12; color: Style.surface03Color; border.width: scSearchInput.activeFocus ? 3 : 1; border.color: scSearchInput.activeFocus ? Style.active01Color : Style.surface03Color
                 TextInput { id: scSearchInput; objectName: "EngineX_SettingsSearchInput"; anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.leftMargin: 16; anchors.topMargin: 16; anchors.bottomMargin: 16; anchors.rightMargin: 52; font: Style.fontH2; color: Style.font01Color; clip: true; inputMethodHints: Qt.ImhNoPredictiveText; onTextChanged: { tabView.scSearchQuery = text; tabView.scSearchMatches = tabView.scFilterSettings(tabView.scSearchAll, text) } }
@@ -15730,7 +15731,7 @@ SETTINGS_SEARCH_OVERLAY = """    Rectangle {
             Rectangle { objectName: "EngineX_SettingsSearchClose"; width: 108; height: 64; radius: 12; color: Style.surface03Color; Text { anchors.centerIn: parent; text: root.scT("Close"); font: Style.fontH2; color: Style.font01Color } MouseArea { anchors.fill: parent; onClicked: tabView.scCloseSettingsSearch() } }
         }
         ListView {
-            objectName: "EngineX_SettingsSearchList"; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 92; anchors.bottomMargin: Qt.inputMethod.visible ? Math.min(Math.max(0, Qt.inputMethod.keyboardRectangle.height), Math.max(0, scSettingsSearchOverlay.height - 260)) : 20; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; clip: true; spacing: 8; model: tabView.scSearchMatches
+            objectName: "EngineX_SettingsSearchList"; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 96; anchors.bottomMargin: Qt.inputMethod.visible ? Math.min(Math.max(0, Qt.inputMethod.keyboardRectangle.height), Math.max(0, scSettingsSearchOverlay.height - 260)) : 20; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; clip: true; spacing: 8; model: tabView.scSearchMatches
             delegate: Rectangle { objectName: "EngineX_SettingsSearchResult"; width: ListView.view.width; height: 82; radius: 8; color: Style.surface02Color; property var result: modelData
                 Column {
                     anchors.fill: parent
@@ -15793,11 +15794,18 @@ PREFS_TAB_ROWS = """    property bool spreadHeader: narrow
         }
         return spreadHeader || scRows > 1 || total > tabBar.width
     }
-    function scTabCount() { return Array.isArray(tabs) ? tabs.length : (tabs && typeof tabs.count === "number" ? tabs.count : 0) }
+    function scTabCount() {
+        if (!tabs) return tabBarRepeater.count
+        if (typeof tabs.count === "number") return tabs.count
+        if (typeof tabs.length === "number") return tabs.length
+        return tabBarRepeater.count
+    }
     function scTabLabel(i) {
-        if (Array.isArray(tabs)) return String(tabs[i] || "")
-        const t = tabs && typeof tabs.get === "function" ? tabs.get(i) : null
-        return t ? String(t.display || t.text || "") : ""
+        if (tabs && typeof tabs.get === "function") {
+            const t = tabs.get(i)
+            return t ? String(t.display || t.text || "") : ""
+        }
+        return tabs && tabs[i] !== undefined ? String(tabs[i]) : ""
     }
     function scSelectIndex(i) { tabBar.currentIndex = Math.max(0, Math.min(i, scTabCount() - 1)) }
     function scCurrentIndex() { return tabBar.currentIndex }
