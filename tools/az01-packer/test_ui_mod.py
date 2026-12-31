@@ -35502,6 +35502,7 @@ class TestStemsFallbackWarning554(unittest.TestCase):
         guard = re.search(r"\t\tconst fbAt = Number\(v\.stemsFallbackAt \|\| 0\).*?\n\t\t}\n", SRC, re.S)
         self.assertIsNotNone(guard)
         script = """
+const assert = require('node:assert/strict');
 let scStemsFallbackSeen = 0, said = [];
 const root = {};
 function scStemSay(text) { said.push(text); }
@@ -35517,6 +35518,8 @@ assert.equal(said.length, 1);
 scApply({stemsFallbackAt: 2000});
 assert.equal(said.length, 2);
 """
+        script += "\\nconst clean = new Function('v', 'const root = {}; function scStemSay() {}\\n' + " + json.dumps(guard.group(0)) + "); clean({});\\n"
+
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
