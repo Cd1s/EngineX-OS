@@ -193,6 +193,11 @@ start-film any gcc -std=gnu11 -O2 -Wall -Wextra tools/bootvid/test_start_film.c 
 start-film-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra tools/bootvid/test_start_film.c $LIBS -o $O && $O
 start-film-asan arm gcc -std=gnu11 $ASAN tools/bootvid/test_start_film.c $LIBS -o $O && $O
 rmxd any gcc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/enginex-rmxd/test_enginex_rmxd.c -lm -o $O && $O
+rmxd-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror tools/enginex-rmxd/test_enginex_rmxd.c -lm -o $O && $O
+rmx-dsp any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rmx_dsp.c -lm -o $O && $O
+rmx-dsp-asan any gcc -std=gnu11 $ASAN -Wall -Wextra -Werror -pthread tools/ui-mod/test_rmx_dsp.c -lm -o $O && $O
+rmx-dsp-tsan any gcc -std=gnu11 $TSAN -Wall -Wextra -Werror -Wno-error=tsan -pthread tools/ui-mod/test_rmx_dsp.c -lm -o $O && TSAN_OPTIONS=halt_on_error=1 $O
+rmx-dsp-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rmx_dsp.c -lm -o $O && $O
 lc6000-usb-hub any gcc -O2 -Wall -Wextra -Werror -DLC6000_USB_HUB_TEST tools/ui-mod/test_lc6000_usb_hub.c -lpthread -o $O && $O
 hook-features-armhf arm32 $A32 -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' -o $O tools/ui-mod/test_hook_features.c -ldl -lpthread && $O
 perf-optimizations arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_perf_optimizations.c -lsqlite3 $LIBS -o $O && $O
