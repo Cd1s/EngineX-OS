@@ -20,7 +20,6 @@ func TestStemsFallbackNoteWhenComputerUnreachable(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig576(t, tc.settings, false)
-			r.a.fallback = r.a.fallback
 			r.song()
 			b, err := os.ReadFile(r.a.fallback)
 			if tc.wantNote {
