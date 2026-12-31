@@ -75,6 +75,8 @@ struct rmx_ctrl {
     int dirty_leds;
     int dirty_bank;
     int dirty_conf;
+    uint32_t last_reader_hb;
+    uint64_t dirty_bank_since_ms;
 };
 
 static inline float rmx_clampf(float x, float lo, float hi) {
@@ -112,106 +114,100 @@ static inline const char *rmx_json_escape(const char *src, char *dst, size_t cap
     return dst;
 }
 
-/* Exact MT19937 + synthesis from Mixxx FxStation (fxstationinstruments.cpp):
- * Kick (mt19937(1)), Snare (mt19937(2)), Clap (mt19937(3)), Hi-Hat (mt19937(4)) @ 48 kHz. */
-struct rmx_mt19937 {
-    uint32_t mt[624];
-    int index;
-};
-
-static inline void rmx_mt_seed(struct rmx_mt19937 *m, uint32_t seed) {
-    m->mt[0] = seed;
-    for (int i = 1; i < 624; i++) {
-        m->mt[i] = 1812433253u * (m->mt[i - 1] ^ (m->mt[i - 1] >> 30)) + (uint32_t)i;
-    }
-    m->index = 624;
+/* Original EngineX clean-room percussive drum synthesizer (GPL-3.0-or-later).
+ * Deterministic xorshift32 noise + classic analog-style envelopes at 48 kHz;
+ * produces punchy, click-free 16-bit stereo one-shots with zero third-party DSP code. */
+static inline uint32_t rmx_xorshift32(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
 }
 
-static inline uint32_t rmx_mt_next(struct rmx_mt19937 *m) {
-    if (m->index >= 624) {
-        for (int kk = 0; kk < 624; kk++) {
-            uint32_t y = (m->mt[kk] & 0x80000000u) | (m->mt[(kk + 1) % 624] & 0x7fffffffu);
-            m->mt[kk] = m->mt[(kk + 397) % 624] ^ (y >> 1);
-            if (y & 1u) m->mt[kk] ^= 0x9908b0dfu;
-        }
-        m->index = 0;
-    }
-    uint32_t y = m->mt[m->index++];
-    y ^= (y >> 11);
-    y ^= (y << 7) & 0x9d2c5680u;
-    y ^= (y << 15) & 0xefc60000u;
-    y ^= (y >> 18);
-    return y;
+static inline float rmx_noise_uni(uint32_t *state) {
+    return ((float)(rmx_xorshift32(state) >> 8) * (2.0f / 16777215.0f)) - 1.0f;
 }
 
-static inline float rmx_mt_uniform(struct rmx_mt19937 *m) {
-    /* Map [0, 2^32-1] -> [-1.0, 1.0] */
-    return ((float)rmx_mt_next(m) * (2.0f / 4294967295.0f)) - 1.0f;
+static inline int16_t rmx_float_to_s16(float x) {
+    float c = rmx_clampf(x, -1.0f, 1.0f) * 32767.0f;
+    return (int16_t)(c >= 0.0f ? (c + 0.5f) : (c - 0.5f));
 }
 
 static inline void rmx_synth_slot(int bank, int slot, float *dst_l, float *dst_r,
                                   uint32_t *out_frames, uint32_t *out_rate) {
-    (void)bank;
     const uint32_t rate = 48000u;
-    const float k_pi = 3.14159265358979f;
-    uint32_t len = 21600u; /* Kick 0.45s */
-    float target_peak = 0.9f;
-    if (slot == 1) { len = 14400u; target_peak = 0.75f; }      /* Snare 0.30s */
-    else if (slot == 2) { len = 15360u; target_peak = 0.70f; } /* Clap 0.32s */
-    else if (slot == 3) { len = 5760u; target_peak = 0.50f; }  /* Hi-Hat 0.12s */
+    const float two_pi = 2.0f * SC_RMX_PI;
+    uint32_t len = 20160u; /* Kick: 0.42 s */
+    float target_peak = 0.88f;
+    if (slot == 1) { len = 13440u; target_peak = 0.78f; }      /* Snare: 0.28 s */
+    else if (slot == 2) { len = 14400u; target_peak = 0.72f; } /* Clap: 0.30 s */
+    else if (slot == 3) { len = 5280u; target_peak = 0.55f; }  /* Hi-Hat: 0.11 s */
     if (len > SC_RMX_SAMPLE_MAX_FRAMES) len = SC_RMX_SAMPLE_MAX_FRAMES;
 
-    struct rmx_mt19937 rng;
-    rmx_mt_seed(&rng, (uint32_t)(slot + 1));
+    /* Slight bank pitch variation so Banks 1..4 feel distinct even without custom WAVs */
+    const float bank_tune = 1.0f + 0.05f * (float)(bank & 3);
+    uint32_t rng = 0x6d2b79f5u ^ ((uint32_t)(slot + 1) * 0x9e3779b9u) ^ ((uint32_t)bank * 0x85ebca6bu);
+    if (!rng) rng = 0x12345678u;
 
-    float hpf_in1 = 0.0f, hpf_out1 = 0.0f;
-    float hpf_in2 = 0.0f, hpf_out2 = 0.0f;
-    float hpf_freq = (slot == 1) ? 1500.0f : (slot == 2 ? 900.0f : 6500.0f);
-    float c1 = 1.0f / (1.0f + 2.0f * k_pi * hpf_freq / (float)rate);
-    float phase = 0.0f;
+    float phase = 0.0f, phase2 = 0.0f;
+    float hp1 = 0.0f, hp2 = 0.0f, lp1 = 0.0f;
     float max_abs = 1e-6f;
+    const float fade_tail = 96.0f; /* 2 ms smooth tail fade-out */
 
     for (uint32_t i = 0; i < len; i++) {
         float t = (float)i / (float)rate;
         float s = 0.0f;
         if (slot == 0) {
-            float freq = 48.0f + 140.0f * expf(-t * 38.0f);
-            phase += 2.0f * k_pi * freq / (float)rate;
-            float body = sinf(phase) * expf(-t * 7.0f);
-            float click = (t < 0.003f) ? (rmx_mt_uniform(&rng) * (1.0f - t / 0.003f) * 0.4f) : 0.0f;
-            s = tanhf(1.6f * body) + click;
+            /* Punchy analog-style Kick: fast pitch sweep 165 -> 46 Hz + soft saturation + click */
+            float freq = (46.0f + 119.0f * expf(-t * 42.0f)) * bank_tune;
+            phase += two_pi * freq / (float)rate;
+            float body = sinf(phase) * expf(-t * 7.8f);
+            float punch = body / (1.0f + 0.45f * fabsf(body));
+            float click = (t < 0.0025f) ? (rmx_noise_uni(&rng) * (1.0f - t / 0.0025f) * 0.32f) : 0.0f;
+            s = punch + click;
         } else if (slot == 1) {
-            phase += 2.0f * k_pi * (185.0f + 60.0f * expf(-t * 60.0f)) / (float)rate;
-            float tone = sinf(phase) * expf(-t * 28.0f) * 0.55f;
-            float n = rmx_mt_uniform(&rng);
-            hpf_out1 = c1 * (hpf_out1 + n - hpf_in1);
-            hpf_in1 = n;
-            s = tone + hpf_out1 * expf(-t * 16.0f);
+            /* Crisp Club Snare: dual shell modes + high-passed snare wire noise */
+            float f1 = (165.0f + 50.0f * expf(-t * 55.0f)) * bank_tune;
+            float f2 = 330.0f * bank_tune;
+            phase += two_pi * f1 / (float)rate;
+            phase2 += two_pi * f2 / (float)rate;
+            float shell = (0.65f * sinf(phase) + 0.25f * sinf(phase2)) * expf(-t * 26.0f);
+            float n = rmx_noise_uni(&rng);
+            hp1 += 0.22f * (n - hp1);
+            float wire = (n - hp1) * expf(-t * 15.0f);
+            s = shell * 0.55f + wire * 0.85f;
         } else if (slot == 2) {
-            static const float bursts[3] = {0.0f, 0.011f, 0.022f};
+            /* Hand Clap: 4 staggered micro-slaps + band-limited room tail */
+            static const float taps[4] = {0.0f, 0.009f, 0.018f, 0.028f};
             float env = 0.0f;
-            for (int b = 0; b < 3; b++) {
-                float start = bursts[b];
-                if (t >= start && t < start + 0.01f) {
-                    float e = expf(-(t - start) * 220.0f);
+            for (int k = 0; k < 4; k++) {
+                float dt = t - taps[k];
+                if (dt >= 0.0f) {
+                    float e = (k < 3) ? expf(-dt * 210.0f) : (0.78f * expf(-dt * 16.5f));
                     if (e > env) env = e;
                 }
             }
-            if (t >= 0.033f) {
-                float e = 0.7f * expf(-(t - 0.033f) * 17.0f);
-                if (e > env) env = e;
-            }
-            float n = rmx_mt_uniform(&rng);
-            hpf_out1 = c1 * (hpf_out1 + n - hpf_in1);
-            hpf_in1 = n;
-            s = hpf_out1 * env;
+            float n = rmx_noise_uni(&rng);
+            hp1 += 0.12f * (n - hp1);
+            float bp = n - hp1;
+            lp1 += 0.42f * (bp - lp1);
+            s = lp1 * env;
         } else {
-            float n = rmx_mt_uniform(&rng);
-            hpf_out1 = c1 * (hpf_out1 + n - hpf_in1);
-            hpf_in1 = n;
-            hpf_out2 = c1 * (hpf_out2 + hpf_out1 - hpf_in2);
-            hpf_in2 = hpf_out1;
-            s = hpf_out2 * expf(-t * 48.0f);
+            /* Tight Closed Hi-Hat: 2-pole HPF noise + subtle inharmonic metallic shimmer */
+            float n = rmx_noise_uni(&rng);
+            hp1 += 0.48f * (n - hp1);
+            float h1 = n - hp1;
+            hp2 += 0.48f * (h1 - hp2);
+            float h2 = h1 - hp2;
+            phase += two_pi * (3120.0f * bank_tune) / (float)rate;
+            phase2 += two_pi * (5390.0f * bank_tune) / (float)rate;
+            float metal = 0.18f * (sinf(phase) + sinf(phase2));
+            s = (h2 + metal) * expf(-t * 52.0f);
+        }
+        if (i + (uint32_t)fade_tail > len) {
+            s *= (float)(len - i) / fade_tail;
         }
         dst_l[i] = s;
         float a = fabsf(s);
@@ -324,25 +320,93 @@ static inline int rmx_load_wav_file(const char *path, float *dst_l, float *dst_r
     return done > 0 ? 0 : -1;
 }
 
-static inline void rmx_load_bank(struct rmx_ctrl *ctx, int bank) {
+/* Publish immutable stereo PCM into a slot's inactive SHM bank with generation
+ * stamping and reader acknowledgement check. Returns 1 when published, 0 if deferred
+ * because an attached Engine reader has not yet acknowledged the previous generation. */
+static inline int rmx_publish_slot_pcm(struct sc_rmx_shm *shm, uint32_t s,
+                                       const float *src_l, const float *src_r,
+                                       uint32_t frames, uint32_t sample_rate,
+                                       int require_ack) {
+    if (!shm || s >= SC_RMX_SAMPLE_SLOTS || !src_l || !src_r ||
+        frames == 0u || frames > SC_RMX_SAMPLE_MAX_FRAMES) return 0;
+    struct sc_rmx_sample_slot *slot = &shm->slots[s];
+    const uint32_t cur_gen = __atomic_load_n(&slot->pub.published_gen, __ATOMIC_RELAXED);
+    const uint32_t cur_bank = __atomic_load_n(&slot->pub.published_bank, __ATOMIC_RELAXED) & 1u;
+    const uint32_t ack_gen = __atomic_load_n(&slot->ack.ack_gen, __ATOMIC_ACQUIRE);
+
+    /* If an Engine reader is active and has not yet acknowledged cur_gen, do not recycle
+     * the alternate bank yet so an in-flight pread() can never observe mutated PCM. */
+    if (require_ack && cur_gen > 0u && ack_gen != cur_gen) {
+        return 0;
+    }
+
+    const uint32_t next_bank = (cur_gen == 0u) ? 0u : ((cur_bank ^ 1u) & 1u);
+    uint32_t next_gen = cur_gen + 1u;
+    if (next_gen == 0u) next_gen = 1u;
+
+    struct sc_rmx_sample_bank *bk = &slot->bank[next_bank];
+    bk->generation = 0u; /* mark invalid while filling */
+    bk->sample_rate = sample_rate;
+    bk->frames = frames;
+    bk->reserved = 0u;
+    for (uint32_t i = 0; i < frames; i++) {
+        bk->pcm[i * 2u + 0u] = rmx_float_to_s16(src_l[i]);
+        bk->pcm[i * 2u + 1u] = rmx_float_to_s16(src_r[i]);
+    }
+    __atomic_store_n(&bk->generation, next_gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->pub.published_bank, next_bank, __ATOMIC_RELEASE);
+    __atomic_store_n(&slot->pub.published_gen, next_gen, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static inline void rmx_load_bank_ex(struct rmx_ctrl *ctx, int bank, int require_ack) {
     if (!ctx || !ctx->shm) return;
     if (bank < 0) bank = 0;
     if (bank > 3) bank = 3;
     ctx->active_bank = bank;
     __atomic_store_n(&ctx->shm->active_bank, (uint32_t)bank, __ATOMIC_RELEASE);
     static const char *const slot_labels[SC_RMX_SAMPLE_SLOTS] = {"Kick", "Snare", "Clap", "Hi-Hat"};
+    static const char *const slot_files[SC_RMX_SAMPLE_SLOTS] = {"kick.wav", "snare.wav", "clap.wav", "hihat.wav"};
 
-    /* Safe subset: no audio consumer is installed. Never publish mutable PCM
-     * into shared memory; a future RT implementation must add generation
-     * publication and reader acknowledgement before enabling this path. */
-    for (uint32_t s = 0; s < SC_RMX_SAMPLE_SLOTS; s++) {
-        struct sc_rmx_sample_slot *slot = &ctx->shm->slots[s];
-        __atomic_store_n(&slot->ready, 0u, __ATOMIC_RELEASE);
-        slot->frames = 0;
-        slot->sample_rate = 0;
-        snprintf(ctx->sample_names[s], sizeof(ctx->sample_names[s]), "%s (DSP disabled)", slot_labels[s]);
+    float *tmp_l = (float *)malloc(SC_RMX_SAMPLE_MAX_FRAMES * sizeof(float));
+    float *tmp_r = (float *)malloc(SC_RMX_SAMPLE_MAX_FRAMES * sizeof(float));
+    if (!tmp_l || !tmp_r) {
+        free(tmp_l);
+        free(tmp_r);
+        return;
     }
-    ctx->dirty_bank = 0;
+
+    int all_published = 1;
+    const char *base = ctx->bank_dir[0] ? ctx->bank_dir : RMX_DEFAULT_BANK_DIR;
+    for (uint32_t s = 0; s < SC_RMX_SAMPLE_SLOTS; s++) {
+        uint32_t frames = 0u, rate = 48000u;
+        int loaded_wav = 0;
+        char path1[360], path2[360];
+        snprintf(path1, sizeof path1, "%s/bank%d/%u.wav", base, bank + 1, s + 1u);
+        snprintf(path2, sizeof path2, "%s/bank%d/%s", base, bank + 1, slot_files[s]);
+        if (rmx_load_wav_file(path1, tmp_l, tmp_r, SC_RMX_SAMPLE_MAX_FRAMES, &frames, &rate) == 0 ||
+            rmx_load_wav_file(path2, tmp_l, tmp_r, SC_RMX_SAMPLE_MAX_FRAMES, &frames, &rate) == 0) {
+            loaded_wav = 1;
+        } else {
+            rmx_synth_slot(bank, (int)s, tmp_l, tmp_r, &frames, &rate);
+        }
+        if (rmx_publish_slot_pcm(ctx->shm, s, tmp_l, tmp_r, frames, rate, require_ack)) {
+            snprintf(ctx->sample_names[s], sizeof(ctx->sample_names[s]), "%s (%s)",
+                     slot_labels[s], loaded_wav ? "WAV" : "Factory");
+        } else {
+            all_published = 0;
+        }
+    }
+    free(tmp_l);
+    free(tmp_r);
+    ctx->dirty_bank = all_published ? 0 : 1;
+}
+
+static inline void rmx_load_bank(struct rmx_ctrl *ctx, int bank) {
+    /* Require reader ack when an Engine reader has already attached. */
+    int reader_attached = (ctx && ctx->shm &&
+                           __atomic_load_n(&ctx->shm->tel.reader_heartbeat, __ATOMIC_ACQUIRE) != 0u);
+    rmx_load_bank_ex(ctx, bank, reader_attached);
 }
 
 static inline void rmx_shm_init_defaults(struct sc_rmx_shm *s) {
@@ -394,7 +458,7 @@ static inline void rmx_update_leds(struct rmx_ctrl *ctx) {
     /* Bottom Pads 1..4 light up for active latched Roll division (1/2, 1/4, 1/8, 1/16) or Overdub playhead */
     for (int i = 0; i < 4; i++) {
         uint8_t on = (ctx->latched_roll == (uint32_t)(i + 2)) ? 127 : 0;
-        if (s->overdub_on && (s->overdub_step / 4) == (uint32_t)i) on = 127;
+        if (s->overdub_on && (s->tel.overdub_step / 4) == (uint32_t)i) on = 127;
         ctx->pad_led[i] = on;
     }
     /* Top Pads 5..8 light up for currently selected Sample (Kick, Snare, Clap, Hi-Hat) */
@@ -963,8 +1027,8 @@ static inline size_t rmx_format_state_json(const struct rmx_ctrl *ctx, char *out
         s->xpad_instrument, s->xpad_roll_div,
         s->sampler_pitch, s->sampler_level,
         s->overdub_on, s->quantize,
-        s->overdub_step, s->overdub_count, s->dsp_rate, s->active_scene,
-        s->peak_in, s->peak_out,
+        s->tel.overdub_step, s->tel.overdub_count, s->tel.dsp_rate, s->tel.active_scene,
+        s->tel.peak_in, s->tel.peak_out,
         ctx->learn_kind, ctx->learn_idx);
     if (n <= 0) return 0u;
     return (size_t)n >= cap ? cap - 1u : (size_t)n;

@@ -715,9 +715,7 @@ static void handle_http_client(int cfd, struct rmx_ctrl *ctx, uint64_t t_ms) {
         struct sc_rmx_shm *s = ctx->shm;
         __atomic_store_n(&s->connected, 1u, __ATOMIC_RELEASE);
         if (query_param(qs, "enabled", val, sizeof(val)) == 0) {
-            (void)val;
-            /* Safe subset: the Engine DSP hook is deliberately absent. */
-            s->enabled = 0u;
+            __atomic_store_n(&s->enabled, atoi(val) ? 1u : 0u, __ATOMIC_RELEASE);
         }
         if (query_param(qs, "knobPreset", val, sizeof(val)) == 0) {
             int kp = atoi(val);
@@ -835,9 +833,13 @@ int main(int argc, char **argv) {
     struct rmx_ctrl ctx;
     rmx_ctrl_init(&ctx, (struct sc_rmx_shm *)mapped, conf_path, bank_dir);
     (void)rmx_config_load(&ctx);
-    /* Never inherit an old config's audio-enable bit while this safe subset has
-     * no Engine consumer. A future DSP implementation must add its own gate. */
-    __atomic_store_n(&ctx.shm->enabled, 0u, __ATOMIC_RELEASE);
+    /* Always boot with neutral audio controls (Scene=0, Isolator=flat, Roll=OFF) so
+     * enabling RMX audio never causes an unexpected level jump. */
+    ctx.shm->scene_knob = 0.0f;
+    ctx.shm->band_knob[0] = ctx.shm->band_knob[1] = ctx.shm->band_knob[2] = 0.5f;
+    ctx.shm->xpad_roll_div = SC_RMX_ROLL_OFF;
+    __atomic_store_n(&ctx.shm->producer_pid, (uint32_t)getpid(), __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx.shm->heartbeat, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ctx.shm->connected, 1u, __ATOMIC_RELEASE); /* live for UI even before USB plug */
 
     struct alsa_seq_state seq;
@@ -887,6 +889,15 @@ int main(int argc, char **argv) {
         else { struct timespec ts = {0, 50000000L}; nanosleep(&ts, NULL); }
 
         uint64_t t_ms = now_ms();
+        __atomic_add_fetch(&ctx.shm->heartbeat, 1u, __ATOMIC_RELEASE);
+
+        if (ctx.dirty_bank) {
+            if (!ctx.dirty_bank_since_ms) ctx.dirty_bank_since_ms = t_ms;
+            /* Enforce reader ack while Engine is alive; fall back after 250 ms if Engine is absent. */
+            int need_ack = ((t_ms - ctx.dirty_bank_since_ms) < 250ULL);
+            rmx_load_bank_ex(&ctx, ctx.active_bank, need_ack);
+            if (!ctx.dirty_bank) ctx.dirty_bank_since_ms = 0ULL;
+        }
 
         if (!use_rawmidi) {
             if (seq.fd < 0 && (t_ms - seq.last_scan_ms) >= 1500ULL) {
@@ -934,13 +945,16 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Clean shutdown: zero held FX and connected flag, keep SHM mapping valid */
-    rmx_on_usb_disconnect(&ctx);
-    __atomic_store_n(&ctx.shm->connected, 0u, __ATOMIC_RELEASE);
+    /* Clean shutdown: persist user's enabled preference before failing closed in SHM */
     (void)rmx_config_save(&ctx);
+    rmx_on_usb_disconnect(&ctx);
+    __atomic_store_n(&ctx.shm->enabled, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx.shm->connected, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx.shm->producer_pid, 0u, __ATOMIC_RELEASE);
     seq_close(&seq);
     rawmidi_close(&rmidi, NULL);
     if (http_fd >= 0) close(http_fd);
     munmap(mapped, sizeof(struct sc_rmx_shm));
+    unlink(shm_path);
     return 0;
 }

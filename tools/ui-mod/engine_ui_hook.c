@@ -85,6 +85,8 @@
 #include "mixer_inputs.h"
 #include "mod_sound.h"
 #include "mod_sound_reader.h"
+#include "rmx_dsp.h"
+#include "rmx_reader.h"
 #include "trackgain.h"
 #include "pioneer_ms.h"
 #include "live_tap.h"
@@ -2824,6 +2826,15 @@ static const char *mod_sound_dir = "/run/enginex/mod-sound"; // pkg/mods/sound.g
 static const char *cue_volume;
 static uintptr_t cue_volume_vtable;
 static void mod_sound_poll(void);
+
+// Opt-in Akai LPD8 RMX FX & micro-sampler (rmx_dsp.h, rmx_reader.h): NULL while unused,
+// so the audio thread performs one acquire load and the hook locks 0 KB of static RAM.
+static struct sc_rmx_rt *rmx_audio;
+static struct sc_rmx_rt *rmx_audio_memory; // allocated lazily via sc_mem_take() when SHM appears
+static int rmx_audio_runs;
+static int rmx_limit;
+static const char *rmx_shm_path = SC_RMX_SHM_PATH; // tests point it elsewhere
+static void rmx_audio_poll(void);
 static unsigned sfx_ticks; // output blocks so far; a deck that was not read for SFX_STOOD_STILL of them (about 0.2 s) stood still
 enum { SFX_STOOD_STILL = 40, STEMS_COMING = 1 };
 static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // #513, see stems_ahead and stems_look. NULL: not this Engine
@@ -4775,6 +4786,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     track_gain_poll();
     song_sound_poll();
     mod_sound_poll();
+    rmx_audio_poll();
     ag_knobs_look();
     xrun_publish_once();
     mi_journal(mono_ms_now()); /* #506 */
@@ -7697,6 +7709,19 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
             oeq_limit[p] = ran || master_oeq[p].running || (oeq_limit[p] && master_lim[p].env > 0.0f);
         }
     }
+    // Opt-in Akai LPD8 RMX FX & micro-sampler (rmx_dsp.h), ahead of the master limiter.
+    // NULL while the rmx-lpd8 daemon is absent (one acquire load); bit-exact bypass when idle/disabled.
+    {
+        struct sc_rmx_rt *rmx = __atomic_load_n(&rmx_audio, __ATOMIC_ACQUIRE);
+        if (rmx && out && frames > 0 && out_channels > 0) {
+            const unsigned rmx_rate = __atomic_load_n(&cfx_render_rate, __ATOMIC_RELAXED);
+            const unsigned r = rmx_rate ? rmx_rate : rmx->rate ? rmx->rate : rate;
+            const int rmx_ran = sc_rmx_dsp_planar(rmx, out[0], out_channels > 1 ? out[1] : NULL, (unsigned)frames, r);
+            rmx_limit = rmx_ran || (rmx_limit && master_lim[0].env > 0.0f);
+        } else {
+            rmx_limit = rmx_limit && master_lim[0].env > 0.0f;
+        }
+    }
     int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
     // While a PRIME 4 hands CH3 over (mixer_inputs.h) the master gets 14 dB on its way out. Auto-Gain ahead of that would only press it into the
     // limiter there: 7 dB of it, all the time. It rests, and changes over in the same silence.
@@ -7726,7 +7751,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
                 sc_gain_planar(g, out[ch], r, (unsigned)frames);
             }
             const int loud = phones && ch == phones * 2 && hp_gain_block(phones, out[ch], r, (unsigned)frames, rate);
-            if (!lim_all && !boosted && !loud && !(ch < 4 && oeq_limit[ch / 2])) continue;
+            if (!lim_all && !boosted && !loud && !(ch < 4 && oeq_limit[ch / 2]) && !(ch == 0 && rmx_limit)) continue;
             sc_lim_set_rate(&master_lim[ch / 2], rate);
             sc_lim_planar(&master_lim[ch / 2], out[ch], r, (unsigned)frames);
         }
@@ -12926,6 +12951,46 @@ static void mod_sound_poll(void) {
     }
     __atomic_store_n(&mod_sound_runs, 1, __ATOMIC_RELEASE);
     if (!start_thread_arg(mod_sound_reader, NULL)) __atomic_store_n(&mod_sound_runs, 0, __ATOMIC_RELEASE); // again in a second
+}
+
+/* Non-RT reader for opt-in rmx-lpd8 SHM (rmx_reader.h): zero mmap, pread/pwrite only,
+ * fails closed immediately on daemon exit/crash and exits cleanly when SHM is gone. */
+static void *rmx_audio_reader(void *arg) {
+    (void)arg;
+    struct sc_rmx_rt *s = rmx_audio_memory;
+    struct sc_rmx_reader rd;
+    sc_rmx_reader_init(&rd);
+    prctl(PR_SET_NAME, "enginex-rmx", 0, 0, 0);
+    __atomic_store_n(&rmx_audio, s, __ATOMIC_RELEASE);
+    for (;;) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        const uint64_t now = (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+        if (!sc_rmx_reader_step(&rd, s, rmx_shm_path, now)) break;
+        struct timespec slp = {0, (long)SC_RMX_POLL_MS * 1000000L};
+        nanosleep(&slp, NULL);
+    }
+    sc_rmx_fail_closed(s);
+    sc_rmx_reader_close(&rd);
+    __atomic_store_n(&rmx_audio, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&rmx_audio_runs, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+/* Settings-thread poll: one stat() while rmx-lpd8 is absent (0 bytes taken, 0 threads). */
+static void rmx_audio_poll(void) {
+    static int said;
+    struct stat st;
+    if (!hf_on(HF_DSP_GUARDS) || __atomic_load_n(&rmx_audio_runs, __ATOMIC_ACQUIRE)) return;
+    if (!rmx_shm_path || !rmx_shm_path[0] || stat(rmx_shm_path, &st) != 0 ||
+        !S_ISREG(st.st_mode) || (size_t)st.st_size < sizeof(struct sc_rmx_shm)) return;
+    if (!rmx_audio_memory) {
+        struct sc_rmx_rt *s = (struct sc_rmx_rt *)sc_mem_take(sizeof *s, "RMX audio DSP", &said);
+        if (!s) return;
+        sc_rmx_rt_init(s);
+        rmx_audio_memory = s;
+    }
+    __atomic_store_n(&rmx_audio_runs, 1, __ATOMIC_RELEASE);
+    if (!start_thread_arg(rmx_audio_reader, NULL)) __atomic_store_n(&rmx_audio_runs, 0, __ATOMIC_RELEASE);
 }
 
 /* What install_track_gain did. */

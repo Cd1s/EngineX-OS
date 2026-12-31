@@ -189,12 +189,45 @@ static void test_learn_config_wav_and_clock(void) {
     assert(strcmp(src, "local") == 0);
 }
 
-static void test_safe_sample_publication(void) {
+static void test_immutable_bank_publication_and_ack(void) {
     rmx_ctrl_init(&ctx, &shm, "/tmp/test_rmx_safe.json", "/tmp/nonexistent_rmx_banks");
+    assert(shm.version == SC_RMX_SHM_VERSION);
     for (unsigned i = 0; i < SC_RMX_SAMPLE_SLOTS; i++) {
-        assert(shm.slots[i].ready == 0u);
-        assert(shm.slots[i].frames == 0u);
-        assert(strstr(ctx.sample_names[i], "DSP disabled") != NULL);
+        assert(shm.slots[i].pub.published_gen == 1u);
+        assert(shm.slots[i].pub.published_bank == 0u);
+        assert(shm.slots[i].bank[0].generation == 1u);
+        assert(shm.slots[i].bank[0].sample_rate == 48000u);
+        assert(shm.slots[i].bank[0].frames > 1000u);
+        assert(strstr(ctx.sample_names[i], "(Factory)") != NULL);
+        /* Verify clean-room synth produces non-zero audio */
+        int32_t peak = 0;
+        for (uint32_t f = 0; f < shm.slots[i].bank[0].frames * 2u; f++) {
+            int32_t v = abs((int)shm.slots[i].bank[0].pcm[f]);
+            if (v > peak) peak = v;
+        }
+        assert(peak > 10000);
+    }
+
+    /* When an Engine reader is attached (reader_heartbeat > 0), switching banks before
+     * reader acknowledgement must defer instead of mutating an unacknowledged bank. */
+    shm.tel.reader_heartbeat = 1u;
+    rmx_load_bank(&ctx, 1);
+    assert(ctx.dirty_bank == 1);
+    assert(shm.slots[0].pub.published_gen == 1u);
+    assert(shm.slots[0].pub.published_bank == 0u);
+
+    /* Once reader acknowledges generation 1, bank reload publishes into alternate bank 1 */
+    for (unsigned i = 0; i < SC_RMX_SAMPLE_SLOTS; i++) {
+        shm.slots[i].ack.ack_bank = 0u;
+        shm.slots[i].ack.ack_gen = 1u;
+    }
+    rmx_load_bank(&ctx, 1);
+    assert(ctx.dirty_bank == 0);
+    for (unsigned i = 0; i < SC_RMX_SAMPLE_SLOTS; i++) {
+        assert(shm.slots[i].pub.published_gen == 2u);
+        assert(shm.slots[i].pub.published_bank == 1u);
+        assert(shm.slots[i].bank[1].generation == 2u);
+        assert(shm.slots[i].bank[0].generation == 1u); /* bank 0 stayed immutable */
     }
     unlink("/tmp/test_rmx_safe.json");
 }
@@ -231,7 +264,7 @@ int main(void) {
     test_knobs_mk1_and_mk2();
     test_pads_and_selector_cc();
     test_learn_config_wav_and_clock();
-    test_safe_sample_publication();
+    test_immutable_bank_publication_and_ack();
     test_json_escaping_and_wav_guards();
     printf("test_enginex_rmxd: ALL TESTS PASSED\n");
     return 0;

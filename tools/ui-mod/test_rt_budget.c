@@ -62,6 +62,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "mixer_inputs.h"
 #include "mod_sound.h"
 #include "pioneer_fx.h"
+#include "rmx_dsp.h"
 #include "color_fx_route.h" /* cfx_type_style: once per channel-knob block in hook_cfx_process */
 
 /* Match the hook's maxima for master output and selector effects. Large buffers and
@@ -519,6 +520,70 @@ int main(void)
     failures += auto_mix_eq_blocks(2, "auto-mix-eq-4-decks", 32);
     failures += auto_mix_eq_blocks(SC_AM_CHANNELS, "auto-mix-eq-4-decks-8ch", 20);
     failures += mic_fx_blocks();
+    {
+        static struct sc_rmx_rt rmx_rt;
+        static struct sc_rmx_echo_buf rmx_echo;
+        static struct sc_pioneer_fx rmx_pfx_banks[2];
+        sc_rmx_rt_init(&rmx_rt);
+        resident(&rmx_rt, sizeof rmx_rt);
+        resident(&rmx_echo, sizeof rmx_echo);
+        resident(rmx_pfx_banks, sizeof rmx_pfx_banks);
+        rmx_rt.pfx.bank = rmx_pfx_banks;
+        __atomic_store_n(&rmx_rt.pfx.bank_state[0], SC_PFX_READY, __ATOMIC_RELEASE);
+        __atomic_store_n(&rmx_rt.pfx.bank_state[1], SC_PFX_READY, __ATOMIC_RELEASE);
+        __atomic_store_n(&rmx_rt.echo_buf, &rmx_echo, __ATOMIC_RELEASE);
+        for (unsigned s = 0; s < SC_RMX_SAMPLE_SLOTS; s++) {
+            rmx_rt.slots[s].bank[0].generation = 1u;
+            rmx_rt.slots[s].bank[0].sample_rate = 48000u;
+            rmx_rt.slots[s].bank[0].frames = 8192u;
+            for (unsigned i = 0; i < 8192u * 2u; i++) rmx_rt.slots[s].bank[0].pcm[i] = (int16_t)((i & 63u) * 200);
+        }
+        struct sc_rmx_ctrl_snap snap;
+        memset(&snap, 0, sizeof snap);
+        snap.active = 1u;
+        snap.bpm = 128.0f;
+        snap.quantize = 1u;
+        snap.source_input = 1u;
+        snap.source_xpad = 1u;
+        snap.band_knob[0] = 0.25f;
+        snap.band_knob[1] = 0.75f;
+        snap.band_knob[2] = 0.6f;
+        snap.scene_knob = 0.75f;
+        snap.subparam_time = 0.4f;
+        snap.subparam_res = 0.6f;
+        snap.sampler_pitch = 1.0f;
+        snap.sampler_level = 0.9f;
+        snap.xpad_roll_div = SC_RMX_ROLL_1_16;
+        const unsigned rmx_frames = 256u;
+        const uint64_t rmx_budget = (uint64_t)rmx_frames * 1000000000u / 96000u;
+        uint64_t rmx_best[BLOCKS], rmx_max = 0;
+        unsigned rmx_misses = 0;
+        for (unsigned b = 0; b < BLOCKS; b++) rmx_best[b] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; pass++) {
+            for (unsigned b = 0; b < BLOCKS; b++) {
+                snap.scene_type = (b / 16u) % SC_RMX_SCENE_COUNT;
+                snap.trig_seq[b & 3u]++;
+                snap.trig_vel[b & 3u] = 0.9f;
+                sc_rmx_rt_publish_ctrl(&rmx_rt, &snap);
+                for (unsigned i = 0; i < rmx_frames; i++) {
+                    samples[0][0][i] = dry[0][i];
+                    samples[0][1][i] = dry[1][i];
+                }
+                uint64_t t0 = now_ns();
+                int ran = sc_rmx_dsp_planar(&rmx_rt, samples[0][0], samples[0][1], rmx_frames, 48000u);
+                uint64_t dt = now_ns() - t0;
+                assert(ran == 1);
+                if (dt < rmx_best[b]) rmx_best[b] = dt;
+                observed = samples[0][0][0];
+            }
+        }
+        for (unsigned b = 0; b < BLOCKS; b++) {
+            if (rmx_best[b] > rmx_max) rmx_max = rmx_best[b];
+            rmx_misses += rmx_best[b] > rmx_budget;
+        }
+        report("rmx-dsp-active", rmx_frames, 0, rmx_budget, rmx_max, rmx_misses);
+        failures += rmx_misses;
+    }
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {

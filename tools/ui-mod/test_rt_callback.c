@@ -1097,6 +1097,36 @@ int main(int argc, char **argv) {
     oeq_pairs = 2; /* #511 Output EQ on Main and Booth, every band turned */
     for (int b = 0; b < SC_OEQ_BANDS; b++) { float g = sc_oeq_db(b == 1 ? -6 : 9); memcpy(&oeq_gain_bits[b], &g, sizeof g); }
     rt_mods_init();
+    static struct sc_rmx_rt rt_rmx;
+    static struct sc_rmx_echo_buf rt_rmx_echo;
+    sc_rmx_rt_init(&rt_rmx);
+    __atomic_store_n(&rt_rmx.echo_buf, &rt_rmx_echo, __ATOMIC_RELEASE);
+    assert(sc_pfx_instance_prepare(&rt_rmx.pfx) == 1);
+    rt_rmx.slots[0].bank[0].generation = 1u;
+    rt_rmx.slots[0].bank[0].sample_rate = 48000u;
+    rt_rmx.slots[0].bank[0].frames = 4096u;
+    for (unsigned i = 0; i < 4096u * 2u; i++) rt_rmx.slots[0].bank[0].pcm[i] = (int16_t)(8000.0f * wave[i & (WAVE - 1)]);
+    {
+        struct sc_rmx_ctrl_snap rsnap;
+        memset(&rsnap, 0, sizeof rsnap);
+        rsnap.active = 1u;
+        rsnap.bpm = 128.0f;
+        rsnap.quantize = 1u;
+        rsnap.source_input = 1u;
+        rsnap.source_xpad = 1u;
+        rsnap.band_knob[0] = 0.3f;
+        rsnap.band_knob[1] = 0.5f;
+        rsnap.band_knob[2] = 0.7f;
+        rsnap.scene_type = SC_RMX_SCENE_ECHO;
+        rsnap.scene_knob = 0.6f;
+        rsnap.subparam_time = 0.4f;
+        rsnap.subparam_res = 0.5f;
+        rsnap.sampler_pitch = 1.0f;
+        rsnap.sampler_level = 0.8f;
+        rsnap.xpad_roll_div = SC_RMX_ROLL_1_8;
+        sc_rmx_rt_publish_ctrl(&rt_rmx, &rsnap);
+    }
+    __atomic_store_n(&rmx_audio, &rt_rmx, __ATOMIC_RELEASE);
     hp_pair = 2; /* #540 Headphone Gain on the third pair, +10 dB */
     { const float loud = sc_oeq_db(10); memcpy(&hp_gain_bits, &loud, sizeof loud); }
     micfx_next = rt_mixer;
@@ -1285,6 +1315,8 @@ int main(int argc, char **argv) {
     assert(bt_render == 48000 && bt_idle < BT_IDLE && bt_rates_seen == 7); /* all three Bluetooth paths ran */
     assert(rt_mic_wet); /* and so did the Mic FX */
     assert(rt_mods_played > blocks && rt_sound.mod[0].starved > 10 && rt_sound.lim.rate == 48000); /* and the Mods */
+    assert(__atomic_load_n(&rt_rmx.tel_dsp_rate, __ATOMIC_RELAXED) > 0u); /* and RMX DSP */
+    __atomic_store_n(&rmx_audio, NULL, __ATOMIC_RELEASE);
 #if !defined(__aarch64__)
     assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks && rt_sfx_as_one > rt_sfx_blocks / 4); /* and the Stems FX */
     stem_fx_settings(0);
