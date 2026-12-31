@@ -945,12 +945,12 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Clean shutdown: fail closed immediately and unlink SHM so Engine worker exits cleanly */
+    /* Clean shutdown: persist user's enabled preference before failing closed in SHM */
+    (void)rmx_config_save(&ctx);
     rmx_on_usb_disconnect(&ctx);
     __atomic_store_n(&ctx.shm->enabled, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ctx.shm->connected, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ctx.shm->producer_pid, 0u, __ATOMIC_RELEASE);
-    (void)rmx_config_save(&ctx);
     seq_close(&seq);
     rawmidi_close(&rmidi, NULL);
     if (http_fd >= 0) close(http_fd);
