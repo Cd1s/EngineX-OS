@@ -1870,7 +1870,40 @@ def case_view():
     view_both("after the search")
 
 
-CASES = {"view": case_view, "viewprofile": case_viewprofile, "viewone": case_viewone, "fallback": case_fallback, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
+def case_settingssearch():
+    """Finds stock and EngineX Settings on the unit, jumps to rows, and checks the portrait layout too (#617)."""
+    js("PlanckGUI.views.controlCenter.open()")
+    button = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchButton' && shown(o)).length"), lambda n: n > 0, 15)
+    check(button > 0, "Settings search button is visible")
+    overlap = js("(() => { const b = find(o => o.objectName === 'EngineX_SettingsSearchButton')[0]; return find(o => o.objectName === 'ControlCenter_SubTab').some(o => { const x=box(b), y=box(o); return x.x < y.x+y.w && x.x+x.w > y.x && x.y < y.y+y.h && x.y+x.h > y.y }) })()")
+    check(not overlap, "Settings search button does not overlap a tab")
+    shot("%s-settings-search-btn" % a.board)
+    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchButton')[0])")
+    opened = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length"), lambda n: n > 0, 10)
+    total = js("root.scSearchAll.length")
+    has_stock = js("root.scSearchAll.some(x => x.title === 'Default Speed Range')")
+    has_enginex = js("root.scSearchAll.some(x => /Stems|Track Gain/i.test(x.title))")
+    check(opened > 0 and total >= 30 and has_stock and has_enginex, "Settings search indexes stock and EngineX rows", [total, has_stock, has_enginex])
+    js("find(o => o.objectName === 'EngineX_SettingsSearchInput')[0].text = 'Default Speed Range'")
+    result = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchResult' && String(o.text).indexOf('Default Speed Range') >= 0).length"), lambda n: n > 0, 10)
+    check(result > 0, "Settings search finds the stock Default Speed Range row")
+    shot("%s-settings-search-results" % a.board)
+    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchResult' && String(o.text).indexOf('Default Speed Range') >= 0)[0])")
+    jumped = until(lambda: js("find(o => o.objectName === 'Preferences_Entry' && String(o.text) === 'Default Speed Range' && shown(o)).length"), lambda n: n > 0, 10)
+    highlighted = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchHighlight' && shown(o)).length"), lambda n: n > 0, 5)
+    check(not js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length") and jumped > 0 and highlighted > 0, "Settings search jumps and highlights the stock row")
+    shot("%s-settings-search-jump" % a.board)
+    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchButton')[0])")
+    js("find(o => o.objectName === 'EngineX_SettingsSearchInput')[0].text = 'Stems'")
+    result = until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchResult').length"), lambda n: n > 0, 10)
+    check(result > 0, "Settings search finds EngineX Stems rows")
+    js("tap(find(o => o.objectName === 'EngineX_SettingsSearchResult')[0])")
+    check(until(lambda: js("find(o => o.objectName === 'EngineX_SettingsSearchOverlay' && shown(o)).length"), lambda n: n == 0, 5) == 0, "Settings search closes after EngineX jump")
+    js("PlanckGUI.views.controlCenter.close()")
+    check(until(lambda: js("PlanckGUI.views.controlCenter.isOpen ? 1 : 0"), lambda n: n == 0, 5) == 0, "Control Center closes after Settings search")
+
+
+CASES = {"settingssearch": case_settingssearch, "view": case_view, "viewprofile": case_viewprofile, "viewone": case_viewone, "fallback": case_fallback, "cues": case_cues, "cuesback": case_cuesback, "cuessame": case_cuessame, "cuesfile": case_cuesfile, "cuesshift": case_cuesshift, "cuesoff": case_cuesoff, "cueslist": case_cueslist, "cuesgw": case_cuesgw,
          "cuesold": case_cuesold, "gain": case_gain, "rows": case_rows, "plain": case_plain, "version": case_version, "encrypted": case_encrypted,
          "small": case_small, "marks": case_marks, "loads": case_loads, "elsewhere": case_elsewhere, "player": case_player, "twins": case_twins,
          "soak": case_soak, "delete": case_delete, "deletelists": case_deletelists, "deleteplanted": case_deleteplanted}
