@@ -1,0 +1,29 @@
+{
+  "id": "enginex-remote-pro",
+  "name": "EngineX Remote Pro",
+  "version": "1.3.0",
+  "author": "JaviLabarumDJ",
+  "category": "network",
+  "description": "Full remote control bridge, AutoMix DJ queue (USB/SSD + Streaming), and authentic Denon Engine OS Booth Screen Lock with 1-tap Control Center tile.",
+  "license": "GPL-3.0-or-later",
+  "minEngineVersion": "5.4.0",
+  "qmlFiles": {
+    "ControlCenterBlend.qml": "Skins/Embedded/Views/ControlCenter/ControlCenterBlend.qml",
+    "RemoteBridge.qml": "EngineXMods/enginex-remote-pro/RemoteBridge.qml",
+    "ScreenLockOverlay.qml": "EngineXMods/enginex-remote-pro/ScreenLockOverlay.qml",
+    "Tile.qml": "EngineXMods/enginex-remote-pro/Tile.qml",
+    "LockTile.qml": "EngineXMods/enginex-remote-pro/LockTile.qml",
+    "Panel.qml": "EngineXMods/enginex-remote-pro/Panel.qml"
+  },
+  "controlCenterTiles": [
+    {
+      "file": "Tile.qml",
+      "order": 15
+    },
+    {
+      "file": "LockTile.qml",
+      "order": 16
+    }
+  ],
+  "script": "start.sh"
+}
