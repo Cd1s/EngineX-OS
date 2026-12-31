@@ -7023,6 +7023,7 @@ SERVICES_MAIN = """
 	property var scLanStemsInfo: null
 	property string scLanStems: ""
 	property double scStemsFallbackSeen: 0
+	property bool scSettingsSearchIndexing: false
 	function scLanStemsLine(st, lang) {
 		void lang
 		const host = st && st.online ? String(st.hostname || st.endpoint || "") : ""
@@ -15596,7 +15597,144 @@ SLIDER_ROW_STEPS = """        sourceComponent: entry.scSteps ? scStepsItem : scN
             width: 142
 """
 
-# #453 (UI Scale, long translations): the sub-tab bar of Profile and Settings. Stock sizes each tab to its label plus 64 px and lets a
+SETTINGS_SEARCH_CC = """    property bool scSearchOpen: false
+    property string scSearchQuery: ""
+    property var scSearchAll: []
+    property var scSearchMatches: []
+    property var scPendingJump: null
+
+    function scMainCount() { return tabs && typeof tabs.count === "number" ? tabs.count : 0 }
+    function scMainLabel(i) { const t = tabs && typeof tabs.get === "function" ? tabs.get(i) : null; return t ? String(t.display || t.text || "") : "" }
+    function scFindPrefs(o, seen, depth) {
+        if (!o || depth > 8) return null
+        seen = seen || []
+        if (seen.indexOf(o) >= 0) return null
+        seen.push(o)
+        if (typeof o.scTabCount === "function" && typeof o.scSelectIndex === "function" && typeof o.scPageAt === "function") return o
+        const kids = []
+        if (o.children) for (let i = 0; i < o.children.length; ++i) kids.push(o.children[i])
+        if (o.contentItem && kids.indexOf(o.contentItem) < 0) kids.push(o.contentItem)
+        for (const k of kids) { const hit = scFindPrefs(k, seen, depth + 1); if (hit) return hit }
+        return null
+    }
+    function scWalkSettings(o, section, out, main, mainLabel, sub, subLabel, flick, pref, seen, depth) {
+        if (!o || depth > 14 || o.visible === false || o.opacity === 0) return
+        seen = seen || []
+        if (seen.indexOf(o) >= 0) return
+        seen.push(o)
+        let sec = section
+        if (typeof o.label === "string" && o.label.trim() !== "") sec = o.label.trim()
+        if (o.objectName === "Preferences_Entry") {
+            const title = String(o.text || "").trim()
+            if (title && !out.some(x => x.row === o)) {
+                const path = root.scT(mainLabel) + " › " + root.scT(subLabel) + (sec ? " › " + root.scT(sec) : "")
+                out.push({title: title, section: sec, mainTab: main, mainLabel: mainLabel, subIndex: sub, subLabel: subLabel, path: path, row: o, flickable: flick, prefView: pref, haystack: (title + " " + sec + " " + root.scT(sec) + " " + mainLabel + " " + root.scT(mainLabel) + " " + subLabel + " " + root.scT(subLabel)).toLowerCase()})
+            }
+        }
+        const kids = []
+        if (o.children) for (let i = 0; i < o.children.length; ++i) kids.push(o.children[i])
+        if (o.contentItem && kids.indexOf(o.contentItem) < 0) kids.push(o.contentItem)
+        for (const k of kids) scWalkSettings(k, sec, out, main, mainLabel, sub, subLabel, flick, pref, seen, depth + 1)
+    }
+    function scCollectSettings() {
+        const out = [], oldMain = tabBar.currentIndex, oldSubs = []
+        root.scSettingsSearchIndexing = true
+        try {
+            for (let m = 0; m < scMainCount(); ++m) {
+                const page = stackRepeater.itemAt(m), pref = scFindPrefs(page, [], 0)
+                if (!pref) continue
+                oldSubs.push({pref: pref, index: typeof pref.scCurrentIndex === "function" ? pref.scCurrentIndex() : 0})
+                tabBar.currentIndex = m
+                if (typeof pref.scPrebuildAll === "function") pref.scPrebuildAll()
+                for (let s = 0; s < pref.scTabCount(); ++s) {
+                    pref.scSelectIndex(s)
+                    const flick = pref.scPageAt(s), label = pref.scTabLabel(s)
+                    if (flick) scWalkSettings(flick.contentItem || flick, "", out, m, scMainLabel(m), s, label, flick, pref, [], 0)
+                }
+            }
+        } finally {
+            for (const old of oldSubs) old.pref.scSelectIndex(old.index)
+            tabBar.currentIndex = oldMain
+            root.scSettingsSearchIndexing = false
+        }
+        scSearchAll = out
+        return out
+    }
+    function scFilterSettings(items, query) {
+        const q = String(query || "").trim().toLowerCase(), tokens = q ? q.split(/\\s+/) : []
+        if (!tokens.length) return items || []
+        const found = (items || []).filter(x => tokens.every(t => x.haystack.indexOf(t) >= 0))
+        return found.map((x, i) => ({x:x, rank:x.title.toLowerCase().indexOf(q) === 0 ? 0 : tokens.every(t => x.title.toLowerCase().indexOf(t) >= 0) ? 1 : 2, i:i})).sort((a,b) => a.rank - b.rank || a.i - b.i).map(x => x.x)
+    }
+    function scCloseSettingsSearch() { scSearchOpen = false; scSearchQuery = ""; if (scSearchInput) scSearchInput.text = ""; Qt.inputMethod.hide() }
+    function scOpenSettingsSearch() { scSearchAll = scCollectSettings(); scSearchMatches = scSearchAll; scSearchOpen = true; Qt.callLater(function() { scSearchInput.forceActiveFocus() }) }
+    function scJumpToSetting(item) {
+        scCloseSettingsSearch(); scPendingJump = item; selectTab(scMainLabel(item.mainTab)); if (item.prefView) item.prefView.scSelectIndex(item.subIndex)
+        if (scJumpTimer) scJumpTimer.restart()
+    }
+
+"""
+# #453 (UI Scale, long translations): the sub-tab bar of Profile and Settings.# Stock sizes each tab to its label plus 64 px and lets a
+
+SETTINGS_SEARCH_OVERLAY = """    Rectangle {
+        id: scSettingsSearchButton
+        objectName: "EngineX_SettingsSearchButton"
+        x: 0; y: tabBar.y + Math.round((tabBar.height - 80) / 2); z: tabBar.z + 1; width: 80; height: 80
+        color: Style.surface02Color
+        visible: PlanckGUI.views.controlCenter.isOpen
+        Canvas {
+            anchors.centerIn: parent; width: 34; height: 34
+            onPaint: { const c = getContext("2d"); c.reset(); c.strokeStyle = Style.icon01Color; c.lineWidth = 4; c.beginPath(); c.arc(13, 13, 9, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(20, 20); c.lineTo(30, 30); c.stroke() }
+        }
+        MouseArea { anchors.fill: parent; onClicked: tabView.scOpenSettingsSearch() }
+    }
+    Timer {
+        id: scJumpTimer
+        interval: 80
+        onTriggered: {
+            const item = tabView.scPendingJump
+            if (!item || !item.row || !item.flickable || !item.flickable.contentItem) return
+            const pos = item.row.mapToItem(item.flickable.contentItem, 0, 0)
+            const maxY = Math.max(0, item.flickable.contentHeight - item.flickable.height)
+            item.flickable.contentY = Math.max(0, Math.min(pos.y - 80, maxY))
+            scSearchHighlight.parent = item.flickable.contentItem
+            scSearchHighlight.x = pos.x; scSearchHighlight.y = pos.y; scSearchHighlight.width = item.row.width; scSearchHighlight.height = item.row.height
+            scSearchHighlight.visible = true; scSearchHighlight.opacity = 1; scHighlightFade.restart()
+        }
+    }
+    Rectangle {
+        id: scSearchHighlight
+        objectName: "EngineX_SettingsSearchHighlight"
+        visible: false; z: 50; color: "transparent"; border.width: 3; border.color: Style.active01Color; radius: 8
+        SequentialAnimation on opacity { id: scHighlightFade; running: false; PauseAnimation { duration: 1800 }; NumberAnimation { to: 0; duration: 400 }; ScriptAction { script: scSearchHighlight.visible = false } }
+    }
+    Rectangle {
+        id: scSettingsSearchOverlay
+        objectName: "EngineX_SettingsSearchOverlay"
+        anchors.fill: parent; z: tabBar.z + 10; visible: tabView.scSearchOpen; color: Style.surface01Color
+        MouseArea { anchors.fill: parent }
+        Row {
+            z: 2; height: 80; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; spacing: 12
+            Rectangle {
+                height: 64; width: parent.width - 132; radius: 12; color: Style.surface03Color; border.width: scSearchInput.activeFocus ? 3 : 1; border.color: scSearchInput.activeFocus ? Style.active01Color : Style.surface03Color
+                TextInput { id: scSearchInput; objectName: "EngineX_SettingsSearchInput"; anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.leftMargin: 16; anchors.topMargin: 16; anchors.bottomMargin: 16; anchors.rightMargin: 52; font: Style.fontH2; color: Style.font01Color; clip: true; inputMethodHints: Qt.ImhNoPredictiveText; onTextChanged: { tabView.scSearchQuery = text; tabView.scSearchMatches = tabView.scFilterSettings(tabView.scSearchAll, text) } }
+                Text { anchors.fill: parent; anchors.margins: 16; text: root.scT("Search settings..."); color: Style.font02Color; font: Style.fontH2; visible: !scSearchInput.text && !scSearchInput.activeFocus }
+                Item { objectName: "EngineX_SettingsSearchClear"; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: 48; height: 48; visible: !!scSearchInput.text; Text { anchors.centerIn: parent; text: "×"; font: Style.fontH2; color: Style.font01Color } MouseArea { anchors.fill: parent; onClicked: scSearchInput.text = "" } }
+            }
+            Rectangle { objectName: "EngineX_SettingsSearchClose"; width: 108; height: 64; radius: 12; color: Style.surface03Color; Text { anchors.centerIn: parent; text: root.scT("Close"); font: Style.fontH2; color: Style.font01Color } MouseArea { anchors.fill: parent; onClicked: tabView.scCloseSettingsSearch() } }
+        }
+        ListView {
+            objectName: "EngineX_SettingsSearchList"; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.topMargin: 92; anchors.bottomMargin: Qt.inputMethod.visible ? Math.min(Math.max(0, Qt.inputMethod.keyboardRectangle.height), Math.max(0, scSettingsSearchOverlay.height - 260)) : 20; anchors.leftMargin: tabView.narrow ? 24 : 88; anchors.rightMargin: tabView.narrow ? 24 : 88; clip: true; spacing: 8; model: tabView.scSearchMatches
+            delegate: Rectangle { objectName: "EngineX_SettingsSearchResult"; width: ListView.view.width; height: 82; radius: 8; color: Style.surface02Color; property var result: modelData
+                Column { anchors.fill: parent; anchors.margins: 14; spacing: 4; Text { width: parent.width; text: modelData.title; font: Style.fontH2; color: Style.font01Color; elide: Text.ElideRight }; Text { width: parent.width; text: modelData.path; font.family: Style.fontH2.family; font.pixelSize: 16; color: Style.font02Color; elide: Text.ElideRight } }
+                MouseArea { anchors.fill: parent; onClicked: tabView.scJumpToSetting(modelData) }
+            }
+        }
+        Text { anchors.centerIn: parent; text: root.scT("No matching settings"); color: Style.font02Color; font: Style.fontH2; visible: tabView.scSearchQuery.trim() !== "" && tabView.scSearchMatches.length === 0 }
+        Connections { target: PlanckGUI.views.controlCenter; function onIsOpenChanged(open) { if (!open && tabView.scSearchOpen) tabView.scCloseSettingsSearch() } }
+    }
+"""
+# Stock sizes each tab to its label plus 64 px and lets a
 # RowLayout shrink them when they do not fit; on the 800 px SYSTEM ONE a Spanish bar (and any bar at UI Scale 110 %, a 727 px canvas)
 # is wider than the screen allows and the labels ran into each other. Stock's narrow answer to two things that do not fit side by side is
 # to stack them (OverlayHeader, the tab bar): the tabs take the fewest lines whose columns (each as wide as its widest label plus 16 px,
@@ -15642,6 +15780,21 @@ PREFS_TAB_ROWS = """    property bool spreadHeader: narrow
             total += tab ? tab.implicitWidth : 0
         }
         return spreadHeader || scRows > 1 || total > tabBar.width
+    }
+    function scTabCount() { return Array.isArray(tabs) ? tabs.length : (tabs && typeof tabs.count === "number" ? tabs.count : 0) }
+    function scTabLabel(i) {
+        if (Array.isArray(tabs)) return String(tabs[i] || "")
+        const t = tabs && typeof tabs.get === "function" ? tabs.get(i) : null
+        return t ? String(t.display || t.text || "") : ""
+    }
+    function scSelectIndex(i) { tabBar.currentIndex = Math.max(0, Math.min(i, scTabCount() - 1)) }
+    function scCurrentIndex() { return tabBar.currentIndex }
+    function scPageAt(i) { return stackRepeater.itemAt(i) }
+    function scPrebuildAll() {
+        for (let i = 0; i < scTabCount(); ++i) {
+            const page = stackRepeater.itemAt(i)
+            if (page && typeof page.scBuilt === "boolean") page.scBuilt = true
+        }
     }
 """
 
@@ -20921,7 +21074,7 @@ def edits(dev: bool):
             # Keep Denon's call: it also rescans USB/SD for <PREFIX>-*-Update.img, otherwise
             # only a replug finds a stick that was in before boot (Firmware Update Mode dialog).
             ("            PlanckGUI.views.updaterController.checkForUpdates()\n",
-             "            PlanckGUI.views.updaterController.checkForUpdates()\n            root.scCheckUpdate()\n"),
+             "            if (!(typeof root !== \"undefined\" && root && root.scSettingsSearchIndexing)) { PlanckGUI.views.updaterController.checkForUpdates(); root.scCheckUpdate() }\n"),
         ],
         prefs + "Entries/OtherUpdates.qml": [
             ("model: PlanckGUI.views.updaterController.preReleaseVersionsModel\n",
@@ -21321,6 +21474,10 @@ def edits(dev: bool):
             # and spins SceneGraph forever when Demo Tracks or Sampler Content is tapped.
             ('	section.property: "typeText"\n', '	section.property: ""\n'),
         ],
+        v + "ControlCenter/ControlCenter.qml": [
+            ("    interactive: !root.messageBoxOpen && !keepFlickableInteractive && !PlanckGUI.views.outOfBoxUpdateScreenShowing\n",
+             "    interactive: !root.messageBoxOpen && !keepFlickableInteractive && !PlanckGUI.views.outOfBoxUpdateScreenShowing && !(controlCenter && controlCenter.scSearchOpen)\n"),
+        ],
         v + "ControlCenter/Tabs/ControlCenterTab.qml": [
             ("import QtQuick.Layouts 1.12\n", "import QtQuick.Layouts 1.12\nimport QtQuick.Controls 2.12\nimport Planck 1.0\nimport EngineOS.UI.Style 1.0\n"),
             ("        CCContinue {}\n", CONTINUE_TILE),
@@ -21328,6 +21485,8 @@ def edits(dev: bool):
             ('    objectName: "ControlCenter_TabContent"\n', '    objectName: "ControlCenter_TabContent"\n' + MOD_TILES_PAGE),
         ] + CC_FIT_EDITS,
         v + "ControlCenter/ControlCenterTabView.qml": [
+            ("    TabBar {\n        id: tabBar\n", SETTINGS_SEARCH_CC + "    TabBar {\n        id: tabBar\n"),
+            ("    StackLayout {\n", SETTINGS_SEARCH_OVERLAY + "    StackLayout {\n"),
             ("text: tabView.hideTabButtonLabel ? \"\" : modelData", "text: tabView.hideTabButtonLabel ? \"\" : root.scT(modelData)"),
             # Perf wave 2 (lazy_engine_rows): a page's EngineX rows are built while its tab button is held, so the tap lands on a
             # complete page; a tab chosen any other way builds them as it shows.

@@ -224,7 +224,7 @@ addEventListener('message',on);f.src='page.html?job='+job.n;document.body.append
 </script>"""
 
 
-def browse(page, jobs, parts=2):
+def browse(page, jobs, parts=2, window_width=500):
     """Runs the jobs in the page, in several browsers at once, and returns their answers in the order of the jobs."""
     for i, j in enumerate(jobs):
         j["n"] = i
@@ -264,7 +264,7 @@ def browse(page, jobs, parts=2):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(prefix="cp-", ignore_cleanup_errors=True) as d:
-        running = [subprocess.Popen([CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--password-store=basic", "--use-mock-keychain", "--window-size=500,1000",
+        running = [subprocess.Popen([CHROMIUM, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--password-store=basic", "--use-mock-keychain", f"--window-size={window_width},1000",
                                      f"--user-data-dir={d}/u{k}", "--remote-debugging-port=0", f"http://127.0.0.1:{server.server_address[1]}/run{k}.html"],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) for k in range(parts)]
         try:
@@ -471,6 +471,11 @@ class Says(unittest.TestCase):
         for a in answers:
             self.assertNotIn("error", a)
         return [(a["done"][0]["seen"], a["done"][0]["log"]) for a in answers]
+
+    def test_desktop_settings_search_button_is_visible_and_focuses_find(self):
+        jobs = [{"what": "steps", "state": [], "tasks": [{"steps": [["go", "s-music"], ["click", "#findBtn"]], "answer": "yes", "look": "[area, document.activeElement.id, getComputedStyle($('findBtn')).display]"}]}]
+        answer = browse(self.page, jobs, window_width=1280)[0]
+        self.assertEqual(answer["done"][0]["seen"], ["s-deck", "find", "inline-flex"])
 
     def test_on_air_only_while_the_stream_has_arrived(self):
         now = "[$('st3').textContent,$('airT').hidden,$('bcToggle').classList.contains('live'),$('bcDo').textContent]"

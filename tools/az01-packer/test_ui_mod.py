@@ -35524,5 +35524,32 @@ assert.equal(said.length, 2);
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class TestSettingsSearch617(unittest.TestCase):
+    def test_settings_search_patches_and_filter(self):
+        patches = bp.edits(False)
+        qml = "\n".join(str(pair) for key, values in patches.items() if key.endswith("ControlCenterTabView.qml") or key.endswith("ControlCenter.qml") or key.endswith("PreferencesTabView.qml") or key.endswith("Entries/Update.qml") for pair in values)
+        for marker in ("EngineX_SettingsSearchButton", "EngineX_SettingsSearchOverlay", "EngineX_SettingsSearchInput", "EngineX_SettingsSearchHighlight", "scSearchOpen", "scSettingsSearchIndexing"):
+            self.assertIn(marker, qml)
+        tsv = (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8")
+        self.assertIn("Search settings...\t", tsv)
+        self.assertIn("No matching settings\t", tsv)
+        fn = re.search(r"function scFilterSettings\(items, query\) \{.*?\n    \}", bp.SETTINGS_SEARCH_CC, re.S)
+        self.assertIsNotNone(fn)
+        script = """
+let items = [
+ {title:'Default Speed Range', haystack:'default speed range playback'},
+ {title:'Performance Mode', haystack:'performance mode device'},
+ {title:'Stems Processing', haystack:'stems processing services'}
+];
+""" + fn.group(0) + """
+assert.deepEqual(scFilterSettings(items, ''), items);
+assert.equal(scFilterSettings(items, 'stems').length, 1);
+assert.equal(scFilterSettings(items, 'default speed')[0].title, 'Default Speed Range');
+assert.equal(scFilterSettings(items, 'missing').length, 0);
+"""
+        result = subprocess.run(["node", "-e", "const assert=require('node:assert/strict');\n" + script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
